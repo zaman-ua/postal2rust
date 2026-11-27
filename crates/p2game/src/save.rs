@@ -753,6 +753,7 @@ pub fn load_into_with(game: &mut Game, save: std::sync::Arc<Package>, sidecar_pa
         frame.state = Some(sf);
         frame.generation = frame.generation.wrapping_add(1);
         frame.disabled = sc.disabled.get(&name).copied().unwrap_or(!probe & disabled_mask());
+        vm.wake_actor(*o);
         // Resume point: our sidecar's exact statement, else the stored code offset when it
         // starts a statement of that state's code, else the state's Begin label.
         let code = sc.code.get(&name).and_then(|(path, idx)| vm.find_path(path).map(|f| (f, *idx))).or_else(|| {

@@ -377,11 +377,23 @@ static SLOTS_INCARNATION: std::sync::atomic::AtomicU64 = std::sync::atomic::Atom
 pub struct Slots {
     values: Vec<Value>,
     wgen: u64,
+    /// Object id + 1 while the object is tick-idle: the next write reports it in [`TICK_WAKE`].
+    wake: u32,
+}
+
+thread_local! {
+    /// Tick-idle objects written since `tick_world` last looked (see [`Slots`]' `wake`).
+    pub(crate) static TICK_WAKE: std::cell::RefCell<Vec<u32>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 impl Slots {
     pub fn new(values: Vec<Value>) -> Self {
-        Slots { values, wgen: SLOTS_INCARNATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed) << 40 }
+        Slots { values, wgen: SLOTS_INCARNATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed) << 40, wake: 0 }
+    }
+
+    /// Reports the next write of these slots as a wake-up of tick-idle object `id`.
+    pub(crate) fn wake_on_write(&mut self, id: ObjId) {
+        self.wake = id as u32 + 1;
     }
 
     /// Write generation: changes whenever any slot may have been modified.
@@ -398,6 +410,11 @@ impl std::ops::DerefMut for Slots {
     #[inline]
     fn deref_mut(&mut self) -> &mut Vec<Value> {
         self.wgen = self.wgen.wrapping_add(1);
+        if self.wake != 0 {
+            let id = self.wake - 1;
+            self.wake = 0;
+            TICK_WAKE.with(|w| w.borrow_mut().push(id));
+        }
         &mut self.values
     }
 }
@@ -440,6 +457,7 @@ pub struct Object {
     /// cleared by [`Vm::cleanup_destroyed`].
     pub deleted: bool,
 }
+
 
 /// Parameter and local layout of a function.
 #[derive(Debug)]
@@ -658,12 +676,22 @@ pub struct Vm {
     /// name -> (calls, seconds including nested calls).
     pub profile_natives: HashMap<String, (u64, f64)>,
     pub profile_events: HashMap<String, (u64, f64)>,
+    /// When set, every script function call is timed into `profile_funcs`.
+    pub profile_script: bool,
+    /// Per function (keyed by its `FuncInfo`): calls, seconds including nested calls, seconds
+    /// in the function itself (nested script calls excluded, natives included).
+    pub profile_funcs: HashMap<usize, (Rc<FuncInfo>, u64, f64, f64)>,
+    /// Time spent in nested script calls of each function on the stack (`profile_script`).
+    profile_nested: Vec<f64>,
     pub(crate) tick_slots: Rc<Vec<Option<[usize; 4]>>>,
     /// Per class: true when an actor outside any state has no Tick to run (see `tick_actor`).
     pub(crate) tick_noop: Vec<Option<bool>>,
     /// Per object: the slot generation at which `tick_actor` last found it idle (no Tick to run,
     /// no state, no timer, no life span); 0 = not known idle. See `tick_actor`.
-    pub(crate) tick_idle: Vec<u64>,
+    /// Per object: tick-idle (see `tick_actor`). Dense, so `tick_world` passes over idle actors
+    /// without touching their objects; a property write wakes one through [`TICK_WAKE`], a state
+    /// change through `wake_actor`.
+    pub(crate) tick_idle: Vec<bool>,
     pub(crate) object_slot_cache: Rc<Vec<Vec<usize>>>,
     pub missing_native_policy: MissingNativePolicy,
     /// Unimplemented natives encountered, keyed `"Class.Function"`, with call counts.
@@ -729,6 +757,9 @@ impl Vm {
             profile: false,
             profile_natives: HashMap::new(),
             profile_events: HashMap::new(),
+            profile_script: false,
+            profile_funcs: HashMap::new(),
+            profile_nested: Vec::new(),
             tick_slots: Rc::new(Vec::new()),
             tick_noop: Vec::new(),
             tick_idle: Vec::new(),
@@ -1219,6 +1250,8 @@ impl Vm {
     /// defaults never hold ids of dropped objects.
     pub fn truncate_objects(&mut self, n: usize) {
         self.objects.truncate(n);
+        // Ids from `n` on will name new objects.
+        self.tick_idle.truncate(n);
         // Every dropped subobject instance, including ones a later instantiation of the same
         // export superseded in the cache (class defaults may still point at those).
         let stale: Vec<(FieldId, ObjId)> = self.subobject_of.iter().filter(|(o, _)| **o >= n).map(|(o, f)| (*f, *o)).collect();
@@ -1516,6 +1549,9 @@ impl Vm {
             slots[s] = Value::Name(format!("{}{id}", ci.name));
         }
         self.objects.push(Object { class, slots: Slots::new(slots), exec: StateFrame::default(), deleted: false });
+        if let Some(idle) = self.tick_idle.get_mut(id) {
+            *idle = false;
+        }
         id
     }
 
@@ -1697,7 +1733,22 @@ impl Vm {
         self.frames.push(Frame { pkg: f.pkg as usize, this, class, locals, fi: Some(fi.clone()), iters: Vec::new() });
         let sp = self.pkgs[f.pkg as usize].clone();
         let script = &sp.function(f.export as usize).unwrap().base.script;
+        let t0 = self.profile_script.then(|| {
+            self.profile_nested.push(0.0);
+            std::time::Instant::now()
+        });
         let r = self.exec(script, 0, Mode::Func, &|| fi.name.clone());
+        if let Some(t0) = t0 {
+            let total = t0.elapsed().as_secs_f64();
+            let nested = self.profile_nested.pop().unwrap_or(0.0);
+            if let Some(outer) = self.profile_nested.last_mut() {
+                *outer += total;
+            }
+            let e = self.profile_funcs.entry(Rc::as_ptr(&fi) as usize).or_insert_with(|| (fi.clone(), 0, 0.0, 0.0));
+            e.1 += 1;
+            e.2 += total;
+            e.3 += total - nested;
+        }
         let mut frame = self.frames.pop().unwrap();
         let ret = match r {
             Ok(Flow::Return(Some(v))) => v,
@@ -2407,6 +2458,7 @@ impl Vm {
             _ => Ok(Value::Resource(self.pkgs[pkg].pkg.full_path(r))),
         }
     }
+
 
     /// Evaluates call arguments in the caller frame, invokes, and writes back out parameters.
     fn call_expr(&mut self, f: FieldId, this: Option<ObjId>, class: Option<ClassId>, args: &[Expr]) -> Result<Value> {

@@ -226,6 +226,12 @@ pub fn run(cfg: BootConfig, args: Args) {
     game.begin_play(&options);
     game.drain_log(false);
     println!("begin play done: {} live actors, GameInfo {} ({:.2} s since boot)", game.live_actors(), game.game_class, boot_secs());
+    // `P2GAME_SCRIPT_PROFILE=1`: time every script function, native and event; the frame report
+    // prints the most expensive per frame.
+    if std::env::var_os("P2GAME_SCRIPT_PROFILE").is_some() {
+        game.world.vm.profile = true;
+        game.world.vm.profile_script = true;
+    }
     let mut sim = Sim { game, driven: Vec::new(), paused: false, frames: 0, moved_total: 0, rigs: Default::default(), dynmesh: Default::default(), on_travel: Vec::new(), reload: true, loaded_save: false, merge: None, merged: Vec::new(), merged_check: 0 };
 
     let mut app = App::new();
@@ -1079,6 +1085,36 @@ thread_local! {
     static SYS_TIMES: std::cell::RefCell<Vec<(&'static str, f64)>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
+/// `P2GAME_SCRIPT_PROFILE`: the script functions, natives and events that cost the most per frame
+/// since the last report, then starts over.
+fn script_profile_report(vm: &mut uscript::vm::Vm, frames: f64) {
+    if !vm.profile_script {
+        return;
+    }
+    let mut funcs: Vec<_> = vm.profile_funcs.values().map(|(fi, n, total, own)| (format!("{}.{}", fi.owner, fi.name), *n, *total, *own)).collect();
+    funcs.sort_by(|a, b| b.3.total_cmp(&a.3));
+    println!("script profile (ms per frame): own / total / calls per frame, by own time");
+    for (name, n, total, own) in funcs.iter().take(30) {
+        println!("  {:7.3} {:7.3} {:8.1}  {name}", own * 1000.0 / frames, total * 1000.0 / frames, *n as f64 / frames);
+    }
+    funcs.sort_by(|a, b| b.2.total_cmp(&a.2));
+    println!("script profile: by total time");
+    for (name, n, total, own) in funcs.iter().take(25) {
+        println!("  {:7.3} {:7.3} {:8.1}  {name}", own * 1000.0 / frames, total * 1000.0 / frames, *n as f64 / frames);
+    }
+    for (title, m) in [("natives", &vm.profile_natives), ("events", &vm.profile_events)] {
+        let mut v: Vec<_> = m.iter().collect();
+        v.sort_by(|a, b| b.1 .1.total_cmp(&a.1 .1));
+        println!("script profile: {title} (ms per frame, calls per frame)");
+        for (k, (n, t)) in v.iter().take(20) {
+            println!("  {:7.3} {:8.1}  {k}", t * 1000.0 / frames, *n as f64 / frames);
+        }
+    }
+    vm.profile_funcs.clear();
+    vm.profile_natives.clear();
+    vm.profile_events.clear();
+}
+
 /// Runs main schedules on Bevy's single-threaded executor: `P2GAME_SINGLE_THREADED=First,PreUpdate,...`,
 /// `all` or `none`; with p2gles the default is `all`. On the board's four small cores the
 /// multi-threaded executor spent more on handing tiny systems to worker threads, and the main
@@ -1238,7 +1274,7 @@ fn report(
     time: Res<Time>,
     keys: Res<ButtonInput<KeyCode>>,
     mut fr: ResMut<Frames>,
-    sim: NonSend<Sim>,
+    mut sim: NonSendMut<Sim>,
     meshes: Res<Assets<Mesh>>,
     images: Res<Assets<Image>>,
     materials: Res<Assets<StandardMaterial>>,
@@ -1349,6 +1385,7 @@ fn report(
             1000.0 / frame_ms.max(0.001),
             frame_ms - game_ms - sys_ms
         );
+        script_profile_report(&mut sim.game.world.vm, frames);
         // Frame-time distribution since the last report (smoothness / hitches).
         if !fr.dts.is_empty() {
             let mut d = std::mem::take(&mut fr.dts);

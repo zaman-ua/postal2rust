@@ -339,6 +339,7 @@ impl Vm {
             ex.latent = None;
             ex.generation = ex.generation.wrapping_add(1);
         }
+        self.wake_actor(obj);
         if target.is_some() {
             self.goto_label(obj, label);
             self.call_event(obj, "BeginState", vec![])?;
@@ -547,14 +548,14 @@ impl Vm {
         // of them is written (the slot generation moves) or it enters a state: a timer or life
         // span can only start through a property write. Saves reading ~5000 scattered property
         // vectors per frame on a big level.
-        {
-            let o = &self.objects[obj];
-            if o.deleted {
+        if self.tick_idle.get(obj).copied().unwrap_or(false) {
+            self.apply_tick_wakes();
+            if self.tick_idle[obj] {
                 return;
             }
-            if self.tick_idle.get(obj).is_some_and(|&g| g == o.slots.generation()) && o.exec.state.is_none() && o.exec.code.is_none() && o.exec.latent.is_none() {
-                return;
-            }
+        }
+        if self.objects[obj].deleted {
+            return;
         }
         let ids = self.tick_ids();
         // Perf: most actors (StaticMeshActor, Brush, PathNode...) have no Tick handler. Outside
@@ -627,15 +628,34 @@ impl Vm {
     /// Remembers that `obj` has nothing to do per frame at its current slot generation, if it is
     /// also outside any state code (see the fast path in `tick_actor`).
     fn mark_tick_idle(&mut self, obj: ObjId) {
-        let o = &self.objects[obj];
+        let o = &mut self.objects[obj];
         if o.deleted || o.exec.state.is_some() || o.exec.code.is_some() || o.exec.latent.is_some() {
             return;
         }
-        let g = o.slots.generation();
+        o.slots.wake_on_write(obj);
         if self.tick_idle.len() <= obj {
-            self.tick_idle.resize(obj + 1, 0);
+            self.tick_idle.resize(obj + 1, false);
         }
-        self.tick_idle[obj] = g;
+        self.tick_idle[obj] = true;
+    }
+
+    /// Clears the idle mark of every tick-idle object written since the last call.
+    fn apply_tick_wakes(&mut self) {
+        crate::vm::TICK_WAKE.with(|w| {
+            for id in w.borrow_mut().drain(..) {
+                if let Some(idle) = self.tick_idle.get_mut(id as usize) {
+                    *idle = false;
+                }
+            }
+        });
+    }
+
+    /// An actor that enters a state (or is otherwise given something to run) is no longer
+    /// tick-idle.
+    pub fn wake_actor(&mut self, obj: ObjId) {
+        if let Some(idle) = self.tick_idle.get_mut(obj) {
+            *idle = false;
+        }
     }
 
     /// Slot indices of TimerRate, TimerCounter, bTimerLoop and LifeSpan per class (None for
@@ -662,6 +682,11 @@ impl Vm {
         }
         let list = self.actors.clone();
         for a in list {
+            // Idle actors are passed over on the dense flags alone; a write to one earlier in
+            // this frame (pending in TICK_WAKE) still gets it ticked, as before.
+            if self.tick_idle.get(a).copied().unwrap_or(false) && crate::vm::TICK_WAKE.with(|w| w.borrow().is_empty()) {
+                continue;
+            }
             self.tick_actor(a, dt);
         }
         self.cleanup_destroyed();
