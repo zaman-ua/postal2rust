@@ -458,6 +458,77 @@ pub struct Object {
     pub deleted: bool,
 }
 
+/// How the interpreter runs an indexed native. Plain operators on ints, floats, bools and object
+/// references are computed in place with exactly the semantics of their registered natives
+/// (`natives.rs`), skipping the call machinery (FuncInfo lookup, argument buffer, invoke); the
+/// `&&` / `||` forms short-circuit. Everything else is an ordinary call.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum NativeOp {
+    Unknown,
+    Call,
+    AndAnd,
+    OrOr,
+    Not,
+    IAdd, ISub, IMul, IDiv, IAnd, IOr, IXor,
+    ILt, IGt, ILe, IGe, IEq, INe,
+    FAdd, FSub, FMul, FDiv,
+    FLt, FGt, FLe, FGe, FEq, FNe,
+    BEq, BNe,
+    OEq, ONe,
+    /// Compound assignments: `+=` etc. on the first (out) operand, returning the new value.
+    IAddEq, ISubEq, FAddEq, FSubEq, FMulEq, FDivEq,
+    /// `++i` / `--i` (new value) and `i++` / `i--` (old value).
+    IPreInc, IPreDec, IPostInc, IPostDec,
+}
+
+impl NativeOp {
+    fn of(name: &str) -> NativeOp {
+        use NativeOp::*;
+        match name.to_ascii_lowercase().as_str() {
+            "andand_boolbool" => AndAnd,
+            "oror_boolbool" => OrOr,
+            "not_prebool" => Not,
+            "add_intint" => IAdd,
+            "subtract_intint" => ISub,
+            "multiply_intint" => IMul,
+            "divide_intint" => IDiv,
+            "and_intint" => IAnd,
+            "or_intint" => IOr,
+            "xor_intint" => IXor,
+            "less_intint" => ILt,
+            "greater_intint" => IGt,
+            "lessequal_intint" => ILe,
+            "greaterequal_intint" => IGe,
+            "equalequal_intint" => IEq,
+            "notequal_intint" => INe,
+            "add_floatfloat" => FAdd,
+            "subtract_floatfloat" => FSub,
+            "multiply_floatfloat" => FMul,
+            "divide_floatfloat" => FDiv,
+            "less_floatfloat" => FLt,
+            "greater_floatfloat" => FGt,
+            "lessequal_floatfloat" => FLe,
+            "greaterequal_floatfloat" => FGe,
+            "equalequal_floatfloat" => FEq,
+            "notequal_floatfloat" => FNe,
+            "equalequal_boolbool" => BEq,
+            "notequal_boolbool" => BNe,
+            "equalequal_objectobject" => OEq,
+            "notequal_objectobject" => ONe,
+            "addequal_intint" => IAddEq,
+            "subtractequal_intint" => ISubEq,
+            "addequal_floatfloat" => FAddEq,
+            "subtractequal_floatfloat" => FSubEq,
+            "multiplyequal_floatfloat" => FMulEq,
+            "divideequal_floatfloat" => FDivEq,
+            "addadd_preint" => IPreInc,
+            "subtractsubtract_preint" => IPreDec,
+            "addadd_int" => IPostInc,
+            "subtractsubtract_int" => IPostDec,
+            _ => Call,
+        }
+    }
+}
 
 /// Parameter and local layout of a function.
 #[derive(Debug)]
@@ -635,6 +706,8 @@ pub struct Vm {
     /// Names handled by the VM outside the native registry (latent functions, iterators).
     builtin: HashSet<String>,
     native_decl: FastMap<u16, FieldId>,
+    /// Per native index: how `eval` runs it (see [`NativeOp`]); filled on first use.
+    native_ops: Vec<NativeOp>,
     funcs: FastMap<FieldId, Rc<FuncInfo>>,
     func_lookup: FastMap<(ClassId, u64), Option<FieldId>>,
     state_lookup: FastMap<(FieldId, u64), Option<FieldId>>,
@@ -730,6 +803,7 @@ impl Vm {
             watches: HashMap::new(),
             builtin: HashSet::new(),
             native_decl: FastMap::default(),
+            native_ops: Vec::new(),
             funcs: FastMap::default(),
             func_lookup: FastMap::default(),
             state_lookup: FastMap::default(),
@@ -2351,18 +2425,22 @@ impl Vm {
             }
             Expr::NativeCall { index, args } => {
                 let f = *self.native_decl.get(index).ok_or_else(|| ScriptError::Bad(format!("unknown native index {index}")))?;
+                let op = self.native_op(*index, f);
                 // Short-circuit boolean operators: the right operand is wrapped in a skip token.
                 if let [a, Expr::Skip { expr: b, .. }] = args.as_slice() {
                     let av = self.eval(a, Ctx::Frame)?.as_bool();
-                    let sp = &self.pkgs[f.pkg as usize];
-                    let name = sp.export_name(f.export as usize);
-                    if name.eq_ignore_ascii_case("AndAnd_BoolBool") && !av {
+                    if op == NativeOp::AndAnd && !av {
                         return Ok(Value::Bool(false));
                     }
-                    if name.eq_ignore_ascii_case("OrOr_BoolBool") && av {
+                    if op == NativeOp::OrOr && av {
                         return Ok(Value::Bool(true));
                     }
                     return Ok(Value::Bool(self.eval(b, Ctx::Frame)?.as_bool()));
+                }
+                if op != NativeOp::Call {
+                    if let Some(v) = self.native_op_inline(op, args)? {
+                        return Ok(v);
+                    }
                 }
                 // Indexed natives are called on the current object (e.g. GotoState, Spawn).
                 let this = self.ctx_obj(ctx);
@@ -2459,6 +2537,89 @@ impl Vm {
         }
     }
 
+    /// The [`NativeOp`] of native `index` (declared by `f`), classified on first use.
+    fn native_op(&mut self, index: u16, f: FieldId) -> NativeOp {
+        let i = index as usize;
+        if let Some(&op) = self.native_ops.get(i) {
+            if op != NativeOp::Unknown {
+                return op;
+            }
+        }
+        let op = NativeOp::of(self.pkgs[f.pkg as usize].export_name(f.export as usize));
+        if self.native_ops.len() <= i {
+            self.native_ops.resize(i + 1, NativeOp::Unknown);
+        }
+        self.native_ops[i] = op;
+        op
+    }
+
+    /// Runs an operator in place (None: not this argument shape, make the ordinary call). Same
+    /// evaluation order as a call: operands left to right, an out operand read before the right
+    /// one is evaluated and written after.
+    fn native_op_inline(&mut self, op: NativeOp, args: &[Expr]) -> Result<Option<Value>> {
+        use NativeOp::*;
+        match (op, args) {
+            (Not, [a]) => Ok(Some(Value::Bool(!self.eval(a, Ctx::Frame)?.as_bool()))),
+            (IPreInc | IPreDec | IPostInc | IPostDec, [a]) if !matches!(a, Expr::Nothing) => {
+                let p = self.place(a, Ctx::Frame)?;
+                let old = self.read(&p).as_int();
+                let new = if matches!(op, IPreInc | IPostInc) { old.wrapping_add(1) } else { old.wrapping_sub(1) };
+                self.write(&p, Value::Int(new))?;
+                Ok(Some(Value::Int(if matches!(op, IPreInc | IPreDec) { new } else { old })))
+            }
+            (IAddEq | ISubEq | FAddEq | FSubEq | FMulEq | FDivEq, [a, b]) if !matches!(a, Expr::Nothing) => {
+                let p = self.place(a, Ctx::Frame)?;
+                let cur = self.read(&p);
+                let rhs = self.eval(b, Ctx::Frame)?;
+                let new = match op {
+                    IAddEq => Value::Int(cur.as_int().wrapping_add(rhs.as_int())),
+                    ISubEq => Value::Int(cur.as_int().wrapping_sub(rhs.as_int())),
+                    FAddEq => Value::Float(cur.as_float() + rhs.as_float()),
+                    FSubEq => Value::Float(cur.as_float() - rhs.as_float()),
+                    FMulEq => Value::Float(cur.as_float() * rhs.as_float()),
+                    _ => Value::Float(cur.as_float() / rhs.as_float()),
+                };
+                self.write(&p, new.clone())?;
+                Ok(Some(new))
+            }
+            (IAdd | ISub | IMul | IDiv | IAnd | IOr | IXor | ILt | IGt | ILe | IGe | IEq | INe | FAdd | FSub | FMul | FDiv | FLt | FGt | FLe | FGe | FEq | FNe | BEq | BNe | OEq | ONe | AndAnd | OrOr, [a, b]) => {
+                let x = self.eval(a, Ctx::Frame)?;
+                let y = self.eval(b, Ctx::Frame)?;
+                Ok(Some(match op {
+                    IAdd => Value::Int(x.as_int().wrapping_add(y.as_int())),
+                    ISub => Value::Int(x.as_int().wrapping_sub(y.as_int())),
+                    IMul => Value::Int(x.as_int().wrapping_mul(y.as_int())),
+                    IDiv => Value::Int(if y.as_int() == 0 { 0 } else { x.as_int().wrapping_div(y.as_int()) }),
+                    IAnd => Value::Int(x.as_int() & y.as_int()),
+                    IOr => Value::Int(x.as_int() | y.as_int()),
+                    IXor => Value::Int(x.as_int() ^ y.as_int()),
+                    ILt => Value::Bool(x.as_int() < y.as_int()),
+                    IGt => Value::Bool(x.as_int() > y.as_int()),
+                    ILe => Value::Bool(x.as_int() <= y.as_int()),
+                    IGe => Value::Bool(x.as_int() >= y.as_int()),
+                    IEq => Value::Bool(x.as_int() == y.as_int()),
+                    INe => Value::Bool(x.as_int() != y.as_int()),
+                    FAdd => Value::Float(x.as_float() + y.as_float()),
+                    FSub => Value::Float(x.as_float() - y.as_float()),
+                    FMul => Value::Float(x.as_float() * y.as_float()),
+                    FDiv => Value::Float(x.as_float() / y.as_float()),
+                    FLt => Value::Bool(x.as_float() < y.as_float()),
+                    FGt => Value::Bool(x.as_float() > y.as_float()),
+                    FLe => Value::Bool(x.as_float() <= y.as_float()),
+                    FGe => Value::Bool(x.as_float() >= y.as_float()),
+                    FEq => Value::Bool(x.as_float() == y.as_float()),
+                    FNe => Value::Bool(x.as_float() != y.as_float()),
+                    BEq => Value::Bool(x.as_bool() == y.as_bool()),
+                    BNe => Value::Bool(x.as_bool() != y.as_bool()),
+                    OEq => Value::Bool(crate::natives::obj_eq(&x, &y)),
+                    ONe => Value::Bool(!crate::natives::obj_eq(&x, &y)),
+                    AndAnd => Value::Bool(x.as_bool() && y.as_bool()),
+                    _ => Value::Bool(x.as_bool() || y.as_bool()),
+                }))
+            }
+            _ => Ok(None),
+        }
+    }
 
     /// Evaluates call arguments in the caller frame, invokes, and writes back out parameters.
     fn call_expr(&mut self, f: FieldId, this: Option<ObjId>, class: Option<ClassId>, args: &[Expr]) -> Result<Value> {
