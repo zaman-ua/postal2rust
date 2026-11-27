@@ -262,6 +262,19 @@ pub fn run(cfg: BootConfig, args: Args) {
         let wgpu = bevy::render::settings::WgpuSettings { backends: None, ..default() };
         plugins = plugins.set(bevy::render::RenderPlugin { render_creation: wgpu.into(), ..default() });
         app.add_plugins(crate::gles::GlesPlugin);
+        // Plugins nothing in the game uses (the board build runs only with p2gles): their systems
+        // still cost the main thread every frame. `P2GAME_BEVY_KEEP=1` keeps them.
+        if std::env::var_os("P2GAME_BEVY_KEEP").is_none() {
+            plugins = plugins
+                .disable::<bevy::world_serialization::WorldSerializationPlugin>()
+                .disable::<bevy::scene::ScenePlugin>()
+                .disable::<bevy::audio::AudioPlugin>()
+                .disable::<bevy::animation::AnimationPlugin>()
+                .disable::<bevy::state::app::StatesPlugin>()
+                .disable::<bevy::clipboard::ClipboardPlugin>();
+            // Menus and the HUD are script canvas, not bevy_ui: no pointer picking needed.
+            app.insert_resource(bevy::picking::PickingSettings { is_enabled: false, is_input_enabled: false, is_hover_enabled: false, is_window_picking_enabled: false, ..default() });
+        }
     }
     app.add_plugins(plugins);
     if cfg!(feature = "arm-board") {
