@@ -120,9 +120,10 @@ fn init_gles(world: &mut World) {
 }
 
 /// Whether the p2gles frame drops the piece of Bevy's render bookkeeping named `key`
-/// (`P2GAME_GLES_TRIM`, a comma-separated list; default `mat,spec,wire,prev,statics,joints,vis,light`). Systems
+/// (`P2GAME_GLES_TRIM`, a comma-separated list; default `mat,spec,mesh,wire,prev,statics,joints,vis,light,2d`). Systems
 /// removed by [`trim_bevy_systems`]: `mat`, `spec`, `mesh`, `vis`, `prev` (motion-vector history),
-/// `light` (Bevy's light clustering, shadow frusta and light visibility).
+/// `light` (Bevy's light clustering, shadow frusta and light visibility), `2d` (2D mesh bounds and
+/// material specialisation).
 /// `wire`: no `WireframePlugin`, whose wireframes only Bevy's renderer draws. `statics`: baked
 /// static mesh entities are despawned after the bake, so Bevy's visibility, bounds and
 /// asset-change systems stop visiting them (~2.8 ms of `PostUpdate` per frame on suburbs-3).
@@ -131,7 +132,7 @@ fn init_gles(world: &mut World) {
 pub(crate) fn trimmed(key: &str) -> bool {
     static ONLY: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
     let only = ONLY.get_or_init(|| {
-        (enabled() && std::env::var_os("P2GAME_GLES_BEVY_FULL").is_none()).then(|| std::env::var("P2GAME_GLES_TRIM").unwrap_or_else(|_| "mat,spec,wire,prev,statics,joints,vis,light".into()))
+        (enabled() && std::env::var_os("P2GAME_GLES_BEVY_FULL").is_none()).then(|| std::env::var("P2GAME_GLES_TRIM").unwrap_or_else(|_| "mat,spec,mesh,wire,prev,statics,joints,vis,light,2d".into()))
     });
     only.as_deref().is_some_and(|only| only.split(',').any(|x| x == key))
 }
@@ -169,6 +170,14 @@ fn trim_bevy_systems(world: &mut World) {
             for set in [L::AssignLightsToClusters, L::UpdateDirectionalLightCascades, L::UpdateLightFrusta, L::CheckLightVisibility] {
                 rm(schedules.remove_systems_in_set(PostUpdate, set, world, RemoveSystemsOnly));
             }
+        }
+        if on("2d") {
+            // Bounds and pipeline specialisation of 2D meshes (the canvas): p2gles draws canvas
+            // batches without either.
+            use bevy::sprite_render::{check_entities_needing_specialization as spec2d, ColorMaterial};
+            rm(schedules.remove_systems_in_set(PostUpdate, bevy::sprite::calculate_bounds_2d, world, RemoveSystemsOnly));
+            rm(schedules.remove_systems_in_set(PostUpdate, spec2d::<p2canvas::render::CanvasMaterial>, world, RemoveSystemsOnly));
+            rm(schedules.remove_systems_in_set(PostUpdate, spec2d::<ColorMaterial>, world, RemoveSystemsOnly));
         }
         if on("mesh") {
             rm(schedules.remove_systems_in_set(PostUpdate, bevy::mesh::mark_3d_meshes_as_changed_if_their_assets_changed, world, RemoveSystemsOnly));
