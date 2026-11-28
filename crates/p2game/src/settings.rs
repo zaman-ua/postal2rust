@@ -202,6 +202,26 @@ impl uscript::host::Host for SettingsExt {
         let (verb, rest) = lc.split_once(' ').unwrap_or((lc.as_str(), ""));
         let (cw, ch) = p2game::viewport::size();
         let v = video();
+        if let Some(fullscreen) = lc.strip_prefix("set ini:engine.engine.viewportmanager startupfullscreen ") {
+            let result = vm.console_get_set(&c).unwrap_or_default();
+            if !result.is_empty() {
+                let section = vm.ini_section(VIEWPORT);
+                let (_, borderless) = viewport_mode_flags(vm, &section);
+                let mode = if borderless == Some(true) {
+                    Mode::Borderless
+                } else if truthy(fullscreen) {
+                    Mode::Fullscreen
+                } else {
+                    Mode::Windowed
+                };
+                // Below the shell's minimum resolution, the menu defers SetRes and only saves
+                // the selected mode. Apply it even when the later resize has no mode suffix.
+                if v.mode != mode {
+                    edit(|v| v.mode = mode);
+                }
+            }
+            return result;
+        }
         let set_user = |vm: &mut Vm, sec: &str, k: &str, val: String| {
             let _ = vm.user_ini_set(INI, sec, k, &val);
         };
@@ -668,7 +688,12 @@ mod tests {
         vm.set_config_source(Box::new(LinuxConfig));
         let ext = SettingsExt;
         let set_flag = |vm: &mut Vm, flag: &str, value: &str| {
-            assert_eq!(vm.console_get_set(&format!("set ini:{VIEWPORT} {flag} {value}")).as_deref(), Some("1"));
+            let cmd = format!("set ini:{VIEWPORT} {flag} {value}");
+            let mut result = ext.console_command(vm, None, &cmd);
+            if result.is_empty() {
+                result = vm.console_get_set(&cmd).unwrap();
+            }
+            assert_eq!(result, "1");
         };
 
         // The menu opens at its minimum size and restores the game size without a mode suffix.
@@ -681,7 +706,10 @@ mod tests {
         set_flag(&mut vm, "FullscreenWindowed", "false");
         ext.console_command(&mut vm, None, "SetFullscreenWindowed");
         set_flag(&mut vm, "StartupFullscreen", "true");
+        assert_eq!(video().mode, Mode::Fullscreen);
         assert_eq!(ext.console_command(&mut vm, None, &format!("get ini:{VIEWPORT} StartupFullscreen")), "True");
+        ext.console_command(&mut vm, None, "SetRes 800x480");
+        assert_eq!(video().mode, Mode::Fullscreen);
         ext.console_command(&mut vm, None, "SetRes 800x480xF");
         assert_eq!(video().mode, Mode::Fullscreen);
         assert_eq!(user_value(&mut vm, "SDLDrv.SDLClient", "FullscreenViewportX").as_deref(), Some("800"));
