@@ -587,7 +587,7 @@ fn apply(
         return;
     }
     *first = true;
-    let v = video();
+    let mut v = video();
     if let Ok(e) = canvas.single() {
         match Grade::of(&v) {
             Some(g) => {
@@ -599,6 +599,22 @@ fn apply(
         }
     }
     let Ok(mut win) = windows.single_mut() else { return };
+    if v.mode != Mode::Windowed {
+        // The shell asks for its 1024x768 minimum even on an 800x480 panel; rendering at the
+        // larger size and scaling down wastes the GPU and blurs the HUD, and the resulting
+        // mode churn can hang the driver. Clamp a non-windowed request to the panel's native size.
+        if let Some((nw, nh)) = monitors.iter().map(|m| (m.physical_width, m.physical_height)).max() {
+            let (cw, ch) = (v.width.min(nw), v.height.min(nh));
+            if (cw, ch) != (v.width, v.height) {
+                v.width = cw;
+                v.height = ch;
+                edit(|s| {
+                    s.width = cw;
+                    s.height = ch;
+                });
+            }
+        }
+    }
     println!("video: apply {}x{} {:?} vsync {} grade {} (window {}x{} scale {})", v.width, v.height, v.mode, v.vsync, Grade::of(&v).is_some(), win.physical_width(), win.physical_height(), win.scale_factor());
     let mode = match v.mode {
         Mode::Windowed => WindowMode::Windowed,
