@@ -104,7 +104,15 @@ pub struct Skeleton {
     pub ref_pose: Vec<BoneTransform>,
     /// Mesh space to actor space (LodMesh rotation, scale and origin).
     pub mesh_xform: Mat4,
+    sockets: Vec<Socket>,
     reach: std::sync::OnceLock<f32>,
+}
+
+#[derive(Debug, Clone)]
+struct Socket {
+    name: String,
+    bone: usize,
+    transform: Mat4,
 }
 
 /// Converts a stored bone quaternion to its true rotation. The root is used as stored; every
@@ -116,18 +124,24 @@ pub fn stored_quat(bone: usize, q: [f32; 4]) -> Quat {
 
 impl Skeleton {
     pub fn new(names: Vec<String>, parents: Vec<usize>, ref_pose: Vec<BoneTransform>, mesh_xform: Mat4) -> Self {
-        Self { names, parents, ref_pose, mesh_xform, reach: Default::default() }
+        Self { names, parents, ref_pose, mesh_xform, sockets: Vec::new(), reach: Default::default() }
     }
 
     pub fn from_mesh(mesh: &SkeletalMesh) -> Self {
         let mesh_xform = Mat4::from_mat3(rotator_mat3(mesh.rotation)) * Mat4::from_scale(Vec3::from(mesh.scale)) * Mat4::from_translation(-Vec3::from(mesh.origin));
-        Self {
-            names: mesh.bones.iter().map(|b| b.name.clone()).collect(),
-            parents: mesh.bones.iter().map(|b| b.parent as usize).collect(),
-            ref_pose: mesh.bones.iter().enumerate().map(|(i, b)| BoneTransform { rot: stored_quat(i, b.rotation), pos: Vec3::from(b.position) }).collect(),
+        let mut skeleton = Self::new(
+            mesh.bones.iter().map(|b| b.name.clone()).collect(),
+            mesh.bones.iter().map(|b| b.parent as usize).collect(),
+            mesh.bones.iter().enumerate().map(|(i, b)| BoneTransform { rot: stored_quat(i, b.rotation), pos: Vec3::from(b.position) }).collect(),
             mesh_xform,
-            reach: Default::default(),
-        }
+        );
+        skeleton.sockets = mesh.attach_aliases.iter().zip(&mesh.attach_bones).zip(&mesh.attach_coords).filter_map(|((name, bone), coords)| {
+            let bone = skeleton.bone(bone)?;
+            let [x, y, z] = coords.axes.map(Vec3::from);
+            let transform = Mat4::from_cols(x.extend(0.0), y.extend(0.0), z.extend(0.0), Vec3::from(coords.origin).extend(1.0));
+            transform.is_finite().then(|| Socket { name: name.clone(), bone, transform })
+        }).collect();
+        skeleton
     }
 
     /// How far the reference pose reaches from the actor's origin, in actor-space units.
@@ -154,6 +168,21 @@ impl Skeleton {
 
     pub fn bone(&self, name: &str) -> Option<usize> {
         self.names.iter().position(|n| n.eq_ignore_ascii_case(name))
+    }
+
+    pub fn has_socket(&self, name: &str) -> bool {
+        self.socket(name).is_some()
+    }
+
+    fn socket(&self, name: &str) -> Option<&Socket> {
+        self.sockets.iter().find(|socket| socket.name.eq_ignore_ascii_case(name))
+    }
+
+    fn attachment_point(&self, name: &str) -> Option<(usize, Mat4)> {
+        if let Some(socket) = self.socket(name) {
+            return Some((socket.bone, socket.transform));
+        }
+        Some((self.bone(name)?, Mat4::IDENTITY))
     }
 
     /// True if `bone` is `root` or one of its descendants.
@@ -408,6 +437,7 @@ pub struct Attachment {
 
 struct Attached {
     transform: Attachment,
+    socket: Mat4,
     /// Script inputs for the current matrix. Arbitrary matrices have no matching inputs.
     relative_input: Option<([u32; 3], Rotator)>,
 }
@@ -804,11 +834,23 @@ impl AnimInstance {
 
     /// `AttachToBone(Attachment, BoneName)` with the attachment's RelativeLocation/Rotation.
     pub fn attach_to_bone(&mut self, id: u64, bone: &str, rel_location: Vec3, rel_rotation: Rotator) -> bool {
-        let Some(b) = self.skeleton.bone(bone) else { return false };
-        let relative = Mat4::from_translation(rel_location) * Mat4::from_mat3(rotator_mat3(rel_rotation));
-        let relative_input = Some((rel_location.to_array().map(f32::to_bits), rel_rotation));
-        self.attachments.insert(id, Attached { transform: Attachment { bone: b, relative }, relative_input });
+        let Some((bone, socket)) = self.skeleton.attachment_point(bone) else { return false };
+        self.attach_with_offset(id, bone, socket, rel_location, rel_rotation);
         true
+    }
+
+    /// Uses an authored socket from another mesh, mapped to the same bone name on this mesh.
+    pub fn attach_to_socket_from(&mut self, id: u64, name: &str, source: &Skeleton, rel_location: Vec3, rel_rotation: Rotator) -> bool {
+        let Some(socket) = source.socket(name) else { return false };
+        let Some(bone) = self.skeleton.bone(&source.names[socket.bone]) else { return false };
+        self.attach_with_offset(id, bone, socket.transform, rel_location, rel_rotation);
+        true
+    }
+
+    fn attach_with_offset(&mut self, id: u64, bone: usize, socket: Mat4, rel_location: Vec3, rel_rotation: Rotator) {
+        let relative = socket * Mat4::from_mat3_translation(rotator_mat3(rel_rotation), rel_location);
+        let relative_input = Some((rel_location.to_array().map(f32::to_bits), rel_rotation));
+        self.attachments.insert(id, Attached { transform: Attachment { bone, relative }, socket, relative_input });
     }
 
     /// Updates an existing attachment's relative transform (bone unchanged), without a bone-name
@@ -817,7 +859,7 @@ impl AnimInstance {
         let Some(a) = self.attachments.get_mut(&id) else { return false };
         let input = Some((rel_location.to_array().map(f32::to_bits), rel_rotation));
         if a.relative_input != input {
-            a.transform.relative = Mat4::from_translation(rel_location) * Mat4::from_mat3(rotator_mat3(rel_rotation));
+            a.transform.relative = a.socket * Mat4::from_mat3_translation(rotator_mat3(rel_rotation), rel_location);
             a.relative_input = input;
         }
         true
@@ -825,8 +867,8 @@ impl AnimInstance {
 
     /// Like [`Self::attach_to_bone`] with an arbitrary relative matrix (scale included).
     pub fn attach_with_matrix(&mut self, id: u64, bone: &str, relative: Mat4) -> bool {
-        let Some(b) = self.skeleton.bone(bone) else { return false };
-        self.attachments.insert(id, Attached { transform: Attachment { bone: b, relative }, relative_input: None });
+        let Some((bone, socket)) = self.skeleton.attachment_point(bone) else { return false };
+        self.attachments.insert(id, Attached { transform: Attachment { bone, relative: socket * relative }, socket, relative_input: None });
         true
     }
 
@@ -1609,6 +1651,22 @@ mod attachment_tests {
             [2, 1].map(|id| (id, anim.attachment_transform(id).unwrap())),
         );
         assert_eq!(anim.attachments().find(|(id, _)| **id == 1).unwrap().1.relative, Mat4::IDENTITY);
+    }
+
+    #[test]
+    fn named_socket_keeps_its_bone_local_offset_when_script_moves_the_attachment() {
+        let mut anim = instance();
+        let socket = Mat4::from_translation(Vec3::new(4.0, 1.0, 2.0)) * Mat4::from_rotation_z(std::f32::consts::FRAC_PI_2);
+        Arc::make_mut(&mut anim.skeleton).sockets.push(Socket { name: "Badge".into(), bone: 1, transform: socket });
+        assert!(anim.attach_to_bone(3, "bAdGe", Vec3::ZERO, [0; 3]));
+        assert!(anim.attachment_transform(3).unwrap().abs_diff_eq(anim.bone_actor_matrix(1) * socket, 1e-5));
+
+        pose_it(&mut anim);
+        let offset = Vec3::X * 2.0;
+        assert!(anim.set_attachment_relative(3, offset, [0; 3]));
+        let partial = anim.attachment_transforms(&[3])[0].1;
+        let expected = anim.bone_actor_matrix(1) * socket * Mat4::from_translation(offset);
+        assert!(partial.abs_diff_eq(expected, 1e-5));
     }
 
     #[test]

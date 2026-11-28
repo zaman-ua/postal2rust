@@ -824,7 +824,7 @@ fn sun_reaches_uncached(eye: [f32; 3], dir: Vec3) -> bool {
 #[allow(clippy::too_many_arguments)]
 fn fp_weapon(
     mut commands: Commands,
-    sim: NonSend<Sim>,
+    mut sim: NonSendMut<Sim>,
     mut st: ResMut<FpState>,
     mut cache: ResMut<RigCache>,
     mut meshes: ResMut<Assets<Mesh>>,
@@ -840,11 +840,11 @@ fn fp_weapon(
     mut canvas: ResMut<CanvasMeshes>,
     mut poses: Query<&mut crate::rigs::JointPose>,
 ) {
-    let vm = &sim.game.world.vm;
-    let host = &sim.game.host;
+    let host = sim.game.host.clone();
     let mut draws: Vec<ActorDraw> = natives::with_context(|ctx| std::mem::take(&mut ctx.actor_draws));
     // New level: clear cached rigs and requests before looking up their recycled object IDs.
     let level_key = sim.game.level_serial as usize;
+    let vm = &mut sim.game.world.vm;
     if st.level_key != level_key {
         for (_, rig) in st.rigs.drain() {
             rig.despawn(&mut commands);
@@ -901,7 +901,30 @@ fn fp_weapon(
     }
     let Ok((mut cam_tf, mut proj, mut cam)) = cams.single_mut() else { return };
 
-    let wanted: Vec<(ObjId, f32)> = draws.iter().filter_map(|d| d.actor.map(|a| (a, d.fov))).collect();
+    let mut wanted: Vec<(ObjId, f32)> = draws.iter().filter_map(|d| d.actor.map(|a| (a, d.fov))).collect();
+    // RenderOverlays has just repositioned the view model. Bone-attached meshes, such as the
+    // Krotchy doll, must follow that pose and be drawn with the same camera and depth buffer.
+    let mut next = 0;
+    while let Some(&(parent, fov)) = wanted.get(next) {
+        next += 1;
+        let Some(Value::Array(children)) = vm.field(parent, prop!("Attached")) else { continue };
+        let before = wanted.len();
+        for child in children.iter().filter_map(Value::as_obj) {
+            if vm.objects.get(child).is_none_or(|o| o.deleted)
+                || vm.field(child, prop!("Base")).and_then(Value::as_obj) != Some(parent)
+                || vm.field(child, prop!("AttachmentBone")).is_none_or(Value::is_none_name)
+                || vm.field(child, prop!("bHidden")).is_some_and(Value::as_bool)
+                || !matches!(vm.field(child, prop!("DrawType")), Some(Value::Byte(crate::rigs::DT_MESH)))
+                || wanted.iter().any(|&(actor, _)| actor == child)
+            {
+                continue;
+            }
+            wanted.push((child, fov));
+        }
+        if wanted.len() > before {
+            host.update_bone_children(vm, parent);
+        }
+    }
     if std::env::var_os("P2GAME_FP_TRACE").is_some() && st.logged < 3 && !draws.is_empty() {
         st.logged += 1;
         for d in &draws {

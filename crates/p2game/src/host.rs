@@ -429,8 +429,7 @@ impl GameHost {
         if let Some(Value::Array(children)) = vm.field(a, prop!("Attached")) {
             for child in children.iter().filter_map(Value::as_obj) {
                 if let Some((_, bone)) = bone_attachment(vm, child).filter(|&(base, _)| base == a) {
-                    let (loc, rot) = attachment_relative(vm, child);
-                    inst.attach_to_bone(child as u64, bone, loc, rot);
+                    self.bind_attachment(vm, &mut inst, a, child, bone);
                 }
             }
         }
@@ -568,12 +567,135 @@ impl GameHost {
         }
     }
 
-    /// Rebuilds the runtime bone links from a loaded level's actor properties.
-    pub(crate) fn restore_attachments(&self, vm: &Vm) {
-        for &child in &vm.actors {
-            let Some((base, bone)) = bone_attachment(vm, child) else { continue };
-            let (loc, rot) = attachment_relative(vm, child);
-            self.with_inst(vm, base, |inst| inst.attach_to_bone(child as u64, bone, loc, rot));
+    fn default_attachment_mesh(&self, vm: &Vm, parent: ObjId) -> Option<Rc<MeshInfo>> {
+        let path = vm.default_value(vm.objects[parent].class, "Mesh")?.as_resource()?;
+        let current = vm.field(parent, prop!("Mesh")).and_then(Value::as_resource)?;
+        if path.eq_ignore_ascii_case(current) {
+            return None;
+        }
+        self.mesh(path)
+    }
+
+    fn bind_attachment(&self, vm: &Vm, inst: &mut AnimInstance, parent: ObjId, child: ObjId, bone: &str) -> bool {
+        let (loc, rot) = attachment_relative(vm, child);
+        // Some chameleon outfits, including police jackets, omit points authored on the default
+        // mesh. Reuse that point only when its bone exists in the replacement skeleton.
+        inst.attach_to_bone(child as u64, bone, loc, rot)
+            || self.default_attachment_mesh(vm, parent)
+                .is_some_and(|mesh| inst.attach_to_socket_from(child as u64, bone, &mesh.skeleton, loc, rot))
+    }
+
+    fn attach_actor_to_bone(&self, vm: &mut Vm, parent: ObjId, child: ObjId, bone: &str) -> bool {
+        if child == parent || vm.objects.get(child).is_none_or(|o| o.deleted) {
+            return false;
+        }
+        if !self.with_inst(vm, parent, |inst| self.bind_attachment(vm, inst, parent, child, bone)).unwrap_or(false) {
+            return false;
+        }
+
+        // Leave the old link in place until the new socket or bone has been resolved.
+        if let Some(old) = vm.field(child, prop!("Base")).and_then(Value::as_obj).filter(|&old| old != parent) {
+            if let Some(anim) = self.anims.borrow_mut().get_mut(&old) {
+                anim.inst.detach_from_bone(child as u64);
+            }
+            Self::remove_attached_actor(vm, old, child);
+        }
+        vm.set_field(child, prop!("AttachmentBone"), Value::Name(bone.into()));
+        vm.set_field(child, prop!("Base"), Value::Object(Some(parent)));
+        if let Some(Value::Array(attached)) = vm.field(parent, prop!("Attached")) {
+            let child = Value::Object(Some(child));
+            if !attached.contains(&child) {
+                let mut attached = attached.clone();
+                attached.push(child);
+                vm.set_field(parent, prop!("Attached"), Value::Array(attached));
+            }
+        }
+        true
+    }
+
+    fn remove_attached_actor(vm: &mut Vm, parent: ObjId, child: ObjId) {
+        let Some(Value::Array(attached)) = vm.field(parent, prop!("Attached")) else { return };
+        if attached.contains(&Value::Object(Some(child))) {
+            let mut next = attached.clone();
+            next.retain(|value| value.as_obj() != Some(child));
+            vm.set_field(parent, prop!("Attached"), Value::Array(next));
+        }
+    }
+
+    /// Rebuilds bone links from a loaded level's actor properties.
+    pub(crate) fn restore_attachments(&self, vm: &mut Vm) {
+        let links: Vec<_> = vm.actors.iter().filter_map(|&child| {
+            let (base, bone) = bone_attachment(vm, child)?;
+            Some((base, child, bone.to_owned()))
+        }).collect();
+        for (base, child, bone) in links {
+            self.attach_actor_to_bone(vm, base, child, &bone);
+        }
+    }
+
+    pub(crate) fn restore_unattached_boltons(&self, vm: &mut Vm) {
+        // Older Rust saves can have the pawn's bolton reference but no Base or AttachmentBone
+        // on the part: the script spawned it, then AttachToBone rejected the socket name.
+        let mut orphans = Vec::new();
+        for &pawn in &vm.actors {
+            if vm.objects[pawn].deleted {
+                continue;
+            }
+            let boltons = match vm.field(pawn, prop!("Boltons")) {
+                Some(Value::Array(parts)) => parts.as_slice(),
+                _ => &[],
+            };
+            for part in boltons.iter().chain(vm.field(pawn, prop!("TempBolton"))) {
+                let Value::Struct(fields) = part else { continue };
+                let field = |name: &str| fields.iter().find(|(key, _)| key.eq_ignore_ascii_case(name)).map(|(_, value)| value);
+                let Some(child) = field("part").and_then(Value::as_obj) else { continue };
+                if field("bInActive").is_some_and(Value::as_bool)
+                    || vm.objects.get(child).is_none_or(|o| o.deleted)
+                    || vm.field(child, prop!("Base")).and_then(Value::as_obj).is_some()
+                    || vm.field(child, prop!("AttachmentBone")).is_some_and(|value| !value.is_none_name())
+                {
+                    continue;
+                }
+                let Some(Value::Name(bone) | Value::Str(bone)) = field("bone") else { continue };
+                let head = field("bAttachToHead").is_some_and(Value::as_bool) || bone.eq_ignore_ascii_case("NODE_Parent");
+                let parent = if head { vm.field(pawn, prop!("MyHead")).and_then(Value::as_obj) } else { Some(pawn) };
+                if let Some(parent) = parent.filter(|&parent| vm.objects.get(parent).is_some_and(|o| !o.deleted)) {
+                    let has_socket = self.with_inst(vm, parent, |inst| inst.skeleton.has_socket(bone)).unwrap_or(false)
+                        || self.default_attachment_mesh(vm, parent).is_some_and(|mesh| mesh.skeleton.has_socket(bone));
+                    if has_socket {
+                        orphans.push((parent, child, bone.clone()));
+                    }
+                }
+            }
+        }
+        for (parent, child, bone) in orphans {
+            self.attach_actor_to_bone(vm, parent, child, &bone);
+        }
+    }
+
+    /// Repair dolls a previous AttachFPPart call hid after the weapon's "k" socket failed.
+    pub(crate) fn restore_hidden_krotchy(&self, vm: &mut Vm) {
+        let hidden: Vec<_> = vm.actors.iter().filter_map(|&weapon| {
+            if vm.objects[weapon].deleted {
+                return None;
+            }
+            let doll = vm.field(weapon, prop!("Krotch")).and_then(Value::as_obj)?;
+            if vm.objects.get(doll)?.deleted || vm.field(doll, prop!("Base")).and_then(Value::as_obj).is_some_and(|base| base != weapon) {
+                return None;
+            }
+            let invisible = vm.field(weapon, prop!("InvisSkinTex"))?.as_resource()?;
+            let Some(Value::Array(skins)) = vm.field(doll, prop!("Skins")) else { return None };
+            (skins.first().and_then(Value::as_resource) == Some(invisible)).then_some((weapon, doll, skins.clone()))
+        }).collect();
+        for (weapon, doll, mut skins) in hidden {
+            if self.attach_actor_to_bone(vm, weapon, doll, "k") {
+                let default = match vm.default_value(vm.objects[doll].class, "Skins") {
+                    Some(Value::Array(skins)) => skins.first().cloned(),
+                    _ => None,
+                };
+                skins[0] = default.unwrap_or(Value::Object(None));
+                vm.set_field(doll, prop!("Skins"), Value::Array(skins));
+            }
         }
     }
 
@@ -606,6 +728,12 @@ impl GameHost {
         }
     }
 
+    /// Resynchronizes the children of an actor whose script placed it for Canvas.DrawActor.
+    pub fn update_bone_children(&self, vm: &mut Vm, parent: ObjId) {
+        let physics = self.world.borrow().clone();
+        self.place_children(vm, parent, &mut Vec::new(), &mut Vec::new(), physics.as_deref());
+    }
+
     /// Moves every actor attached to `a`'s bones to its bone transform.
     fn place_children(&self, vm: &mut Vm, a: ObjId, ids: &mut Vec<u64>, moves: &mut Vec<(u64, Mat4)>, physics: Option<&dyn Host>) {
         let world = {
@@ -614,21 +742,25 @@ impl GameHost {
             let world = skel_actor_world(vm, a, x.inst.skeleton.mesh_xform);
             ids.clear();
             ids.extend(x.inst.attachments().map(|(id, _)| *id));
-            for &id in ids.iter() {
-                // Script may change RelativeLocation/Rotation after attaching (heads do).
-                if let Some(child) = vm.objects.get(id as usize).filter(|o| !o.deleted).map(|_| id as ObjId) {
-                    let (rel_l, rel_r) = attachment_relative(vm, child);
-                    x.inst.set_attachment_relative(id, rel_l, rel_r);
+            ids.retain(|&id| {
+                let child = id as ObjId;
+                if vm.objects.get(child).is_none_or(|o| o.deleted)
+                    || vm.field(child, prop!("Base")).and_then(Value::as_obj) != Some(a)
+                {
+                    x.inst.detach_from_bone(id);
+                    Self::remove_attached_actor(vm, a, child);
+                    return false;
                 }
-            }
+                // Script may change RelativeLocation/Rotation after attaching (heads do).
+                let (rel_l, rel_r) = attachment_relative(vm, child);
+                x.inst.set_attachment_relative(id, rel_l, rel_r);
+                true
+            });
             x.inst.attachment_transforms_into(ids, moves);
             world
         };
         for &(id, transform) in moves.iter() {
             let child = id as ObjId;
-            if vm.objects.get(child).is_none_or(|o| o.deleted) {
-                continue;
-            }
             let w = world * transform;
             let loc = w.w_axis.truncate().to_array();
             let rot = mat3_to_rotator(orthonormal(Mat3::from_mat4(w)));
@@ -901,29 +1033,18 @@ impl GameHost {
             "attachtobone" => {
                 let Some(child) = a.first().and_then(|v| v.as_obj()) else { return Some(Value::Bool(false)) };
                 let bone = arg_name(a, 1).unwrap_or_default();
-                let (rel_l, rel_r) = attachment_relative(vm, child);
-                let ok = self.with_inst(vm, me, |i| i.attach_to_bone(child as u64, &bone, rel_l, rel_r)).unwrap_or(false);
-                if ok {
-                    vm.set_prop(child, "AttachmentBone", Value::Name(bone));
-                    vm.set_prop(child, "Base", Value::Object(Some(me)));
-                    if let Some(Value::Array(mut att)) = vm.get_prop(me, "Attached").cloned() {
-                        if !att.iter().any(|v| v.as_obj() == Some(child)) {
-                            att.push(Value::Object(Some(child)));
-                            vm.set_prop(me, "Attached", Value::Array(att));
-                        }
-                    }
-                }
-                Value::Bool(ok)
+                Value::Bool(self.attach_actor_to_bone(vm, me, child, &bone))
             }
             "detachfrombone" => {
                 let Some(child) = a.first().and_then(|v| v.as_obj()) else { return Some(Value::Bool(false)) };
-                let ok = self.anims.borrow_mut().get_mut(&me).is_some_and(|x| x.inst.detach_from_bone(child as u64));
+                let ok = bone_attachment(vm, child).is_some_and(|(base, _)| base == me);
+                let removed = self.anims.borrow_mut().get_mut(&me).is_some_and(|anim| anim.inst.detach_from_bone(child as u64));
+                if ok || removed {
+                    Self::remove_attached_actor(vm, me, child);
+                }
                 if ok {
-                    vm.set_prop(child, "AttachmentBone", Value::Name("None".into()));
-                    if let Some(Value::Array(mut att)) = vm.get_prop(me, "Attached").cloned() {
-                        att.retain(|v| v.as_obj() != Some(child));
-                        vm.set_prop(me, "Attached", Value::Array(att));
-                    }
+                    vm.set_field(child, prop!("AttachmentBone"), Value::Name("None".into()));
+                    vm.set_field(child, prop!("Base"), Value::Object(None));
                 }
                 Value::Bool(ok)
             }

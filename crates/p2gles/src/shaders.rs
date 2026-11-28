@@ -84,10 +84,23 @@ layout(location=10) in vec4 aM3;
 uniform bool uInst;
 uniform mat4 uVP;
 uniform mat4 uModel;
-uniform mat4 uJoints[64];
 uniform bool uSkin;
 uniform vec3 uCam;
 uniform mat3 uUvM;
+#ifdef JOINT_TEXTURE
+uniform highp sampler2D uJointTexture;
+mat4 joint(uint index) {
+    // 64 matrices per row, with one RGBA texel per column of the matrix.
+    ivec2 p = ivec2(int(index % 64u) * 4, int(index / 64u));
+    return mat4(texelFetch(uJointTexture, p, 0), texelFetch(uJointTexture, p + ivec2(1, 0), 0),
+                texelFetch(uJointTexture, p + ivec2(2, 0), 0), texelFetch(uJointTexture, p + ivec2(3, 0), 0));
+}
+#else
+uniform mat4 uJoints[64];
+mat4 joint(uint index) {
+    return uJoints[index];
+}
+#endif
 out vec2 vUv;
 out vec2 vUv2;
 out vec4 vCol;
@@ -98,7 +111,7 @@ void main() {
     vec4 p = vec4(aPos, 1.0);
     vec3 n = aNrm;
     if (uSkin) {
-        mat4 m = aW.x * uJoints[aJ.x] + aW.y * uJoints[aJ.y] + aW.z * uJoints[aJ.z] + aW.w * uJoints[aJ.w];
+        mat4 m = aW.x * joint(aJ.x) + aW.y * joint(aJ.y) + aW.z * joint(aJ.z) + aW.w * joint(aJ.w);
         p = m * p;
         n = mat3(m) * n;
     } else {

@@ -76,6 +76,13 @@ pub struct LodModel {
     pub max_influences: i32,
 }
 
+/// The bone-local origin and basis of a named mesh attachment.
+#[derive(Debug, Clone, Copy)]
+pub struct AttachmentCoords {
+    pub origin: [f32; 3],
+    pub axes: [[f32; 3]; 3],
+}
+
 #[derive(Debug, Clone)]
 pub struct SkeletalMesh {
     pub name: String,
@@ -94,6 +101,7 @@ pub struct SkeletalMesh {
     pub skeletal_depth: i32,
     pub attach_aliases: Vec<String>,
     pub attach_bones: Vec<String>,
+    pub attach_coords: Vec<AttachmentCoords>,
     pub lods: Vec<LodModel>,
     pub props: Properties,
 }
@@ -330,7 +338,7 @@ fn read_skeletal_mesh_impl(pkg: &Package, export: usize, trace: bool) -> Result<
     let _bone_influences = r.array(|r| r.bytes(1).map(|_| ()))?;
     let attach_aliases = r.array(|r| name_ref(pkg, r))?;
     let attach_bones = r.array(|r| name_ref(pkg, r))?;
-    let _attach_coords = r.array(|r| r.bytes(48).map(|_| ()))?;
+    let attach_coords = r.array(|r| Ok(AttachmentCoords { origin: r.vec3()?, axes: [r.vec3()?, r.vec3()?, r.vec3()?] }))?;
     let lods = r.array(read_lod)?;
     // Original (pre-LOD) import data kept for re-processing: unknown array (always empty in the
     // shipped files), points, wedges, triangles (with smoothing groups), influences, and the
@@ -387,6 +395,7 @@ fn read_skeletal_mesh_impl(pkg: &Package, export: usize, trace: bool) -> Result<
         skeletal_depth,
         attach_aliases,
         attach_bones,
+        attach_coords,
         lods,
         props,
     };

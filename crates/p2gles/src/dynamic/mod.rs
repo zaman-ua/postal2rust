@@ -39,7 +39,7 @@ pub struct TexIn<'a> {
 }
 
 pub struct Dynamic {
-    progs: [pass::Prog; 2],
+    progs: [pass::Prog; 4],
     canvas: CanvasProg,
     part: CanvasProg,
     grade: Option<grade::GradePass>,
@@ -47,6 +47,7 @@ pub struct Dynamic {
     textures: IdMap<glow::Texture>,
     white: glow::Texture,
     inst_vbo: glow::Buffer,
+    joint_texture: Option<pass::JointTexture>,
     aniso: bool,
     pub draws: u32,
     pub tris: u64,
@@ -55,7 +56,7 @@ pub struct Dynamic {
 impl Dynamic {
     pub fn new(gl: &glow::Context) -> Dynamic {
         let aniso = gl.supported_extensions().contains("GL_EXT_texture_filter_anisotropic");
-        let progs = [pass::compile(gl, false), pass::compile(gl, true)];
+        let progs = std::array::from_fn(|i| pass::compile(gl, i & 1 != 0, i & 2 != 0));
         let white = unsafe {
             let t = gl.create_texture().unwrap();
             gl.bind_texture(glow::TEXTURE_2D, Some(t));
@@ -67,7 +68,7 @@ impl Dynamic {
         let canvas = CanvasProg::new(gl, CANVAS_VS, CANVAS_FS, &["uVP", "uTint", "uSlotColor[0]", "uXu[0]", "uXv[0]", "uKinds", "uOps", "uParams", "uTex0", "uTex1", "uTex2"]);
         let part = CanvasProg::new(gl, PART_VS, PART_FS, &["uVP", "uCam", "uParams", "uFog", "uFogColor", "uTex"]);
         let inst_vbo = unsafe { gl.create_buffer().unwrap() };
-        Dynamic { progs, canvas, part, grade: None, meshes: Default::default(), textures: Default::default(), white, inst_vbo, aniso, draws: 0, tris: 0 }
+        Dynamic { progs, canvas, part, grade: None, meshes: Default::default(), textures: Default::default(), white, inst_vbo, joint_texture: None, aniso, draws: 0, tris: 0 }
     }
 
     pub fn has_mesh(&self, id: u64) -> bool {
@@ -96,8 +97,9 @@ impl Dynamic {
                 gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, &packed.vertices, glow::DYNAMIC_DRAW);
                 gl.buffer_data_u8_slice(glow::ELEMENT_ARRAY_BUFFER, &packed.indices, glow::DYNAMIC_DRAW);
                 mesh.count = packed.count;
+                mesh.extended_joints = packed.extended_joints;
             } else {
-                let mesh = new_mesh(gl, &packed.vertices, &packed.indices, packed.count);
+                let mesh = new_mesh(gl, packed);
                 self.meshes.insert(id, mesh);
             }
             gl.bind_vertex_array(None);

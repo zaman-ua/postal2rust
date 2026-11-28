@@ -109,10 +109,11 @@ pub(super) struct Prog {
     fog_mix: Option<glow::UniformLocation>,
 }
 
-pub(super) fn compile(gl: &glow::Context, masked: bool) -> Prog {
+pub(super) fn compile(gl: &glow::Context, masked: bool, joint_texture: bool) -> Prog {
     unsafe {
         let fs = if masked { program::with_define(DYN_FS, "ALPHA_TEST") } else { DYN_FS.into() };
-        let p = program::link(gl, "dyn", DYN_VS, &fs);
+        let vs = if joint_texture { program::with_define(DYN_VS, "JOINT_TEXTURE") } else { DYN_VS.into() };
+        let p = program::link(gl, "dyn", &vs, &fs);
         gl.use_program(Some(p));
         let l = |n: &str| gl.get_uniform_location(p, n);
         if let Some(t) = l("uTex") {
@@ -120,6 +121,9 @@ pub(super) fn compile(gl: &glow::Context, masked: bool) -> Prog {
         }
         if let Some(t) = l("uLm") {
             gl.uniform_1_i32(Some(&t), 1);
+        }
+        if let Some(t) = l("uJointTexture") {
+            gl.uniform_1_i32(Some(&t), 2);
         }
         Prog {
             p,
@@ -139,6 +143,48 @@ pub(super) fn compile(gl: &glow::Context, masked: bool) -> Prog {
             fog: l("uFog"),
             fog_color: l("uFogColor"),
             fog_mix: l("uFogMix"),
+        }
+    }
+}
+
+/// Stores the full pose for meshes that reference joints beyond the fast uniform array.
+/// The 256x1024 maximum covers all u16 indices within the GLES 3.0 minimum texture size.
+pub(super) struct JointTexture {
+    texture: glow::Texture,
+    height: i32,
+}
+
+impl JointTexture {
+    const JOINTS_PER_ROW: usize = 64; // Match the shader's texelFetch coordinates.
+
+    unsafe fn new(gl: &glow::Context) -> Self {
+        Self { texture: unsafe { gl.create_texture().unwrap() }, height: 0 }
+    }
+
+    unsafe fn upload(&mut self, gl: &glow::Context, joints: &[Mat4], data: &mut Vec<f32>) {
+        let joints = &joints[..joints.len().min(u16::MAX as usize + 1)];
+        let rows = joints.len().div_ceil(Self::JOINTS_PER_ROW).max(1);
+        let width = (Self::JOINTS_PER_ROW * 4) as i32;
+        let height = rows as i32;
+        data.clear();
+        data.extend(joints.iter().flat_map(|m| m.to_cols_array()));
+        data.resize(rows * Self::JOINTS_PER_ROW * 16, 0.0);
+        unsafe {
+            let bytes = std::slice::from_raw_parts(data.as_ptr().cast(), std::mem::size_of_val(data.as_slice()));
+            let pixels = glow::PixelUnpackData::Slice(Some(bytes));
+            gl.active_texture(glow::TEXTURE2);
+            gl.bind_texture(glow::TEXTURE_2D, Some(self.texture));
+            if self.height == 0 {
+                gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MIN_FILTER, glow::NEAREST as i32);
+                gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAG_FILTER, glow::NEAREST as i32);
+            }
+            if height > self.height {
+                gl.tex_image_2d(glow::TEXTURE_2D, 0, glow::RGBA32F as i32, width, height, 0, glow::RGBA, glow::FLOAT, pixels);
+                self.height = height;
+            } else {
+                gl.tex_sub_image_2d(glow::TEXTURE_2D, 0, 0, 0, width, height, glow::RGBA, glow::FLOAT, pixels);
+            }
+            gl.active_texture(glow::TEXTURE0);
         }
     }
 }
@@ -173,8 +219,9 @@ impl Dynamic {
             gl.front_face(glow::CCW);
             gl.active_texture(glow::TEXTURE0);
             let mut cur_prog = usize::MAX;
-            let mut sent: [Sent; 2] = Default::default();
+            let mut sent: [Sent; 4] = Default::default();
             let mut joint_data: Vec<f32> = Vec::new();
+            let mut textured_pose = None;
             let mut cur_vao = None;
             let mut cur_tex: Option<Option<u64>> = None;
             let mut cur_state: Option<(Blend, bool)> = None;
@@ -203,7 +250,8 @@ impl Dynamic {
                     gl.clear(glow::DEPTH_BUFFER_BIT);
                     overlay_cleared = true;
                 }
-                let pi = (d.blend == Blend::Mask) as usize;
+                let extended = m.extended_joints && d.joints.is_some();
+                let pi = usize::from(d.blend == Blend::Mask) + 2 * usize::from(extended);
                 let p = &self.progs[pi];
                 if cur_prog != pi {
                     gl.use_program(Some(p.p));
@@ -295,6 +343,12 @@ impl Dynamic {
                     gl.uniform_1_i32(p.skin.as_ref(), d.joints.is_some() as i32);
                 }
                 match &d.joints {
+                    Some(j) if extended => {
+                        if changed(&mut textured_pose, j.as_ptr()) {
+                            let texture = self.joint_texture.get_or_insert_with(|| JointTexture::new(gl));
+                            texture.upload(gl, j, &mut joint_data);
+                        }
+                    }
                     Some(j) => {
                         if changed(&mut sent.joints, j.as_ptr()) {
                             joint_data.clear();

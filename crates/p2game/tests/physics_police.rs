@@ -56,6 +56,110 @@ fn relinking_a_pawn_mesh_keeps_its_head_attached() {
 }
 
 #[test]
+fn police_badges_use_named_sockets_even_in_an_older_save() {
+    let Some(mut game) = boot("police") else { return };
+    let vm = &mut game.world.vm;
+    let badges: Vec<_> = vm.actors.iter().copied().filter(|&a| {
+        !vm.objects[a].deleted && vm.get_prop(a, "StaticMesh").and_then(Value::as_resource)
+            .is_some_and(|mesh| mesh.to_ascii_lowercase().ends_with(".cop_badge"))
+    }).collect();
+    assert!(!badges.is_empty());
+    for &badge in &badges {
+        assert!(vm.get_prop(badge, "Base").and_then(Value::as_obj).is_some());
+        assert!(vm.get_prop(badge, "AttachmentBone").unwrap().as_name().eq_ignore_ascii_case("cop_badge"));
+    }
+
+    game.host.update_attachments(vm);
+    let badge = badges[0];
+    let parent = vm.get_prop(badge, "Base").and_then(Value::as_obj).unwrap();
+    let name = vm.object_name(badge);
+    let mesh = game.host.anims.borrow()[&parent].mesh.clone();
+    let decoded = upkg::skeletal::read_skeletal_mesh(&mesh.obj.pkg, mesh.obj.export).unwrap();
+    let alias = decoded.attach_aliases.iter().position(|a| a.eq_ignore_ascii_case("cop_badge")).unwrap();
+    let expected = game.host.with_inst(vm, parent, |inst| {
+        let bone = inst.skeleton.bone(&decoded.attach_bones[alias]).unwrap();
+        let world = p2game::host::skel_actor_world(vm, parent, inst.skeleton.mesh_xform);
+        (world * inst.bone_actor_matrix(bone)).transform_point3(Vec3::from(decoded.attach_coords[alias].origin))
+    }).unwrap();
+    assert!(Vec3::from(vm.actor_loc(badge)).abs_diff_eq(expected, 0.01));
+
+    // A pre-fix save retained the pawn's Boltons entry but neither attachment property.
+    let result = vm.call(vm.objects[parent].class, Some(parent), "DetachFromBone", vec![Value::Object(Some(badge))]).unwrap();
+    assert!(result.as_bool());
+    let dir = std::env::temp_dir().join(format!("p2game-save-badge-socket-{}", std::process::id()));
+    p2game::save::save_slot(&game, &dir, 0, "old badge attachment").unwrap();
+    p2game::save::load_file(&mut game, &p2game::save::slot_path(&dir, 0)).unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
+
+    let vm = &game.world.vm;
+    let badge = vm.actors.iter().copied().find(|&a| vm.object_name(a) == name).unwrap();
+    assert!(vm.get_prop(badge, "Base").and_then(Value::as_obj).is_some());
+    assert!(vm.get_prop(badge, "AttachmentBone").unwrap().as_name().eq_ignore_ascii_case("cop_badge"));
+}
+
+#[test]
+fn an_old_save_recovers_the_hidden_krotchy_doll() {
+    let Some(mut game) = boot("police") else { return };
+    let vm = &mut game.world.vm;
+    let weapon_class = vm.find_class_by_name("Inventory.MrDKNadeWeapon").unwrap();
+    let doll_class = vm.find_class_by_name("Inventory.MrDKNade").unwrap();
+    let weapon = vm.spawn_actor(weapon_class, SpawnParams::default(), false).unwrap();
+    let doll = vm.spawn_actor(doll_class, SpawnParams { owner: Some(weapon), ..Default::default() }, false).unwrap();
+    let invisible = vm.get_prop(weapon, "InvisSkinTex").unwrap().clone();
+    assert!(invisible.as_resource().is_some());
+    vm.set_prop(weapon, "Krotch", Value::Object(Some(doll)));
+    vm.set_prop(doll, "Skins", Value::Array(vec![invisible.clone()]));
+    let name = vm.object_name(weapon);
+
+    let dir = std::env::temp_dir().join(format!("p2game-save-krotchy-socket-{}", std::process::id()));
+    p2game::save::save_slot(&game, &dir, 0, "old Krotchy attachment").unwrap();
+    p2game::save::load_file(&mut game, &p2game::save::slot_path(&dir, 0)).unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
+
+    let vm = &game.world.vm;
+    let weapon = vm.actors.iter().copied().find(|&a| vm.object_name(a) == name).unwrap();
+    let doll = vm.get_prop(weapon, "Krotch").and_then(Value::as_obj).unwrap();
+    assert_eq!(vm.get_prop(doll, "Base").and_then(Value::as_obj), Some(weapon));
+    assert_eq!(vm.get_prop(doll, "AttachmentBone"), Some(&Value::Name("k".into())));
+    assert!(matches!(vm.get_prop(doll, "Skins"), Some(Value::Array(skins)) if skins.first() != Some(&invisible)));
+}
+
+#[test]
+fn moving_a_bone_attachment_removes_the_old_parents_link() {
+    let Some(mut game) = boot("police") else { return };
+    let vm = &mut game.world.vm;
+    let class = vm.find_class_by_name("Engine.Trigger").unwrap();
+    let spawn = |vm: &mut Vm| vm.spawn_actor(class, SpawnParams::default(), false).unwrap();
+    let (new, old, child) = (spawn(vm), spawn(vm), spawn(vm));
+    for (parent, x) in [(new, 1_000.0), (old, 5_000.0)] {
+        vm.set_prop(parent, "Mesh", Value::Resource("Characters.Avg_M_SS_Pants".into()));
+        vm.set_prop(parent, "Location", Value::Vector([x, 0.0, 0.0]));
+    }
+    let attached = |vm: &Vm, parent| matches!(vm.get_prop(parent, "Attached"), Some(Value::Array(items)) if items.contains(&Value::Object(Some(child))));
+    let attach = |vm: &mut Vm, parent, bone: &str| {
+        vm.call(class, Some(parent), "AttachToBone", vec![Value::Object(Some(child)), Value::Name(bone.into())]).unwrap().as_bool()
+    };
+    assert!(attach(vm, old, "MALE01 spine2"));
+    game.host.update_attachments(vm);
+    let before = Vec3::from(vm.actor_loc(child));
+    assert!(!attach(vm, new, "UnknownSocket"));
+    assert!(attached(vm, old) && !attached(vm, new));
+    assert!(attach(vm, new, "MALE01 spine2"));
+    assert!(!attached(vm, old) && attached(vm, new));
+    assert!(!game.host.anims.borrow()[&old].inst.attachments().any(|(&id, _)| id == child as u64));
+
+    let detach = |vm: &mut Vm, parent| vm.call(class, Some(parent), "DetachFromBone", vec![Value::Object(Some(child))]).unwrap().as_bool();
+    assert!(!detach(vm, old));
+    game.host.update_attachments(vm);
+    let after = Vec3::from(vm.actor_loc(child));
+    assert!(after.abs_diff_eq(before - Vec3::X * 4_000.0, 0.01));
+    assert_eq!(vm.get_prop(child, "Base").and_then(Value::as_obj), Some(new));
+    assert!(detach(vm, new));
+    assert!(!attached(vm, new));
+    assert_eq!(vm.get_prop(child, "Base").and_then(Value::as_obj), None);
+}
+
+#[test]
 fn collision_natives_update_the_world_before_the_next_tick() {
     let Some(mut game) = boot("police") else { return };
     let physics = p2game::physics::current().expect("physics installed");

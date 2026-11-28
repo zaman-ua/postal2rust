@@ -20,7 +20,7 @@ use std::collections::{HashMap, HashSet};
 use uscript::vm::{ObjId, Value, Vm};
 
 /// `EDrawType::DT_Mesh`.
-const DT_MESH: u8 = 2;
+pub(crate) const DT_MESH: u8 = 2;
 
 /// A rig posed from a VM actor's animation instance.
 #[derive(Component)]

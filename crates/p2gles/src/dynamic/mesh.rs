@@ -23,6 +23,7 @@ pub struct PackedMesh {
     pub(super) vertices: Vec<u8>,
     pub(super) indices: Vec<u8>,
     pub(super) count: i32,
+    pub(super) extended_joints: bool,
 }
 
 /// Interleaves a mesh into the layout of `DYN_VS` (no GL calls); `None` if there is nothing to draw.
@@ -37,20 +38,24 @@ pub fn pack_mesh(m: &MeshIn) -> Option<PackedMesh> {
             buf.extend_from_slice(&x.to_ne_bytes());
         }
     };
+    let mut extended_joints = false;
     for i in 0..n {
         f(&mut buf, &m.pos[i]);
         f(&mut buf, &m.normal.and_then(|a| a.get(i).copied()).unwrap_or([0.0, 1.0, 0.0]));
         f(&mut buf, &m.uv0.and_then(|a| a.get(i).copied()).unwrap_or([0.0; 2]));
         f(&mut buf, &m.uv1.and_then(|a| a.get(i).copied()).unwrap_or([0.0; 2]));
         f(&mut buf, &m.color.and_then(|a| a.get(i).copied()).unwrap_or([1.0; 4]));
-        f(&mut buf, &m.weights.and_then(|a| a.get(i).copied()).unwrap_or([1.0, 0.0, 0.0, 0.0]));
-        for j in m.joints.and_then(|a| a.get(i).copied()).unwrap_or([0; 4]) {
-            buf.extend_from_slice(&j.min(MAX_JOINTS as u16 - 1).to_ne_bytes());
+        let weights = m.weights.and_then(|a| a.get(i).copied()).unwrap_or([1.0, 0.0, 0.0, 0.0]);
+        f(&mut buf, &weights);
+        for (joint, weight) in m.joints.and_then(|a| a.get(i).copied()).unwrap_or([0; 4]).into_iter().zip(weights) {
+            let joint = if weight == 0.0 { 0 } else { joint };
+            extended_joints |= joint as usize >= MAX_JOINTS;
+            buf.extend_from_slice(&joint.to_ne_bytes());
         }
     }
     debug_assert_eq!(buf.len(), n * STRIDE);
     let indices = m.indices.iter().flat_map(|i| i.to_ne_bytes()).collect();
-    Some(PackedMesh { vertices: buf, indices, count: m.indices.len() as i32 })
+    Some(PackedMesh { vertices: buf, indices, count: m.indices.len() as i32, extended_joints })
 }
 
 pub(super) struct GpuMesh {
@@ -58,18 +63,19 @@ pub(super) struct GpuMesh {
     pub(super) vbo: glow::Buffer,
     pub(super) ibo: glow::Buffer,
     pub(super) count: i32,
+    pub(super) extended_joints: bool,
     /// Whether this VAO has the per-instance attributes enabled (vertex array state).
     pub(super) instanced: Cell<bool>,
 }
 
 /// A new vertex array in the layout of `DYN_VS`; leaves it bound.
-pub(super) unsafe fn new_mesh(gl: &glow::Context, vertices: &[u8], indices: &[u8], count: i32) -> GpuMesh {
+pub(super) unsafe fn new_mesh(gl: &glow::Context, packed: &PackedMesh) -> GpuMesh {
     unsafe {
         let vao = gl.create_vertex_array().unwrap();
         gl.bind_vertex_array(Some(vao));
         let vbo = gl.create_buffer().unwrap();
         gl.bind_buffer(glow::ARRAY_BUFFER, Some(vbo));
-        gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, vertices, glow::STATIC_DRAW);
+        gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, &packed.vertices, glow::STATIC_DRAW);
         let stride = STRIDE as i32;
         for (loc, size, off) in [(0u32, 3, 0), (1, 3, 12), (2, 2, 24), (3, 2, 32), (4, 4, 40), (5, 4, 56)] {
             gl.enable_vertex_attrib_array(loc);
@@ -79,8 +85,34 @@ pub(super) unsafe fn new_mesh(gl: &glow::Context, vertices: &[u8], indices: &[u8
         gl.vertex_attrib_pointer_i32(6, 4, glow::UNSIGNED_SHORT, stride, 72);
         let ibo = gl.create_buffer().unwrap();
         gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(ibo));
-        gl.buffer_data_u8_slice(glow::ELEMENT_ARRAY_BUFFER, indices, glow::STATIC_DRAW);
-        GpuMesh { vao, vbo, ibo, count, instanced: Cell::new(false) }
+        gl.buffer_data_u8_slice(glow::ELEMENT_ARRAY_BUFFER, &packed.indices, glow::STATIC_DRAW);
+        GpuMesh { vao, vbo, ibo, count: packed.count, extended_joints: packed.extended_joints, instanced: Cell::new(false) }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn packing_preserves_weighted_joint_indices_above_the_uniform_limit() {
+        let mut mesh = MeshIn {
+            pos: &[[0.0; 3]],
+            normal: None,
+            uv0: None,
+            uv1: None,
+            color: None,
+            joints: Some(&[[63, 64, 129, u16::MAX]]),
+            weights: Some(&[[0.5, 0.25, 0.25, 0.0]]),
+            indices: &[0, 0, 0],
+        };
+        let packed = pack_mesh(&mesh).unwrap();
+        let joints: Vec<_> = packed.vertices[72..80].chunks_exact(2).map(|j| u16::from_ne_bytes([j[0], j[1]])).collect();
+        assert_eq!(joints, [63, 64, 129, 0]);
+        assert!(packed.extended_joints);
+
+        mesh.weights = None; // Only joint 63 has a nonzero weight.
+        assert!(!pack_mesh(&mesh).unwrap().extended_joints);
     }
 }
 

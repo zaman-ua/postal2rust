@@ -792,6 +792,8 @@ pub fn load_into_with(game: &mut Game, save: std::sync::Arc<Package>, sidecar_pa
     // PostLoadGame relinks pawn meshes and replaces their animation instances.
     game.host.restore_attachments(vm);
     if post_load {
+        game.host.restore_unattached_boltons(vm);
+        game.host.restore_hidden_krotchy(vm);
         game.host.update_attachments(vm);
     }
     st
