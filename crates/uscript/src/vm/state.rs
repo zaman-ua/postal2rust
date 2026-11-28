@@ -549,11 +549,15 @@ impl Vm {
         // span can only start through a property write. Saves reading ~5000 scattered property
         // vectors per frame on a big level.
         if self.tick_idle.get(obj).copied().unwrap_or(false) {
-            self.apply_tick_wakes();
+            self.tick_wakes.apply(&mut self.tick_idle);
             if self.tick_idle[obj] {
                 return;
             }
         }
+        self.tick_live_actor(obj, dt);
+    }
+
+    fn tick_live_actor(&mut self, obj: ObjId, dt: f32) {
         if self.objects[obj].deleted {
             return;
         }
@@ -632,22 +636,11 @@ impl Vm {
         if o.deleted || o.exec.state.is_some() || o.exec.code.is_some() || o.exec.latent.is_some() {
             return;
         }
-        o.slots.wake_on_write(obj);
+        o.slots.wake = Some((obj, self.tick_wakes.clone()));
         if self.tick_idle.len() <= obj {
             self.tick_idle.resize(obj + 1, false);
         }
         self.tick_idle[obj] = true;
-    }
-
-    /// Clears the idle mark of every tick-idle object written since the last call.
-    fn apply_tick_wakes(&mut self) {
-        crate::vm::TICK_WAKE.with(|w| {
-            for id in w.borrow_mut().drain(..) {
-                if let Some(idle) = self.tick_idle.get_mut(id as usize) {
-                    *idle = false;
-                }
-            }
-        });
     }
 
     /// An actor that enters a state (or is otherwise given something to run) is no longer
@@ -680,15 +673,49 @@ impl Vm {
             let t = self.get_prop(l, "TimeSeconds").map(|v| v.as_float()).unwrap_or(0.0);
             self.set_prop(l, "TimeSeconds", Value::Float(t + dt * dil));
         }
-        let list = self.actors.clone();
-        for a in list {
-            // Idle actors are passed over on the dense flags alone; a write to one earlier in
-            // this frame (pending in TICK_WAKE) still gets it ticked, as before.
-            if self.tick_idle.get(a).copied().unwrap_or(false) && crate::vm::TICK_WAKE.with(|w| w.borrow().is_empty()) {
+        let mut list = std::mem::take(&mut self.tick_order);
+        list.clear();
+        list.extend_from_slice(&self.actors);
+        self.tick_wakes.apply(&mut self.tick_idle);
+        for &a in &list {
+            if self.tick_idle.get(a).copied().unwrap_or(false) {
                 continue;
             }
-            self.tick_actor(a, dt);
+            self.tick_live_actor(a, dt);
+            // Script may have written to an idle actor later in this tick's actor order.
+            self.tick_wakes.apply(&mut self.tick_idle);
         }
+        self.tick_order = list;
         self.cleanup_destroyed();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::host::SpawnParams;
+
+    #[test]
+    fn ticking_a_second_vm_does_not_consume_the_first_vms_wakeup() {
+        let Some(root) = std::env::var_os("POSTAL2_DIR") else { return };
+        let dir = std::path::PathBuf::from(root).join("System");
+        let mut first = Vm::new(&dir).unwrap();
+        let mut second = Vm::new(&dir).unwrap();
+        let spawn_idle = |vm: &mut Vm| {
+            let class = vm.find_class("Engine", "Trigger").unwrap();
+            let actor = vm.spawn_actor(class, SpawnParams::default(), false).unwrap();
+            vm.mark_tick_idle(actor);
+            assert!(vm.tick_idle[actor]);
+            actor
+        };
+        let a = spawn_idle(&mut first);
+        let b = spawn_idle(&mut second);
+        assert_eq!(a, b);
+
+        first.set_prop(a, "LifeSpan", Value::Float(0.1));
+        second.tick_actor(b, 0.2);
+        first.tick_actor(a, 0.2);
+        assert!(first.objects[a].deleted);
+        assert!(!second.objects[b].deleted);
     }
 }

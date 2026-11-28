@@ -41,6 +41,7 @@ use crate::{Result, ScriptError};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}};
 use upkg::ObjRef;
 
 mod state;
@@ -377,23 +378,41 @@ static SLOTS_INCARNATION: std::sync::atomic::AtomicU64 = std::sync::atomic::Atom
 pub struct Slots {
     values: Vec<Value>,
     wgen: u64,
-    /// Object id + 1 while the object is tick-idle: the next write reports it in [`TICK_WAKE`].
-    wake: u32,
+    /// The next write wakes this object while it is tick-idle.
+    wake: Option<(ObjId, Arc<TickWakes>)>,
 }
 
-thread_local! {
-    /// Tick-idle objects written since `tick_world` last looked (see [`Slots`]' `wake`).
-    pub(crate) static TICK_WAKE: std::cell::RefCell<Vec<u32>> = const { std::cell::RefCell::new(Vec::new()) };
+/// Each VM owns its wake queue, so ticking another VM on this thread cannot drain it.
+#[derive(Debug, Default)]
+struct TickWakes {
+    pending: AtomicBool,
+    actors: Mutex<Vec<ObjId>>,
+}
+
+impl TickWakes {
+    fn push(&self, actor: ObjId) {
+        let mut actors = self.actors.lock().unwrap();
+        actors.push(actor);
+        self.pending.store(true, Ordering::Release);
+    }
+
+    fn apply(&self, idle: &mut [bool]) {
+        if !self.pending.load(Ordering::Acquire) {
+            return;
+        }
+        let mut actors = self.actors.lock().unwrap();
+        self.pending.store(false, Ordering::Release);
+        for id in actors.drain(..) {
+            if let Some(mark) = idle.get_mut(id) {
+                *mark = false;
+            }
+        }
+    }
 }
 
 impl Slots {
     pub fn new(values: Vec<Value>) -> Self {
-        Slots { values, wgen: SLOTS_INCARNATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed) << 40, wake: 0 }
-    }
-
-    /// Reports the next write of these slots as a wake-up of tick-idle object `id`.
-    pub(crate) fn wake_on_write(&mut self, id: ObjId) {
-        self.wake = id as u32 + 1;
+        Slots { values, wgen: SLOTS_INCARNATION.fetch_add(1, Ordering::Relaxed) << 40, wake: None }
     }
 
     /// Write generation: changes whenever any slot may have been modified.
@@ -410,10 +429,8 @@ impl std::ops::DerefMut for Slots {
     #[inline]
     fn deref_mut(&mut self) -> &mut Vec<Value> {
         self.wgen = self.wgen.wrapping_add(1);
-        if self.wake != 0 {
-            let id = self.wake - 1;
-            self.wake = 0;
-            TICK_WAKE.with(|w| w.borrow_mut().push(id));
+        if let Some((id, queue)) = self.wake.take() {
+            queue.push(id);
         }
         &mut self.values
     }
@@ -759,12 +776,11 @@ pub struct Vm {
     pub(crate) tick_slots: Rc<Vec<Option<[usize; 4]>>>,
     /// Per class: true when an actor outside any state has no Tick to run (see `tick_actor`).
     pub(crate) tick_noop: Vec<Option<bool>>,
-    /// Per object: the slot generation at which `tick_actor` last found it idle (no Tick to run,
-    /// no state, no timer, no life span); 0 = not known idle. See `tick_actor`.
-    /// Per object: tick-idle (see `tick_actor`). Dense, so `tick_world` passes over idle actors
-    /// without touching their objects; a property write wakes one through [`TICK_WAKE`], a state
-    /// change through `wake_actor`.
-    pub(crate) tick_idle: Vec<bool>,
+    /// Per object: idle (no Tick, state, timer or lifespan), stored densely for `tick_world`.
+    tick_idle: Vec<bool>,
+    tick_wakes: Arc<TickWakes>,
+    /// Actor IDs at the start of a tick, reused between frames.
+    tick_order: Vec<ObjId>,
     pub(crate) object_slot_cache: Rc<Vec<Vec<usize>>>,
     pub missing_native_policy: MissingNativePolicy,
     /// Unimplemented natives encountered, keyed `"Class.Function"`, with call counts.
@@ -837,6 +853,8 @@ impl Vm {
             tick_slots: Rc::new(Vec::new()),
             tick_noop: Vec::new(),
             tick_idle: Vec::new(),
+            tick_wakes: Arc::default(),
+            tick_order: Vec::new(),
             object_slot_cache: Rc::new(Vec::new()),
             missing_native_policy: MissingNativePolicy::Strict,
             missing_natives: HashMap::new(),
@@ -1325,6 +1343,7 @@ impl Vm {
     pub fn truncate_objects(&mut self, n: usize) {
         self.objects.truncate(n);
         // Ids from `n` on will name new objects.
+        self.tick_wakes.apply(&mut self.tick_idle);
         self.tick_idle.truncate(n);
         // Every dropped subobject instance, including ones a later instantiation of the same
         // export superseded in the cache (class defaults may still point at those).

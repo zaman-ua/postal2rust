@@ -273,6 +273,35 @@ fn timers_and_lifespan() {
 }
 
 #[test]
+fn a_property_write_wakes_a_later_actor_in_the_same_tick() {
+    struct WakeOnDestroy {
+        earlier: ObjId,
+        later: ObjId,
+    }
+
+    impl Host for WakeOnDestroy {
+        fn actor_destroyed(&self, vm: &mut Vm, actor: ObjId) {
+            if actor == self.earlier {
+                vm.set_prop(self.later, "LifeSpan", Value::Float(0.1));
+            }
+        }
+    }
+
+    let mut vm = vm_or_skip!();
+    vm.init_world(None).unwrap();
+    let trigger = vm.find_class("Engine", "Trigger").unwrap();
+    let earlier = vm.spawn_actor(trigger, SpawnParams::default(), true).unwrap();
+    let later = vm.spawn_actor(trigger, SpawnParams::default(), true).unwrap();
+    vm.set_host(Rc::new(WakeOnDestroy { earlier, later }));
+    vm.tick_world(0.1);
+
+    vm.set_prop(earlier, "LifeSpan", Value::Float(0.1));
+    vm.tick_world(0.2);
+    assert!(vm.objects[earlier].deleted);
+    assert!(vm.objects[later].deleted);
+}
+
+#[test]
 fn headless_world_reports_missing_natives() {
     let Some(dir) = system_dir() else { return };
     let mut vm = Vm::new(dir).unwrap();
