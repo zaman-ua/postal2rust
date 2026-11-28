@@ -11,7 +11,8 @@ use p2game::boot::Game;
 use p2game::config::BootConfig;
 use p2game::level::World;
 use std::sync::Arc;
-use uscript::vm::Value;
+use uscript::host::SpawnParams;
+use uscript::vm::{ObjId, Value, Vm};
 
 fn boot(map: &str) -> Option<Game> {
     let root = p2game::game_root(None);
@@ -26,6 +27,115 @@ fn boot(map: &str) -> Option<Game> {
     let mut game = Game::new(world, lv, None);
     game.begin_play("");
     Some(game)
+}
+
+fn attached_head(vm: &Vm) -> ObjId {
+    vm.actors.iter().copied().find(|&a| {
+        !vm.objects[a].deleted
+            && vm.class_is_a(vm.objects[a].class, "Head")
+            && vm.get_prop(a, "Base").and_then(Value::as_obj).is_some()
+            && vm.get_prop(a, "AttachmentBone").is_some_and(|bone| !bone.is_none_name())
+    }).expect("a head attached to a body")
+}
+
+#[test]
+fn relinking_a_pawn_mesh_keeps_its_head_attached() {
+    let Some(mut game) = boot("police") else { return };
+    let vm = &mut game.world.vm;
+    let head = attached_head(vm);
+    let body = vm.get_prop(head, "Base").and_then(Value::as_obj).unwrap();
+    let mesh = vm.get_prop(body, "Mesh").unwrap().clone();
+    vm.call(vm.objects[body].class, Some(body), "LinkMesh", vec![mesh]).unwrap();
+
+    game.host.update_attachments(vm);
+    let before = Vec3::from(vm.actor_loc(head));
+    let shift = Vec3::new(0.0, 200.0, 0.0);
+    vm.set_prop(body, "Location", Value::Vector((Vec3::from(vm.actor_loc(body)) + shift).to_array()));
+    game.host.update_attachments(vm);
+    assert!(Vec3::from(vm.actor_loc(head)).distance(before + shift) < 0.01);
+}
+
+#[test]
+fn collision_natives_update_the_world_before_the_next_tick() {
+    let Some(mut game) = boot("police") else { return };
+    let physics = p2game::physics::current().expect("physics installed");
+    let vm = &mut game.world.vm;
+    let class = vm.find_class_by_name("Engine.Trigger").expect("trigger class");
+    let location = Vec3::new(100_250.0, 100_000.0, 1_000.0);
+    let beyond_cell = location + Vec3::X * 160.0;
+    let spawn = |vm: &mut Vm, location: Vec3| {
+        vm.spawn_actor(class, SpawnParams { location: location.to_array(), ..Default::default() }, false).unwrap()
+    };
+    let (a, b) = (spawn(vm, location), spawn(vm, beyond_cell));
+    let collide = |vm: &mut Vm, actor, enabled| {
+        vm.call(class, Some(actor), "SetCollision", vec![Value::Bool(enabled), Value::Bool(false), Value::Bool(false)]).unwrap();
+    };
+    collide(vm, a, true);
+    collide(vm, b, true);
+    let a_id = physics.bridge.borrow().phys(a).expect("collision enabled before a physics tick");
+    let colliders = |p| physics.world.borrow_mut().colliding_actors(p, 1.0);
+    assert!(!colliders(beyond_cell).contains(&a_id));
+
+    vm.call(class, Some(a), "SetCollisionSize", vec![Value::Float(200.0), Value::Float(40.0)]).unwrap();
+    assert!(colliders(beyond_cell).contains(&a_id), "the enlarged collider spans the next hash cell");
+    let touching = |vm: &Vm, x, y| matches!(vm.get_prop(x, "Touching"), Some(Value::Array(ids)) if ids.iter().any(|id| id.as_obj() == Some(y)));
+    assert!(touching(vm, a, b) && touching(vm, b, a));
+
+    collide(vm, a, false);
+    assert!(!colliders(beyond_cell).contains(&a_id));
+    assert!(!touching(vm, a, b) && !touching(vm, b, a));
+}
+
+#[test]
+fn save_restores_head_attachments_and_moved_colliders() {
+    let Some(mut game) = boot("police") else { return };
+    let physics = p2game::physics::current().expect("physics installed");
+    for _ in 0..30 {
+        game.tick(1.0 / 30.0);
+    }
+    let vm = &mut game.world.vm;
+    let head = attached_head(vm);
+    vm.set_prop(head, "bCollideActors", Value::Bool(true));
+    let head_name = vm.object_name(head);
+    let door = vm.actors.iter().copied().find(|&a| {
+        !vm.objects[a].deleted && vm.class_is_a(vm.objects[a].class, "DoorMover") && physics.bridge.borrow().phys(a).is_some()
+    }).expect("a door with a collider");
+    let door_name = vm.object_name(door);
+    let door_location = Vec3::from(vm.actor_loc(door)) + Vec3::new(0.0, 0.0, 80.0);
+    vm.set_prop(door, "Location", Value::Vector(door_location.to_array()));
+
+    let dir = std::env::temp_dir().join(format!("p2game-save-attachments-{}", std::process::id()));
+    p2game::save::save_slot(&game, &dir, 0, "attachment test").unwrap();
+    let saved = p2game::save::load_file(&mut game, &p2game::save::slot_path(&dir, 0)).unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
+    assert!(saved.map.eq_ignore_ascii_case("police"));
+    let (_, sidecar, _) = p2game::save::write_save(&game, "resaved");
+    assert_eq!(sidecar.lines().next(), Some("map=police"));
+
+    let physics = p2game::physics::current().expect("restored physics");
+    let vm = &mut game.world.vm;
+    let find = |name: &str| vm.actors.iter().copied().find(|&a| vm.object_name(a) == name).unwrap();
+    let (head, door) = (find(&head_name), find(&door_name));
+    let base = vm.get_prop(head, "Base").and_then(Value::as_obj).expect("saved head base");
+    let attachment = game.host.anims.borrow().get(&base).is_some_and(|anim| anim.inst.attachments().any(|(&id, _)| id == head as u64));
+    assert!(attachment, "{head_name} on {}: saved bone {:?}, base mesh {:?}", vm.object_name(base),
+        vm.get_prop(head, "AttachmentBone"), vm.get_prop(base, "Mesh"));
+    let (head_id, door_id) = {
+        let bridge = physics.bridge.borrow();
+        (bridge.phys(head).expect("restored head collider"), bridge.phys(door).expect("restored door collider"))
+    };
+    assert_eq!(physics.world.borrow().get(door_id).unwrap().location, door_location);
+
+    let before = Vec3::from(vm.actor_loc(head));
+    let shift = Vec3::new(600.0, 0.0, 0.0);
+    vm.set_prop(base, "Location", Value::Vector((Vec3::from(vm.actor_loc(base)) + shift).to_array()));
+    game.host.update_attachments(vm);
+    let after = Vec3::from(vm.actor_loc(head));
+    assert!(after.distance(before + shift) < 0.01, "{head_name} should follow its owner's bone: {before} -> {after}");
+    let mut world = physics.world.borrow_mut();
+    assert_eq!(world.get(head_id).unwrap().location, after, "head collider follows in the same frame");
+    // The translation exceeds a spatial hash cell, so this also checks the collider was relinked.
+    assert!(world.colliding_actors(after, 1.0).contains(&head_id));
 }
 
 #[test]

@@ -94,6 +94,8 @@ pub trait Host {
     fn actor_spawned(&self, vm: &mut Vm, actor: ObjId) {}
     /// Called when an actor is destroyed (after its `Destroyed` event).
     fn actor_destroyed(&self, vm: &mut Vm, actor: ObjId) {}
+    /// Synchronizes a collider after SetCollision or SetCollisionSize writes its properties.
+    fn collision_changed(&self, vm: &mut Vm, actor: ObjId) {}
 
     /// Moves an actor (`SetLocation` when `sweep` is false, `Move`/`MoveSmooth` when true).
     /// Returns false if the move is blocked. The default teleports.
@@ -111,6 +113,8 @@ pub trait Host {
         vm.set_prop(actor, "Rotation", Value::Rotator(rot));
         true
     }
+    /// Aligns a collider with a bone pose already written to the actor's script state.
+    fn place_bone_attachment(&self, actor: ObjId, location: [f32; 3], rotation: [i32; 3]) {}
     /// Line / box trace. The default world is empty (no hits).
     fn trace(&self, vm: &mut Vm, from: Option<ObjId>, req: &TraceRequest) -> Option<TraceHit> {
         None
@@ -721,8 +725,12 @@ pub fn register_engine(vm: &mut Vm) {
         "SetRelativeRotation" => |vm, a| { let me = this(vm)?; vm.set_prop(me, "RelativeRotation", a[0].clone()); Ok(Value::Bool(true)) },
         "SetCollision" => |vm, a| {
             let me = this(vm)?;
+            let mut written = false;
             for (k, n) in ["bCollideActors", "bBlockActors", "bBlockPlayers"].iter().enumerate() {
-                if let Some(v @ Value::Bool(_)) = a.get(k) { vm.set_prop(me, n, v.clone()); }
+                if let Some(v @ Value::Bool(_)) = a.get(k) { written |= vm.set_prop(me, n, v.clone()); }
+            }
+            if written {
+                vm.host().collision_changed(vm, me);
             }
             Ok(Value::Void)
         },
@@ -730,6 +738,7 @@ pub fn register_engine(vm: &mut Vm) {
             let me = this(vm)?;
             vm.set_prop(me, "CollisionRadius", Value::Float(arg_f(a, 0)));
             vm.set_prop(me, "CollisionHeight", Value::Float(arg_f(a, 1)));
+            vm.host().collision_changed(vm, me);
             Ok(Value::Bool(true))
         },
         "SetDrawScale" => |vm, a| { let me = this(vm)?; vm.set_prop(me, "DrawScale", Value::Float(arg_f(a, 0))); Ok(Value::Void) },

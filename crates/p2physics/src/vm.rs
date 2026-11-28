@@ -541,6 +541,19 @@ impl VmBridge {
         }
     }
 
+    fn touching_value(&self, actor: &Actor) -> Value {
+        Value::Array(actor.touching.iter().filter_map(|&id| self.obj(id)).map(|obj| Value::Object(Some(obj))).collect())
+    }
+
+    /// Touch and UnTouch also change the other actor's list, even when it did not move.
+    pub fn push_touching(&self, vm: &mut Vm, world: &PhysWorld, id: ActorId) {
+        let (Some(obj), Some(a)) = (self.obj(id), world.get(id)) else { return };
+        let touching = self.touching_value(a);
+        if vm.get_prop(obj, "Touching") != Some(&touching) {
+            vm.set_prop(obj, "Touching", touching);
+        }
+    }
+
     /// Copies physics results for `id` back to its VM object: Location, Rotation, Velocity,
     /// Physics, Base, Touching, PhysicsVolume, HeadVolume, Floor and bIsCrouched.
     pub fn push(&self, vm: &mut Vm, world: &PhysWorld, id: ActorId) {
@@ -574,7 +587,7 @@ impl VmBridge {
         set(P::CollisionRadius, Value::Float(a.collision_radius));
         set(P::CollisionHeight, Value::Float(a.collision_height));
         set(P::Base, Value::Object(a.base.and_then(|b| self.obj(b))));
-        set(P::Touching, Value::Array(a.touching.iter().filter_map(|t| self.obj(*t)).map(|o| Value::Object(Some(o))).collect()));
+        set(P::Touching, self.touching_value(a));
         if let Some(v) = a.physics_volume.and_then(|v| self.obj(v)) {
             set(P::PhysicsVolume, Value::Object(Some(v)));
         }

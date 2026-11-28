@@ -105,6 +105,13 @@ fn pb(vm: &Vm, a: ObjId, n: &str) -> bool {
 }
 
 impl PhysHost {
+    /// Applies the saved state to map colliders before PostLoadGame can move or trace actors.
+    pub(crate) fn restore_saved_actors(&self, vm: &Vm) {
+        let mut world = self.world.borrow_mut();
+        self.bridge.borrow_mut().pull_all(vm, &mut world);
+        world.take_moved();
+    }
+
     /// Pulls the actor's script state in, runs `f` on the world, pushes results and events back.
     fn with_actor<R>(&self, vm: &mut Vm, a: ObjId, f: impl FnOnce(&mut PhysWorld, ActorId) -> R) -> Option<R> {
         let id = self.bridge.borrow().phys(a)?;
@@ -139,12 +146,19 @@ impl PhysHost {
         for _ in 0..8 {
             let events = {
                 let mut w = self.world.borrow_mut();
+                let b = self.bridge.borrow();
                 if all {
-                    self.bridge.borrow().push_changed(vm, &mut w);
+                    b.push_changed(vm, &mut w);
                 } else {
-                    self.bridge.borrow().push_moved(vm, &mut w);
+                    b.push_moved(vm, &mut w);
                 }
-                w.drain_events()
+                let events = w.drain_events();
+                for event in &events {
+                    if matches!(event, p2physics::Event::Touch { .. } | p2physics::Event::UnTouch { .. }) {
+                        b.push_touching(vm, &w, event.target());
+                    }
+                }
+                events
             };
             if events.is_empty() {
                 return;
@@ -936,6 +950,13 @@ impl Host for PhysHost {
         self.bridge.borrow_mut().remove_actor(&mut w, actor);
     }
 
+    fn collision_changed(&self, vm: &mut Vm, actor: ObjId) {
+        if self.bridge.borrow().phys(actor).is_none() && Self::wants_physics(vm, actor) {
+            self.register(vm, actor);
+        }
+        self.with_actor(vm, actor, PhysWorld::update_touching);
+    }
+
     fn move_actor(&self, vm: &mut Vm, actor: ObjId, to: [f32; 3], sweep: bool) -> bool {
         if self.bridge.borrow().phys(actor).is_none() {
             self.register(vm, actor);
@@ -963,6 +984,12 @@ impl Host for PhysHost {
             return true;
         }
         self.with_actor(vm, actor, |w, id| w.set_rotation(id, rot)).unwrap_or(true)
+    }
+
+    fn place_bone_attachment(&self, actor: ObjId, location: [f32; 3], rotation: [i32; 3]) {
+        if let Some(id) = self.bridge.borrow().phys(actor) {
+            self.world.borrow_mut().place_bone_attachment(id, v(location), rotation);
+        }
     }
 
     fn trace(&self, vm: &mut Vm, from: Option<ObjId>, req: &TraceRequest) -> Option<TraceHit> {

@@ -190,8 +190,23 @@ impl PhysWorld {
 
     /// Re-places the collider and updates the spatial hash (after direct edits).
     pub fn relink(&mut self, id: ActorId) {
+        self.actor_mut(id).sleeping = false;
+        self.place_collider(id);
+        self.moved.push(id);
+    }
+
+    /// Follows an animated bone without a sweep or a write-back to script. The animation host
+    /// already set the actor's transform.
+    pub fn place_bone_attachment(&mut self, id: ActorId, location: Vec3, rotation: [i32; 3]) {
+        let Some(actor) = self.get_mut_with_unchanged_base(id) else { return };
+        if (actor.location, actor.rotation) != (location, rotation) {
+            (actor.location, actor.rotation) = (location, rotation);
+            self.place_collider(id);
+        }
+    }
+
+    fn place_collider(&mut self, id: ActorId) {
         let a = self.actor_mut(id);
-        a.sleeping = false;
         let (loc, rot) = (a.location, a.rotation);
         a.collider.place(loc, rot);
         if let Some(t) = a.trace_collider.as_mut() {
@@ -199,7 +214,6 @@ impl PhysWorld {
         }
         let b = a.bounds();
         self.hash.insert(id, b);
-        self.moved.push(id);
     }
 
     /// Number of relinks queued since the last `take_moved` (may contain duplicates).

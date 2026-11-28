@@ -100,7 +100,7 @@ struct Driven {
     slots: PoseSlots,
     entities: Vec<(Entity, Option<Affine3A>)>,
     inv_initial: Affine3A,
-    last: Pose,
+    last: Option<Pose>,
 }
 
 /// The script world plus the actor-to-entity links. Holds `Rc`s, so it lives as a non-send resource.
@@ -629,6 +629,7 @@ fn load_scene(
     // lightmaps are the original map's: the host's map package (the save loader picks it from the
     // save's level URL, as it does for the nav graph).
     let map = sim.game.host.map.borrow().clone().unwrap_or_else(|| sim.game.level.map.clone());
+    let from_save = !std::sync::Arc::ptr_eq(&map, &sim.game.level.map);
     lib.insert(map.clone());
     let t0 = std::time::Instant::now();
     // Pickup lighting first, and their vertex-light bake on a worker while the scene builds (see
@@ -666,14 +667,22 @@ fn load_scene(
     let mut driven = Vec::new();
     let link = |export: usize, ents: &[Entity], driven: &mut Vec<Driven>| {
         let Some(&actor) = by_export.get(&export) else { return };
-        let p = pose(&sim.game.world.vm, actor);
+        let vm = &sim.game.world.vm;
+        let p = pose(vm, actor);
         let initial = placement(p.loc, p.rot, p.scale);
         let mats = inst_by_export.get(&export).cloned().unwrap_or_default();
+        // Dynamic meshes spawn at their map placement. On load, use it as the reference for
+        // the first sync so the saved transform lines up with the collider.
+        let map_initial = mats.first().filter(|m| {
+            from_save && m.determinant() != 0.0 && !vm.get_prop(actor, "bStatic").is_some_and(Value::as_bool)
+        });
+        let inv_initial = map_initial.map_or(initial, |m| Affine3A::from_mat4(*m)).inverse();
+        let last = map_initial.is_none().then_some(p);
         // Static mesh instances carry their transform; for other entities (movers) the spawned
         // Transform is captured on the first sync.
         let mut it = mats.into_iter();
         let tfs = ents.iter().map(|&e| (e, it.next().map(Affine3A::from_mat4))).collect();
-        driven.push(Driven { actor, slots: PoseSlots::of(&sim.game.world.vm, actor), entities: tfs, inv_initial: initial.inverse(), last: p });
+        driven.push(Driven { actor, slots: PoseSlots::of(vm, actor), entities: tfs, inv_initial, last });
     };
     for (export, ents) in &spawned.actors {
         link(*export, ents, &mut driven);
@@ -684,7 +693,7 @@ fn load_scene(
     // decorations). p2view draws the original map, so drop their entities (despawn: zone culling
     // rewrites Visibility every frame).
     let mut gone = 0;
-    if !std::sync::Arc::ptr_eq(&map, &sim.game.level.map) {
+    if from_save {
         for (export, ents) in &spawned.actors {
             if !by_export.contains_key(export) {
                 gone += 1;
@@ -707,7 +716,7 @@ fn load_scene(
         data.instances.len()
     );
     // Actors already hidden at load (bHidden) start hidden: sync only reacts to changes.
-    for d in driven.iter().filter(|d| d.last.hidden) {
+    for d in driven.iter().filter(|d| d.last.is_some_and(|p| p.hidden)) {
         for (e, _) in &d.entities {
             commands.entity(*e).insert((Visibility::Hidden, p2view::zones::ActorHidden));
         }
@@ -976,11 +985,11 @@ fn sync_transforms(mut commands: Commands, mut sim: NonSendMut<Sim>, mut q: Quer
     });
     for d in sim.driven.iter_mut() {
         let now = pose_with(vm, d.actor, &d.slots);
-        if now == d.last {
+        if Some(now) == d.last {
             continue;
         }
         let delta = placement(now.loc, now.rot, now.scale) * d.inv_initial;
-        let hide_changed = now.hidden != d.last.hidden;
+        let hide_changed = d.last.is_none_or(|p| now.hidden != p.hidden);
         for (e, base) in d.entities.iter_mut() {
             if let Ok((mut tf, mut vis)) = q.get_mut(*e) {
                 let b = *base.get_or_insert_with(|| Affine3A::from_mat4(tf.to_matrix()));
@@ -997,7 +1006,7 @@ fn sync_transforms(mut commands: Commands, mut sim: NonSendMut<Sim>, mut q: Quer
                 }
             }
         }
-        d.last = now;
+        d.last = Some(now);
         moved += 1;
     }
     sim.moved_total += moved;

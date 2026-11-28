@@ -141,6 +141,21 @@ fn lower(s: &str) -> String {
     s.to_ascii_lowercase()
 }
 
+fn attachment_relative(vm: &Vm, actor: ObjId) -> (Vec3, [i32; 3]) {
+    let location = vm.field(actor, prop!("RelativeLocation")).map(Value::as_vec).unwrap_or_default();
+    let rotation = vm.field(actor, prop!("RelativeRotation")).map(Value::as_rot).unwrap_or_default();
+    (Vec3::from(location), rotation)
+}
+
+fn bone_attachment(vm: &Vm, child: ObjId) -> Option<(ObjId, &str)> {
+    let Some(Value::Name(bone) | Value::Str(bone)) = vm.field(child, prop!("AttachmentBone")) else { return None };
+    if bone.is_empty() || bone.eq_ignore_ascii_case("None") || vm.objects[child].deleted {
+        return None;
+    }
+    let base = vm.field(child, prop!("Base")).and_then(Value::as_obj)?;
+    (base != child && vm.objects.get(base).is_some_and(|o| !o.deleted)).then_some((base, bone.as_str()))
+}
+
 /// Finds an object by its dotted path ("Package.Group.Name"), matching the outer group chain
 /// when possible and falling back to the leaf name in the package.
 pub fn resolve_path(lib: &Library, path: &str, class: Option<&str>) -> Option<Obj> {
@@ -409,6 +424,16 @@ impl GameHost {
         if let Some(set) = mesh.default_anim.as_deref().and_then(|p| self.anim_set(p)) {
             inst.link_skel_anim(set);
         }
+        // LinkMesh replaces the animation instance. Bind retained children by bone name so the
+        // attachment also works when the new mesh uses different indices for those bones.
+        if let Some(Value::Array(children)) = vm.field(a, prop!("Attached")) {
+            for child in children.iter().filter_map(Value::as_obj) {
+                if let Some((_, bone)) = bone_attachment(vm, child).filter(|&(base, _)| base == a) {
+                    let (loc, rot) = attachment_relative(vm, child);
+                    inst.attach_to_bone(child as u64, bone, loc, rot);
+                }
+            }
+        }
         self.stats.borrow_mut().instances += 1;
         self.anims.borrow_mut().insert(a, ActorAnim { mesh, inst });
         true
@@ -543,6 +568,15 @@ impl GameHost {
         }
     }
 
+    /// Rebuilds the runtime bone links from a loaded level's actor properties.
+    pub(crate) fn restore_attachments(&self, vm: &Vm) {
+        for &child in &vm.actors {
+            let Some((base, bone)) = bone_attachment(vm, child) else { continue };
+            let (loc, rot) = attachment_relative(vm, child);
+            self.with_inst(vm, base, |inst| inst.attach_to_bone(child as u64, bone, loc, rot));
+        }
+    }
+
     /// Places every bone-attached actor at its bone (world Location/Rotation).
     pub fn update_attachments(&self, vm: &mut Vm) {
         // Attachments chain (shades/hat bolton -> head -> body). The anim map has no order, so a
@@ -566,13 +600,14 @@ impl GameHost {
         order.sort_unstable();
         let mut ids = Vec::new();
         let mut moves = Vec::new();
+        let physics = self.world.borrow().clone();
         for (_, a) in order {
-            self.place_children(vm, a, &mut ids, &mut moves);
+            self.place_children(vm, a, &mut ids, &mut moves, physics.as_deref());
         }
     }
 
     /// Moves every actor attached to `a`'s bones to its bone transform.
-    fn place_children(&self, vm: &mut Vm, a: ObjId, ids: &mut Vec<u64>, moves: &mut Vec<(u64, Mat4)>) {
+    fn place_children(&self, vm: &mut Vm, a: ObjId, ids: &mut Vec<u64>, moves: &mut Vec<(u64, Mat4)>, physics: Option<&dyn Host>) {
         let world = {
             let mut m = self.anims.borrow_mut();
             let Some(x) = m.get_mut(&a) else { return };
@@ -582,8 +617,7 @@ impl GameHost {
             for &id in ids.iter() {
                 // Script may change RelativeLocation/Rotation after attaching (heads do).
                 if let Some(child) = vm.objects.get(id as usize).filter(|o| !o.deleted).map(|_| id as ObjId) {
-                    let rel_l = Vec3::from(vm.field(child, prop!("RelativeLocation")).map(|v| v.as_vec()).unwrap_or_default());
-                    let rel_r = vm.field(child, prop!("RelativeRotation")).map(|v| v.as_rot()).unwrap_or_default();
+                    let (rel_l, rel_r) = attachment_relative(vm, child);
                     x.inst.set_attachment_relative(id, rel_l, rel_r);
                 }
             }
@@ -596,8 +630,16 @@ impl GameHost {
                 continue;
             }
             let w = world * transform;
-            vm.set_field(child, prop!("Location"), Value::Vector(w.w_axis.truncate().to_array()));
-            vm.set_field(child, prop!("Rotation"), Value::Rotator(mat3_to_rotator(orthonormal(Mat3::from_mat4(w)))));
+            let loc = w.w_axis.truncate().to_array();
+            let rot = mat3_to_rotator(orthonormal(Mat3::from_mat4(w)));
+            for (prop, value) in [(prop!("Location"), Value::Vector(loc)), (prop!("Rotation"), Value::Rotator(rot))] {
+                if vm.field(child, prop) != Some(&value) {
+                    vm.set_field(child, prop, value);
+                }
+            }
+            if let Some(physics) = physics {
+                physics.place_bone_attachment(child, loc, rot);
+            }
         }
     }
 
@@ -859,8 +901,7 @@ impl GameHost {
             "attachtobone" => {
                 let Some(child) = a.first().and_then(|v| v.as_obj()) else { return Some(Value::Bool(false)) };
                 let bone = arg_name(a, 1).unwrap_or_default();
-                let rel_l = Vec3::from(vm.get_prop(child, "RelativeLocation").map(|v| v.as_vec()).unwrap_or_default());
-                let rel_r = vm.get_prop(child, "RelativeRotation").map(|v| v.as_rot()).unwrap_or_default();
+                let (rel_l, rel_r) = attachment_relative(vm, child);
                 let ok = self.with_inst(vm, me, |i| i.attach_to_bone(child as u64, &bone, rel_l, rel_r)).unwrap_or(false);
                 if ok {
                     vm.set_prop(child, "AttachmentBone", Value::Name(bone));
@@ -904,6 +945,13 @@ impl Host for GameHost {
         let ext = self.ext.borrow().clone();
         for h in ext.iter() {
             h.actor_destroyed(vm, actor);
+        }
+    }
+
+    fn collision_changed(&self, vm: &mut Vm, actor: ObjId) {
+        let world = self.world.borrow().clone();
+        if let Some(world) = world {
+            world.collision_changed(vm, actor);
         }
     }
 

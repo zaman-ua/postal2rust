@@ -102,7 +102,7 @@ pub fn write_save_with(game: &Game, slot_name: &str, use_cache: bool) -> (Vec<u8
     let mut st = SaveStats::default();
     let mut w = PackageWriter::new();
     let mut sidecar = String::new();
-    sidecar += &format!("map={}\n", game.level.map.name);
+    sidecar += &format!("map={}\n", game.host.map_name.borrow());
 
     // Objects to write: LevelInfo, MyLevel, actors, then referenced non-actor objects.
     let mut order: Vec<ObjId> = Vec::new();
@@ -778,16 +778,21 @@ pub fn load_into_with(game: &mut Game, save: std::sync::Arc<Package>, sidecar_pa
     // Hand the level to the game: nav from the original map when available.
     let map_pkg = game.world.files.path(&map_name).and_then(|p| Package::open(p).ok()).map(std::sync::Arc::new);
     install_loaded_level(game, lv, map_pkg);
-    if !post_load {
-        return st;
+    if let Some(physics) = crate::physics::current() {
+        physics.restore_saved_actors(&game.world.vm);
     }
-    // PostLoadGame on every actor.
     let vm = &mut game.world.vm;
-    let actors: Vec<ObjId> = vm.actors.clone();
-    for a in actors {
-        if !vm.objects[a].deleted {
-            vm.fire_event(a, "PostLoadGame", vec![]);
+    if post_load {
+        for a in vm.actors.clone() {
+            if !vm.objects[a].deleted {
+                vm.fire_event(a, "PostLoadGame", vec![]);
+            }
         }
+    }
+    // PostLoadGame relinks pawn meshes and replaces their animation instances.
+    game.host.restore_attachments(vm);
+    if post_load {
+        game.host.update_attachments(vm);
     }
     st
 }
