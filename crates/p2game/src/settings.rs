@@ -4,7 +4,7 @@
 //! The menus talk to the engine through `ConsoleCommand`: `GetCurrentRes`, `GetFullScreen`,
 //! `GETSUPPORTEDRESOLUTION INDEX=n`, `SetRes WxHxW|F`, `SetFullscreenWindowed`, `Brightness x`,
 //! `Contrast x`, `Gamma x`, plus `get/set ini:Engine.Engine.ViewportManager <Key>` (the ini keys
-//! are saved by the VM's GET/SET into the user Postal2.ini, section `[WinDrv.WindowsClient]`).
+//! are saved by the VM's GET/SET into the configured viewport section of the user Postal2.ini).
 //! This extension host answers them from a shared [`Video`] state, which [`apply`] pushes to the
 //! window (resolution, windowed / exclusive fullscreen / borderless, vsync), a display grade
 //! pass (brightness/contrast/gamma) and a frame rate limiter. The window starts from the saved
@@ -32,7 +32,8 @@ use std::rc::Rc;
 use std::sync::Mutex;
 use uscript::vm::{ObjId, Value, Vm};
 
-const SECTION: &str = "WinDrv.WindowsClient";
+const VIEWPORT: &str = "Engine.Engine.ViewportManager";
+const LEGACY_VIEWPORT_SECTION: &str = "WinDrv.WindowsClient";
 const OURS: &str = "postal2rust.Video";
 const INI: &str = "Postal2.ini";
 
@@ -92,6 +93,19 @@ fn user_value(vm: &mut Vm, section: &str, key: &str) -> Option<String> {
     vm.user_ini_section(INI, section).into_iter().find(|(k, _)| k.eq_ignore_ascii_case(key)).map(|(_, v)| v)
 }
 
+fn viewport_mode_flags(vm: &mut Vm, section: &str) -> (Option<bool>, Option<bool>) {
+    let mut read = |s| {
+        (user_value(vm, s, "StartupFullscreen").map(|v| truthy(&v)),
+         user_value(vm, s, "FullscreenWindowed").map(|v| truthy(&v)))
+    };
+    let active = read(section);
+    if active == (None, None) && !section.eq_ignore_ascii_case(LEGACY_VIEWPORT_SECTION) {
+        read(LEGACY_VIEWPORT_SECTION)
+    } else {
+        active
+    }
+}
+
 fn ini_float(vm: &mut Vm, key: &str) -> Option<f32> {
     vm.console_get_set(&format!("get ini:Engine.Engine.ViewportManager {key}")).and_then(|s| s.trim().parse().ok())
 }
@@ -112,8 +126,8 @@ fn automated() -> bool {
 /// `P2GAME_FPS_LIMIT=N`). Returns the primary window description.
 pub(crate) fn initial_window(vm: &mut Vm, title: String) -> Window {
     let mut v = Video::default();
-    let fs = user_value(vm, SECTION, "StartupFullscreen").map(|s| truthy(&s));
-    let bl = user_value(vm, SECTION, "FullscreenWindowed").map(|s| truthy(&s));
+    let section = vm.ini_section(VIEWPORT);
+    let (fs, bl) = viewport_mode_flags(vm, &section);
     let auto = automated();
     // `P2GAME_WINDOWED=1` (the launcher's --windowed) wins over the saved mode for this run.
     let force_windowed = std::env::var_os("P2GAME_WINDOWED").is_some();
@@ -126,7 +140,11 @@ pub(crate) fn initial_window(vm: &mut Vm, title: String) -> Window {
         _ => Mode::Windowed,
     };
     let key = if v.mode == Mode::Fullscreen { "Fullscreen" } else { "Windowed" };
-    let num = |vm: &mut Vm, k: &str| user_value(vm, SECTION, k).and_then(|s| s.trim().parse::<u32>().ok()).filter(|n| *n >= 320);
+    let num = |vm: &mut Vm, k: &str| {
+        user_value(vm, &section, k)
+            .or_else(|| user_value(vm, LEGACY_VIEWPORT_SECTION, k))
+            .and_then(|s| s.trim().parse::<u32>().ok()).filter(|n| *n >= 320)
+    };
     if !auto {
         if let (Some(w), Some(h)) = (num(vm, &format!("{key}ViewportX")), num(vm, &format!("{key}ViewportY"))) {
             (v.width, v.height) = (w, h);
@@ -201,12 +219,18 @@ impl uscript::host::Host for SettingsExt {
             }
             "setres" => {
                 let Some((w, h, full)) = parse_setres(rest) else { return String::new() };
-                let borderless = user_value(vm, SECTION, "FullscreenWindowed").is_some_and(|s| truthy(&s));
-                let full = full.unwrap_or(v.mode == Mode::Fullscreen);
-                let mode = if borderless { Mode::Borderless } else if full { Mode::Fullscreen } else { Mode::Windowed };
-                let key = if full { "Fullscreen" } else { "Windowed" };
-                set_user(vm, SECTION, &format!("{key}ViewportX"), w.to_string());
-                set_user(vm, SECTION, &format!("{key}ViewportY"), h.to_string());
+                let section = vm.ini_section(VIEWPORT);
+                let (_, borderless) = viewport_mode_flags(vm, &section);
+                let mode = match full {
+                    Some(true) => Mode::Fullscreen,
+                    Some(false) if borderless.unwrap_or(v.mode == Mode::Borderless) => Mode::Borderless,
+                    Some(false) => Mode::Windowed,
+                    // The shell temporarily changes resolution when opened at low game resolutions.
+                    None => v.mode,
+                };
+                let key = if mode == Mode::Fullscreen { "Fullscreen" } else { "Windowed" };
+                set_user(vm, &section, &format!("{key}ViewportX"), w.to_string());
+                set_user(vm, &section, &format!("{key}ViewportY"), h.to_string());
                 edit(|v| {
                     (v.width, v.height, v.mode) = (w, h, mode);
                 });
@@ -214,8 +238,8 @@ impl uscript::host::Host for SettingsExt {
                 return "1".into();
             }
             "setfullscreenwindowed" => {
-                let borderless = user_value(vm, SECTION, "FullscreenWindowed").is_some_and(|s| truthy(&s));
-                if borderless {
+                let section = vm.ini_section(VIEWPORT);
+                if viewport_mode_flags(vm, &section).1 == Some(true) {
                     edit(|v| v.mode = Mode::Borderless);
                 } else if v.mode == Mode::Borderless {
                     edit(|v| v.mode = Mode::Windowed);
@@ -224,7 +248,9 @@ impl uscript::host::Host for SettingsExt {
             }
             "togglefullscreen" => {
                 let full = v.mode == Mode::Windowed;
-                set_user(vm, SECTION, "StartupFullscreen", if full { "True" } else { "False" }.into());
+                let section = vm.ini_section(VIEWPORT);
+                set_user(vm, &section, "StartupFullscreen", if full { "True" } else { "False" }.into());
+                set_user(vm, &section, "FullscreenWindowed", "False".into());
                 edit(|v| v.mode = if full { Mode::Fullscreen } else { Mode::Windowed });
                 return "1".into();
             }
@@ -264,8 +290,16 @@ impl uscript::host::Host for SettingsExt {
                 // GetResolution (FOV aspect) reads these: always the real viewport size.
                 "windowedviewportx" | "fullscreenviewportx" => cw.to_string(),
                 "windowedviewporty" | "fullscreenviewporty" => ch.to_string(),
-                "startupfullscreen" => user_value(vm, SECTION, "StartupFullscreen").unwrap_or_else(|| if v.mode == Mode::Fullscreen { "True".into() } else { "False".into() }),
-                "fullscreenwindowed" => user_value(vm, SECTION, "FullscreenWindowed").unwrap_or_else(|| if v.mode == Mode::Borderless { "True".into() } else { "False".into() }),
+                "startupfullscreen" | "fullscreenwindowed" => {
+                    let section = vm.ini_section(VIEWPORT);
+                    let (fullscreen, borderless) = viewport_mode_flags(vm, &section);
+                    let on = if k == "startupfullscreen" {
+                        fullscreen.unwrap_or(v.mode == Mode::Fullscreen)
+                    } else {
+                        borderless.unwrap_or(v.mode == Mode::Borderless)
+                    };
+                    if on { "True".into() } else { "False".into() }
+                }
                 _ => String::new(),
             };
         }
@@ -594,6 +628,7 @@ fn frame_limit(mut next: Local<Option<std::time::Instant>>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use uscript::{config::ConfigSource, host::Host};
 
     #[test]
     fn version_line_match() {
@@ -609,6 +644,58 @@ mod tests {
         assert_eq!(parse_setres("1280x720xw"), Some((1280, 720, Some(false))));
         assert_eq!(parse_setres("1600x900"), Some((1600, 900, None)));
         assert_eq!(parse_setres("junk"), None);
+    }
+
+    #[test]
+    fn linux_menu_and_resolution_changes_use_the_same_viewport() {
+        let root = p2game::game_root(None);
+        if !root.join("System").is_dir() {
+            return;
+        }
+        struct LinuxConfig;
+        impl ConfigSource for LinuxConfig {
+            fn values(&self, _: &str, section: &str, key: &str) -> Vec<(usize, String)> {
+                if section.eq_ignore_ascii_case("Engine.Engine") && key.eq_ignore_ascii_case("ViewportManager") {
+                    vec![(0, "SDLDrv.SDLClient".into())]
+                } else {
+                    Vec::new()
+                }
+            }
+        }
+        let dir = std::env::temp_dir().join(format!("postal2rust-window-settings-{}", std::process::id()));
+        let mut vm = Vm::new(root.join("System")).unwrap();
+        vm.set_user_config_dir(&dir).unwrap();
+        vm.set_config_source(Box::new(LinuxConfig));
+        let ext = SettingsExt;
+        let set_flag = |vm: &mut Vm, flag: &str, value: &str| {
+            assert_eq!(vm.console_get_set(&format!("set ini:{VIEWPORT} {flag} {value}")).as_deref(), Some("1"));
+        };
+
+        // The menu opens at its minimum size and restores the game size without a mode suffix.
+        with_video(|v| v.mode = Mode::Borderless);
+        ext.console_command(&mut vm, None, "SetRes 1024x768");
+        ext.console_command(&mut vm, None, "SetRes 800x480");
+        assert_eq!(video().mode, Mode::Borderless);
+
+        vm.user_ini_set(INI, LEGACY_VIEWPORT_SECTION, "StartupFullscreen", "False").unwrap();
+        set_flag(&mut vm, "FullscreenWindowed", "false");
+        ext.console_command(&mut vm, None, "SetFullscreenWindowed");
+        set_flag(&mut vm, "StartupFullscreen", "true");
+        assert_eq!(ext.console_command(&mut vm, None, &format!("get ini:{VIEWPORT} StartupFullscreen")), "True");
+        ext.console_command(&mut vm, None, "SetRes 800x480xF");
+        assert_eq!(video().mode, Mode::Fullscreen);
+        assert_eq!(user_value(&mut vm, "SDLDrv.SDLClient", "FullscreenViewportX").as_deref(), Some("800"));
+        assert!(matches!(initial_window(&mut vm, "test".into()).mode, WindowMode::Fullscreen(..)));
+
+        set_flag(&mut vm, "FullscreenWindowed", "true");
+        ext.console_command(&mut vm, None, "SetFullscreenWindowed");
+        set_flag(&mut vm, "StartupFullscreen", "false");
+        ext.console_command(&mut vm, None, "SetRes 800x480xW");
+        assert_eq!(video().mode, Mode::Borderless);
+        ext.console_command(&mut vm, None, "ToggleFullscreen");
+        assert_eq!(video().mode, Mode::Windowed);
+        assert!(matches!(initial_window(&mut vm, "test".into()).mode, WindowMode::Windowed));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

@@ -582,7 +582,7 @@ impl Vm {
     /// `ini:Pkg.Class.Prop`: the system ini value `[Pkg.Class] Prop=` names a class (e.g.
     /// `Engine.Engine.ViewportManager` is `WinDrv.WindowsClient`) whose section holds the key.
     /// Without such an indirection the text before the key is used as the section itself.
-    fn ini_section(&mut self, path: &str) -> String {
+    pub fn ini_section(&mut self, path: &str) -> String {
         if let Some((section, prop)) = path.rsplit_once('.') {
             if let Some((_, v)) = self.config_values("Postal2.ini", &[section.to_string()], prop).pop() {
                 let v = unquote(&v);
