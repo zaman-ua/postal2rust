@@ -161,7 +161,4 @@ pub(super) fn draw_frame(
         gles.finished(done, &mut commands);
     }
     gles.stats.record(collected, waited, gles.link.threaded());
-    if gles.stats.frames % 300 == 0 {
-        gles.drop_dead_assets(&meshes, &images);
-    }
 }

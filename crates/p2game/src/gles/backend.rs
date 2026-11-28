@@ -67,8 +67,7 @@ pub(super) enum Cmd {
     Mesh(u64, PackedMesh),
     RemoveMesh(u64),
     Texture(u64, Texture),
-    /// Free every GPU mesh and texture whose key is not listed.
-    Retain(HashSet<u64>, HashSet<u64>),
+    RemoveTexture(u64),
     DropWorld,
     LoadWorld(Box<SceneData>, HashSet<usize>),
     Frame(Box<Frame>),
@@ -138,7 +137,7 @@ impl Backend {
                 let mips = t.mips.iter().map(Vec::as_slice).collect();
                 self.dynamic.add_tex(&self.gl, key, &TexIn { width: t.width, height: t.height, format: t.format, mips, repeat: t.repeat });
             }
-            Cmd::Retain(meshes, textures) => self.dynamic.retain(&self.gl, &meshes, &textures),
+            Cmd::RemoveTexture(key) => self.dynamic.remove_tex(&self.gl, key),
             Cmd::DropWorld => self.drop_world(),
             Cmd::LoadWorld(data, skip_exports) => self.load_world(&data, skip_exports),
             Cmd::Frame(frame) => return Some(self.present(*frame)),

@@ -13,11 +13,47 @@ use std::collections::HashSet;
 /// What the backend holds a GPU copy of.
 #[derive(Default)]
 pub(super) struct Resident {
-    meshes: HashSet<u64>,
-    textures: HashSet<u64>,
-    /// Copies to rebuild on their next use.
-    stale_meshes: HashSet<u64>,
-    stale_textures: HashSet<u64>,
+    meshes: Copies,
+    textures: Copies,
+}
+
+#[derive(Default)]
+struct Copies {
+    uploaded: HashSet<u64>,
+    stale: HashSet<u64>,
+}
+
+impl Copies {
+    fn current(&self, key: u64) -> bool {
+        self.uploaded.contains(&key) && !self.stale.contains(&key)
+    }
+
+    fn uploaded(&mut self, key: u64) {
+        self.stale.remove(&key);
+        self.uploaded.insert(key);
+    }
+
+    fn remove(&mut self, key: u64) -> bool {
+        self.stale.remove(&key);
+        self.uploaded.remove(&key)
+    }
+
+    fn changed<T: Asset>(&mut self, event: &AssetEvent<T>) -> Option<u64> {
+        match *event {
+            AssetEvent::Modified { id } => {
+                let key = aid(id);
+                if self.uploaded.contains(&key) {
+                    self.stale.insert(key);
+                }
+                None
+            }
+            AssetEvent::Removed { id } | AssetEvent::Unused { id } => {
+                let key = aid(id);
+                self.remove(key).then_some(key)
+            }
+            _ => None,
+        }
+    }
 }
 
 /// The key p2gles knows an asset by.
@@ -27,29 +63,25 @@ pub(super) fn aid<T: Asset>(id: AssetId<T>) -> u64 {
     foldhash::fast::FixedState::default().hash_one(id)
 }
 
-fn changed<T: Asset>(events: &mut MessageReader<AssetEvent<T>>, stale: &mut HashSet<u64>) {
-    for ev in events.read() {
-        if let AssetEvent::Modified { id } | AssetEvent::Removed { id } | AssetEvent::Unused { id } = ev {
-            stale.insert(aid(*id));
-        }
-    }
-}
-
-/// Meshes/images changed or removed since last frame: their GPU copies re-upload on demand.
+/// Changed assets upload again when drawn. Unused and removed assets free their GPU copies.
 pub(super) fn track_assets(g: Option<NonSendMut<Gles>>, mut meshes: MessageReader<AssetEvent<Mesh>>, mut images: MessageReader<AssetEvent<Image>>) {
     let Some(mut g) = g else { return };
-    changed(&mut meshes, &mut g.assets.stale_meshes);
-    changed(&mut images, &mut g.assets.stale_textures);
+    let Gles { assets, link, .. } = &mut *g;
+    for key in meshes.read().filter_map(|event| assets.meshes.changed(event)) {
+        link.send(Cmd::RemoveMesh(key));
+    }
+    for key in images.read().filter_map(|event| assets.textures.changed(event)) {
+        link.send(Cmd::RemoveTexture(key));
+    }
 }
 
 impl Gles {
     /// Makes sure the mesh is on the GPU; false if it cannot be drawn.
     pub(super) fn upload_mesh(&mut self, id: AssetId<Mesh>, mesh: &Mesh) -> bool {
         let key = aid(id);
-        if self.assets.meshes.contains(&key) && !self.assets.stale_meshes.contains(&key) {
+        if self.assets.meshes.current(key) {
             return true;
         }
-        self.assets.stale_meshes.remove(&key);
         let Some(VertexAttributeValues::Float32x3(pos)) = mesh.attribute(Mesh::ATTRIBUTE_POSITION) else { return false };
         let f3 = |a: MeshVertexAttribute| match mesh.attribute(a) {
             Some(VertexAttributeValues::Float32x3(v)) => Some(v.as_slice()),
@@ -84,12 +116,12 @@ impl Gles {
         let m = MeshIn { pos, normal: f3(Mesh::ATTRIBUTE_NORMAL), uv0: f2(Mesh::ATTRIBUTE_UV_0), uv1: f2(Mesh::ATTRIBUTE_UV_1), color, joints, weights, indices: &indices };
         match pack_mesh(&m) {
             Some(packed) => {
-                self.assets.meshes.insert(key);
+                self.assets.meshes.uploaded(key);
                 self.link.send(Cmd::Mesh(key, packed));
                 true
             }
             None => {
-                if self.assets.meshes.remove(&key) {
+                if self.assets.meshes.remove(key) {
                     self.link.send(Cmd::RemoveMesh(key));
                 }
                 false
@@ -102,10 +134,9 @@ impl Gles {
         use bevy::render::render_resource::TextureFormat as F;
         use p2view::scene::PixelFormat as P;
         let key = aid(id);
-        if self.assets.textures.contains(&key) && !self.assets.stale_textures.contains(&key) {
+        if self.assets.textures.current(key) {
             return true;
         }
-        self.assets.stale_textures.remove(&key);
         let Some(data) = img.data.as_ref() else { return false };
         let (format, block) = match img.texture_descriptor.format {
             F::Rgba8Unorm | F::Rgba8UnormSrgb => (P::Rgba8, 0usize),
@@ -131,17 +162,34 @@ impl Gles {
         if mips.is_empty() || width == 0 || height == 0 {
             return false;
         }
-        self.assets.textures.insert(key);
+        self.assets.textures.uploaded(key);
         self.link.send(Cmd::Texture(key, Texture { width, height, format, mips, repeat }));
         true
     }
+}
 
-    /// Frees GPU copies of assets that no longer exist.
-    pub(super) fn drop_dead_assets(&mut self, meshes: &Assets<Mesh>, images: &Assets<Image>) {
-        let meshes: HashSet<u64> = meshes.ids().map(aid).collect();
-        let images: HashSet<u64> = images.ids().map(aid).collect();
-        self.assets.meshes.retain(|k| meshes.contains(k));
-        self.assets.textures.retain(|k| images.contains(k));
-        self.link.send(Cmd::Retain(meshes, images));
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn assets_only_keep_cache_state_for_uploaded_copies() {
+        let mut copies = Copies::default();
+        let id = AssetId::<Mesh>::default();
+        let key = aid(id);
+        assert_eq!(copies.changed(&AssetEvent::Modified { id }), None);
+        assert!(copies.stale.is_empty());
+
+        copies.uploaded(key);
+        assert!(copies.current(key));
+        assert_eq!(copies.changed(&AssetEvent::Modified { id }), None);
+        assert!(!copies.current(key));
+        copies.uploaded(key);
+        assert!(copies.current(key));
+
+        assert_eq!(copies.changed(&AssetEvent::Unused { id }), Some(key));
+        assert_eq!(copies.changed(&AssetEvent::Removed { id }), None);
+        assert!(!copies.current(key));
+        assert!(copies.stale.is_empty());
     }
 }
