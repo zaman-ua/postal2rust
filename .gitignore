@@ -9,3 +9,4 @@ out_*.txt
 out_*.patch 
 out_*.diff 
 out_*.png 
+.idea/*
