@@ -74,77 +74,70 @@ fn skins_of(vm: &Vm, host: &GameHost, a: ObjId) -> Vec<Option<upkg::library::Obj
 
 /// Every 15 frames: rigs whose actor's `Skins` changed get the new materials (same mesh and
 /// skeleton), e.g. `SwapToBurnVictim` turning a corpse charred.
-fn refresh_skins(host: &GameHost, vm: &Vm, tracker: &mut RigTracker, cache: &mut RigCache, assets: &mut RigAssets, mats: &mut Vec<(Entity, Handle<StandardMaterial>)>) {
+fn refresh_skins(commands: &mut Commands, host: &GameHost, vm: &Vm, tracker: &mut RigTracker, existing: &Query<&VmRig>, cache: &mut RigCache, assets: &mut RigAssets) {
     if tracker.frames % 15 != 7 {
         return;
     }
-    let rigs: Vec<(ObjId, Entity)> = tracker.rigs.iter().map(|(&a, &e)| (a, e)).collect();
-    for (a, e) in rigs {
-        if vm.objects.get(a).is_none_or(|o| o.deleted) {
-            continue;
-        }
+    for (&a, tracked) in &mut tracker.rigs {
         let sig = skins_sig(vm, a);
-        let old = tracker.skin_sigs.get(&a).copied();
-        if old == Some(sig) {
+        if sig == tracked.skins {
             continue;
         }
-        tracker.skin_sigs.insert(a, sig);
-        if old.is_none() {
-            continue;
-        }
+        let Ok(entities) = existing.get(tracked.entity) else { continue };
         let Some(mesh) = host.anims.borrow().get(&a).map(|x| x.mesh.clone()) else { continue };
         let skins = skins_of(vm, host, a);
         let Some(rig) = cache.rig(&host.lib, assets, &mesh.obj, &skins) else { continue };
-        if let Some(sections) = tracker.sections.get(&e) {
-            for (s, (_, mat)) in sections.iter().zip(rig.parts.iter()) {
-                mats.push((*s, mat.clone()));
-            }
+        for (&section, (_, mat)) in entities.sections.iter().zip(&rig.parts) {
+            commands.entity(section).try_insert(MeshMaterial3d(mat.clone()));
         }
+        tracked.skins = sig;
         if std::env::var_os("P2GAME_RIGS").is_some() {
             println!("rig {a}: skins changed, {} sections re-skinned", rig.parts.len());
         }
     }
 }
 
+struct TrackedRig {
+    entity: Entity,
+    mesh: String,
+    skins: u64,
+    generation: u64,
+}
+
 #[derive(Default)]
 pub struct RigTracker {
-    /// Actors already handled (with or without a rig).
-    seen: HashSet<ObjId>,
-    pub rigs: HashMap<ObjId, Entity>,
+    rigs: HashMap<ObjId, TrackedRig>,
     pub failed: usize,
     /// Highest actor id scanned so far; new actors get higher ids (the object table only grows
     /// within a level), so each frame only looks at the tail.
     scanned_max: Option<ObjId>,
     frames: u32,
-    /// Last seen `Skins` signature per rigged actor (see [`refresh_skins`]).
-    skin_sigs: HashMap<ObjId, u64>,
-    /// Section entities per rig entity.
-    sections: HashMap<Entity, Vec<Entity>>,
-    /// Material swaps decided this frame (section entity, new material); applied by the caller.
-    pub material_swaps: Vec<(Entity, Handle<StandardMaterial>)>,
 }
 
 impl RigTracker {
+    pub fn len(&self) -> usize {
+        self.rigs.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.rigs.is_empty()
+    }
+
     pub fn clear(&mut self) {
-        self.seen.clear();
         self.rigs.clear();
         self.failed = 0;
         self.scanned_max = None;
-        self.skin_sigs.clear();
-        self.sections.clear();
-        self.material_swaps.clear();
     }
 }
 
-fn is_mesh_actor(vm: &Vm, a: ObjId) -> bool {
+fn rig_mesh(vm: &Vm, a: ObjId) -> Option<&str> {
     // Skip first-person-only meshes (weapons, hands). The player's own `bOwnerNoSee` body still
     // gets a rig: the death/behind view shows it, and `ui::hide_own_body` hides it while the
     // camera looks through the pawn's eyes.
-    let flag = |n: &str| vm.get_prop(a, n).is_some_and(|v| v.as_bool());
-    if flag("bOnlyOwnerSee") {
-        return false;
+    if !matches!(vm.field(a, prop!("DrawType")), Some(Value::Byte(DT_MESH))) || vm.field(a, prop!("bOnlyOwnerSee")).is_some_and(Value::as_bool) {
+        return None;
     }
-    matches!(vm.field(a, prop!("DrawType")), Some(Value::Byte(DT_MESH))) && vm.field(a, prop!("Mesh")).and_then(|v| v.as_resource()).is_some()
+    vm.field(a, prop!("Mesh")).and_then(Value::as_resource)
 }
 
 use p2game::ai::render_hidden;
@@ -162,58 +155,73 @@ pub fn pick_npc(vm: &Vm, tracker: &RigTracker, skip: usize) -> Option<([f32; 3],
     Some((vm.actor_loc(a), vm.actor_rot(a)))
 }
 
-/// Spawns rigs for mesh actors that do not have one yet.
+/// Removes destroyed or replaced rigs and spawns rigs for actors with a skeletal mesh.
 pub fn spawn_new_rigs(
     commands: &mut Commands,
     host: &GameHost,
     vm: &Vm,
-    _player: Option<ObjId>,
+    existing: &Query<&VmRig>,
     tracker: &mut RigTracker,
     cache: &mut RigCache,
     assets: &mut RigAssets,
 ) -> usize {
+    let mut replaced = Vec::new();
+    tracker.rigs.retain(|&a, rig| {
+        let object = vm.objects.get(a).filter(|o| !o.deleted);
+        if object.is_some_and(|o| o.slots.generation() == rig.generation) {
+            return true;
+        }
+        let mesh = object.and_then(|_| rig_mesh(vm, a));
+        if mesh.is_some_and(|path| path.eq_ignore_ascii_case(&rig.mesh)) {
+            rig.generation = vm.objects[a].slots.generation();
+            return true;
+        }
+        if let Ok(parts) = existing.get(rig.entity) {
+            for &part in parts.joints.iter().chain(&parts.sections) {
+                commands.entity(part).try_despawn();
+            }
+            commands.entity(rig.entity).try_despawn();
+        }
+        if mesh.is_some() {
+            replaced.push(a);
+        }
+        false
+    });
     let mut n = 0;
     // Newly spawned actors have ids above everything seen; a periodic full pass catches actors
     // whose Mesh/DrawType script set later.
     tracker.frames = tracker.frames.wrapping_add(1);
     let full = tracker.frames % 60 == 1;
-    let floor = if full { None } else { tracker.scanned_max };
-    for &a in &vm.actors {
-        if floor.is_some_and(|m| a <= m) {
+    let first = if full { 0 } else { tracker.scanned_max.map_or(0, |m| vm.actors.partition_point(|&a| a <= m)) };
+    tracker.scanned_max = tracker.scanned_max.max(vm.actors.last().copied());
+    let trace = std::env::var_os("P2GAME_RIGS").is_some();
+    for &a in vm.actors[first..].iter().chain(&replaced) {
+        if vm.objects[a].deleted || tracker.rigs.contains_key(&a) {
             continue;
         }
-        tracker.scanned_max = Some(tracker.scanned_max.map_or(a, |m| m.max(a)));
-        if vm.objects[a].deleted || tracker.rigs.contains_key(&a) || (!full && tracker.seen.contains(&a)) {
-            continue;
-        }
-        tracker.seen.insert(a);
-        if !is_mesh_actor(vm, a) || !host.ensure(vm, a) {
-            if std::env::var_os("P2GAME_RIGS").is_some() && vm.class_is_a(vm.objects[a].class, "Pawn") {
+        let mesh_path = rig_mesh(vm, a);
+        let Some(path) = mesh_path.filter(|_| host.ensure(vm, a)) else {
+            if trace && vm.class_is_a(vm.objects[a].class, "Pawn") {
                 println!(
-                    "skip pawn {a} {}: mesh_actor={} ensure={} DrawType={:?} Mesh={:?}",
+                    "skip pawn {a} {}: mesh_actor={} DrawType={:?} Mesh={:?}",
                     vm.classes[vm.objects[a].class].name,
-                    is_mesh_actor(vm, a),
-                    host.ensure(vm, a),
+                    mesh_path.is_some(),
                     vm.get_prop(a, "DrawType"),
                     vm.get_prop(a, "Mesh")
                 );
             }
             continue;
-        }
+        };
         let Some(mesh) = host.anims.borrow().get(&a).map(|x| x.mesh.clone()) else { continue };
         let skins = skins_of(vm, host, a);
         let Some(rig) = cache.rig(&host.lib, assets, &mesh.obj, &skins) else {
             tracker.failed += 1;
             continue;
         };
-        // The part's own AnimInstance is unused: the VM-side instance in GameHost drives the pose.
-        let part = cache.spawn_part(commands, &host.lib, &rig, &[]);
-        detach_joints(commands, &part.joints);
-        let sections = part.sections.clone();
-        let e = commands.spawn((VmRig { actor: a, joints: part.joints, sections: part.sections }, Transform::IDENTITY, Visibility::default())).id();
-        tracker.sections.insert(e, sections);
-        tracker.skin_sigs.insert(a, skins_sig(vm, a));
-        if std::env::var_os("P2GAME_RIGS").is_some() {
+        let (joints, sections) = rig.spawn_entities(commands);
+        detach_joints(commands, &joints);
+        let e = commands.spawn((VmRig { actor: a, joints, sections }, Transform::IDENTITY, Visibility::default())).id();
+        if trace {
             let l = vm.actor_loc(a);
             let owner = vm.get_prop(a, "Owner").and_then(|v| v.as_obj()).map(|o| vm.classes[vm.objects[o].class].name.clone()).unwrap_or_default();
             println!(
@@ -227,17 +235,10 @@ pub fn spawn_new_rigs(
                 vm.get_prop(a, "bHidden").is_some_and(|v| v.as_bool())
             );
         }
-        tracker.rigs.insert(a, e);
+        tracker.rigs.insert(a, TrackedRig { entity: e, mesh: path.into(), skins: skins_sig(vm, a), generation: vm.objects[a].slots.generation() });
         n += 1;
     }
-    let mut swaps = std::mem::take(&mut tracker.material_swaps);
-    refresh_skins(host, vm, tracker, cache, assets, &mut swaps);
-    for (s, mat) in swaps.drain(..) {
-        if let Ok(mut ec) = commands.get_entity(s) {
-            ec.insert(MeshMaterial3d(mat));
-        }
-    }
-    tracker.material_swaps = swaps;
+    refresh_skins(commands, host, vm, tracker, existing, cache, assets);
     n
 }
 
@@ -351,4 +352,68 @@ pub fn rig_assets<'a>(
     bindposes: &'a mut Assets<SkinnedMeshInverseBindposes>,
 ) -> RigAssets<'a> {
     RigAssets { meshes, materials, images, bindposes }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy::ecs::system::SystemState;
+    use p2game::{boot::Game, config::BootConfig, level::World as ScriptWorld};
+    use std::sync::Arc;
+
+    #[test]
+    fn a_replaced_pawn_mesh_rebuilds_the_rig_and_frees_its_old_joints() {
+        let root = p2game::game_root(None);
+        if !root.join("Maps").is_dir() {
+            return;
+        }
+        let cfg = BootConfig::load(&root.join("System")).unwrap();
+        let mut script = ScriptWorld::new(cfg).unwrap();
+        let map = upkg::Package::open(script.files.path("police").unwrap()).unwrap();
+        let level = script.load_level(Arc::new(map));
+        let mut game = Game::new(script, level, None);
+        game.begin_play("");
+
+        let host = &game.host;
+        let vm = &mut game.world.vm;
+        let actor = vm.actors.iter().copied().find(|&a| {
+            !vm.objects[a].deleted && rig_mesh(vm, a).is_some() && vm.get_prop(a, "MyHead").and_then(Value::as_obj).is_some()
+        }).expect("pawn with a head");
+        let head = vm.get_prop(actor, "MyHead").and_then(Value::as_obj).unwrap();
+        let bone = vm.get_prop(head, "AttachmentBone").unwrap().as_name();
+        let old_mesh = rig_mesh(vm, actor).unwrap();
+        let replacement = vm.actors.iter().filter_map(|&a| rig_mesh(vm, a)).find(|path| {
+            *path != old_mesh && host.mesh(path).is_some_and(|m| m.skeleton.bone(&bone).is_some())
+        }).expect("another mesh with the same head bone").to_string();
+
+        let mut renderer = World::new();
+        let mut systems = SystemState::<(Commands, Query<&VmRig>)>::new(&mut renderer);
+        let (mut meshes, mut materials, mut images, mut bindposes) = Default::default();
+        let mut cache = RigCache::default();
+        let mut tracker = RigTracker::default();
+        let mut sync = |renderer: &mut World, vm: &Vm, tracker: &mut RigTracker| {
+            let (mut commands, existing) = systems.get_mut(renderer).unwrap();
+            let mut assets = rig_assets(&mut meshes, &mut materials, &mut images, &mut bindposes);
+            spawn_new_rigs(&mut commands, host, vm, &existing, tracker, &mut cache, &mut assets);
+            systems.apply(renderer);
+        };
+        sync(&mut renderer, vm, &mut tracker);
+        let old = tracker.rigs[&actor].entity;
+        let old_parts = renderer.get::<VmRig>(old).unwrap().joints.clone();
+        assert!(vm.set_prop(actor, "Mesh", Value::Resource(replacement.clone())));
+        sync(&mut renderer, vm, &mut tracker);
+        assert_eq!(tracker.rigs[&actor].mesh, replacement);
+        let new = tracker.rigs[&actor].entity;
+        assert_ne!(old, new);
+        assert!(renderer.get_entity(old).is_err());
+        assert!(old_parts.iter().all(|&joint| renderer.get_entity(joint).is_err()));
+        assert!(host.anims.borrow()[&actor].inst.attachments().any(|(&id, _)| id == head as u64));
+
+        let new_parts = renderer.get::<VmRig>(new).unwrap().joints.clone();
+        assert!(vm.destroy_actor(actor));
+        sync(&mut renderer, vm, &mut tracker);
+        assert!(!tracker.rigs.contains_key(&actor));
+        assert!(renderer.get_entity(new).is_err());
+        assert!(new_parts.iter().all(|&joint| renderer.get_entity(joint).is_err()));
+    }
 }

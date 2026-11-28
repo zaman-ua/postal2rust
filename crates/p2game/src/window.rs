@@ -138,7 +138,7 @@ impl Sim {
     }
 
     pub(crate) fn rig_count(&self) -> usize {
-        self.rigs.rigs.len()
+        self.rigs.len()
     }
 
     pub(crate) fn rigs_failed(&self) -> usize {
@@ -1038,21 +1038,22 @@ fn spawn_rigs(
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut images: ResMut<Assets<Image>>,
     mut bindposes: ResMut<Assets<bevy::mesh::skinning::SkinnedMeshInverseBindposes>>,
+    existing: Query<&crate::rigs::VmRig>,
 ) {
     let _t = SysTimer::new("spawn_rigs");
     let sim = &mut *sim;
     let mut assets = crate::rigs::rig_assets(&mut meshes, &mut materials, &mut images, &mut bindposes);
     let host = sim.game.host.clone();
-    let n = crate::rigs::spawn_new_rigs(&mut commands, &host, &sim.game.world.vm, sim.game.player_controller, &mut sim.rigs, &mut cache, &mut assets);
+    let n = crate::rigs::spawn_new_rigs(&mut commands, &host, &sim.game.world.vm, &existing, &mut sim.rigs, &mut cache, &mut assets);
     if n > 0 && sim.frames < 3 {
-        println!("rigs: {n} skeletal actors spawned ({} total, {} failed) in {:.0} ms", sim.rigs.rigs.len(), sim.rigs.failed, _t.1.elapsed().as_secs_f64() * 1000.0);
+        println!("rigs: {n} skeletal actors spawned ({} total, {} failed) in {:.0} ms", sim.rigs.len(), sim.rigs.failed, _t.1.elapsed().as_secs_f64() * 1000.0);
     }
 }
 
 /// `--view-npc N`: once rigs exist, puts the free camera in front of an NPC, looking at it.
 fn frame_npc(args: Res<WinArgs>, sim: NonSend<Sim>, mut done: Local<bool>, mut cam: Query<(&mut Transform, &mut FlyCam)>) {
     let Some(n) = args.view_npc else { return };
-    if *done || sim.rigs.rigs.is_empty() {
+    if *done || sim.rigs.is_empty() {
         return;
     }
     let Some((loc, rot)) = crate::rigs::pick_npc(&sim.game.world.vm, &sim.rigs, n) else { return };

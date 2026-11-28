@@ -18,6 +18,7 @@ use p2anim::rig::{RigCache, c_mat};
 use p2canvas::natives::{self, ActorDraw};
 use p2game::host::{actor_world, resolve_path};
 use std::collections::HashMap;
+use uscript::prop;
 use uscript::vm::{ObjId, Value};
 
 /// Render layer of first-person overlay meshes.
@@ -756,6 +757,30 @@ struct FpRig {
     mesh: String,
 }
 
+impl FpRig {
+    fn despawn(&self, commands: &mut Commands) {
+        // GLES joints have no ChildOf relationship to the view-model root.
+        for &joint in &self.joints {
+            commands.entity(joint).try_despawn();
+        }
+        commands.entity(self.root).try_despawn();
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn first_person_rig_releases_joints_without_a_parent() {
+    let mut world = World::new();
+    let root = world.spawn_empty().id();
+    let joint = world.spawn_empty().id();
+    let section = world.spawn(ChildOf(root)).id();
+    let rig = FpRig { root, joints: vec![joint], sections: vec![section], mesh: String::new() };
+    let mut queue = bevy::ecs::world::CommandQueue::default();
+    rig.despawn(&mut Commands::new(&mut queue, &world));
+    queue.apply(&mut world);
+    assert!([root, joint, section].iter().all(|&e| world.get_entity(e).is_err()));
+}
+
 #[derive(Resource, Default)]
 struct FpState {
     rigs: HashMap<ObjId, FpRig>,
@@ -815,36 +840,39 @@ fn fp_weapon(
     mut canvas: ResMut<CanvasMeshes>,
     mut poses: Query<&mut crate::rigs::JointPose>,
 ) {
-    let draws: Vec<ActorDraw> = natives::with_context(|ctx| std::mem::take(&mut ctx.actor_draws));
+    let vm = &sim.game.world.vm;
+    let host = &sim.game.host;
+    let mut draws: Vec<ActorDraw> = natives::with_context(|ctx| std::mem::take(&mut ctx.actor_draws));
+    // New level: clear cached rigs and requests before looking up their recycled object IDs.
+    let level_key = sim.game.level_serial as usize;
+    if st.level_key != level_key {
+        for (_, rig) in st.rigs.drain() {
+            rig.despawn(&mut commands);
+        }
+        st.failed.clear();
+        st.level_key = level_key;
+        draws.clear();
+    }
+    let live = |a: ObjId| vm.objects.get(a).is_some_and(|o| !o.deleted);
+    st.rigs.retain(|&a, rig| {
+        if live(a) {
+            return true;
+        }
+        rig.despawn(&mut commands);
+        false
+    });
+    st.failed.retain(|&a, _| live(a));
+    draws.retain(|draw| draw.actor.is_some_and(live));
     // Static mesh DrawActors (MapScreen arrow and trail, NewsScreen paper) go to canvas_meshes,
     // which draws them above the canvas.
-    let (statics, draws): (Vec<ActorDraw>, Vec<ActorDraw>) = draws.into_iter().partition(|d| {
-        d.actor.is_some_and(|a| {
-            let vm = &sim.game.world.vm;
-            !vm.objects[a].deleted && matches!(vm.get_prop(a, "DrawType"), Some(Value::Byte(crate::dynmesh::DT_STATIC_MESH)))
-        })
-    });
+    let (statics, draws): (Vec<ActorDraw>, Vec<ActorDraw>) = draws.into_iter().partition(|d| d.actor.is_some_and(|a| {
+        matches!(vm.get_prop(a, "DrawType"), Some(Value::Byte(crate::dynmesh::DT_STATIC_MESH)))
+    }));
     canvas.draws = statics;
     if let Ok(w) = windows.single() {
         WINDOW_SIZE.with(|s| s.set((w.physical_width().max(1), w.physical_height().max(1))));
         p2game::viewport::set_size(w.physical_width(), w.physical_height());
     }
-    let vm = &sim.game.world.vm;
-    let host = &sim.game.host;
-
-    // New level: old object ids are meaningless (the object table was truncated and refilled), and
-    // that includes this frame's DrawActor requests, which the HUD queued before travel ran.
-    let level_key = sim.game.level_serial as usize;
-    let draws = if st.level_key != level_key {
-        for (_, r) in st.rigs.drain() {
-            commands.entity(r.root).despawn();
-        }
-        st.failed.clear();
-        st.level_key = level_key;
-        Vec::new()
-    } else {
-        draws
-    };
 
     // Overlay camera (spawned once).
     if cams.is_empty() {
@@ -873,7 +901,7 @@ fn fp_weapon(
     }
     let Ok((mut cam_tf, mut proj, mut cam)) = cams.single_mut() else { return };
 
-    let wanted: Vec<(ObjId, f32)> = draws.iter().filter_map(|d| d.actor.map(|a| (a, d.fov))).filter(|(a, _)| !vm.objects[*a].deleted).collect();
+    let wanted: Vec<(ObjId, f32)> = draws.iter().filter_map(|d| d.actor.map(|a| (a, d.fov))).collect();
     if std::env::var_os("P2GAME_FP_TRACE").is_some() && st.logged < 3 && !draws.is_empty() {
         st.logged += 1;
         for d in &draws {
@@ -939,22 +967,22 @@ fn fp_weapon(
     // Rigs for the drawn actors.
     let mut assets = crate::rigs::rig_assets(&mut meshes, &mut materials, &mut images, &mut bindposes);
     for &(a, _) in &wanted {
-        let Some(mesh_path) = vm.get_prop(a, "Mesh").and_then(|v| v.as_resource()).map(str::to_string) else {
+        let Some(mesh_path) = vm.field(a, prop!("Mesh")).and_then(Value::as_resource) else {
             if !st.failed.contains_key(&a) {
                 println!("FP rig FAILED for {}: no Mesh ({:?})", vm.object_name(a), vm.get_prop(a, "Mesh"));
                 st.failed.insert(a, String::new());
             }
             continue;
         };
-        if st.rigs.get(&a).is_some_and(|r| r.mesh.eq_ignore_ascii_case(&mesh_path)) || st.failed.get(&a).is_some_and(|m| m.eq_ignore_ascii_case(&mesh_path)) {
+        if st.rigs.get(&a).is_some_and(|r| r.mesh.eq_ignore_ascii_case(mesh_path)) || st.failed.get(&a).is_some_and(|m| m.eq_ignore_ascii_case(mesh_path)) {
             continue;
         }
         if let Some(old) = st.rigs.remove(&a) {
-            commands.entity(old.root).despawn();
+            old.despawn(&mut commands);
         }
         if !host.ensure(vm, a) {
             println!("FP rig FAILED for {} ({mesh_path}): skeletal mesh not resolved", vm.object_name(a));
-            st.failed.insert(a, mesh_path);
+            st.failed.insert(a, mesh_path.into());
             continue;
         }
         let Some(mesh) = host.anims.borrow().get(&a).map(|x| x.mesh.clone()) else { continue };
@@ -964,22 +992,22 @@ fn fp_weapon(
         };
         let Some(rig) = cache.rig(&host.lib, &mut assets, &mesh.obj, &skins) else {
             println!("FP rig FAILED for {} ({mesh_path}): rig build failed", vm.object_name(a));
-            st.failed.insert(a, mesh_path);
+            st.failed.insert(a, mesh_path.into());
             continue;
         };
-        let part = cache.spawn_part(&mut commands, &host.lib, &rig, &[]);
+        let (joints, sections) = rig.spawn_entities(&mut commands);
         let root = commands.spawn((Transform::IDENTITY, Visibility::default())).id();
         // Detached joints have no transform to parent; the pose below is world space either way
         // (the root stays at identity).
-        let detached = crate::rigs::detach_joints(&mut commands, &part.joints);
-        for &e in part.joints.iter().filter(|_| !detached).chain(&part.sections) {
+        let detached = crate::rigs::detach_joints(&mut commands, &joints);
+        for &e in joints.iter().filter(|_| !detached).chain(&sections) {
             commands.entity(e).insert(ChildOf(root));
         }
-        for &s in &part.sections {
+        for &s in &sections {
             commands.entity(s).insert(RenderLayers::layer(FP_LAYER));
         }
         println!("FP rig for {} ({mesh_path})", vm.object_name(a));
-        st.rigs.insert(a, FpRig { root, joints: part.joints, sections: part.sections, mesh: mesh_path });
+        st.rigs.insert(a, FpRig { root, joints, sections, mesh: mesh_path.into() });
     }
 
     // Pose and show the drawn ones; hide the rest.

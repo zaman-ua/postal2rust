@@ -84,6 +84,23 @@ pub struct RigAsset {
     pub inv_bind: Handle<SkinnedMeshInverseBindposes>,
 }
 
+impl RigAsset {
+    /// Spawns the joints and skinned sections. The caller supplies their pose.
+    pub fn spawn_entities(&self, commands: &mut Commands) -> (Vec<Entity>, Vec<Entity>) {
+        let joints: Vec<_> = (0..self.data.skeleton.len()).map(|_| commands.spawn(Transform::IDENTITY).id()).collect();
+        let sections = self.parts.iter().map(|(mesh, mat)| {
+            commands.spawn((
+                Mesh3d(mesh.clone()),
+                MeshMaterial3d(mat.clone()),
+                SkinnedMesh { inverse_bindposes: self.inv_bind.clone(), joints: joints.clone() },
+                NoFrustumCulling,
+                Transform::IDENTITY,
+            )).id()
+        }).collect();
+        (joints, sections)
+    }
+}
+
 pub struct Part {
     pub rig: Arc<RigData>,
     pub joints: Vec<Entity>,
@@ -438,21 +455,7 @@ impl RigCache {
     /// Spawns joints and skinned sections for a rig and creates its animation instance with every
     /// usable set linked (sets whose bones cover at least half the skeleton).
     pub fn spawn_part(&mut self, commands: &mut Commands, lib: &Library, rig: &RigAsset, anims: &[Obj]) -> Part {
-        let joints: Vec<Entity> = (0..rig.data.mesh.bones.len()).map(|_| commands.spawn(Transform::IDENTITY).id()).collect();
-        let mut sections = Vec::new();
-        for (mesh, mat) in &rig.parts {
-            sections.push(
-                commands
-                    .spawn((
-                        Mesh3d(mesh.clone()),
-                        MeshMaterial3d(mat.clone()),
-                        SkinnedMesh { inverse_bindposes: rig.inv_bind.clone(), joints: joints.clone() },
-                        NoFrustumCulling,
-                        Transform::IDENTITY,
-                    ))
-                    .id(),
-            );
-        }
+        let (joints, sections) = rig.spawn_entities(commands);
         let mut inst = AnimInstance::new(rig.data.skeleton.clone());
         for o in anims {
             let Some(set) = self.anim_set(lib, o) else { continue };
