@@ -32,6 +32,7 @@ impl Prop {
         self.name
     }
 
+    #[inline]
     fn key(&self) -> usize {
         match self.key.load(Ordering::Relaxed) {
             0 => {
@@ -69,6 +70,7 @@ pub struct PropCache(RefCell<Vec<u32>>);
 
 impl ClassInfo {
     /// [`ClassInfo::slot`] through a property handle.
+    #[inline]
     pub fn field_slot(&self, prop: &Prop) -> Option<usize> {
         let key = prop.key();
         let known = self.prop_cache.0.borrow().get(key).copied().unwrap_or(UNKNOWN);
@@ -90,12 +92,14 @@ impl ClassInfo {
 
 impl Vm {
     /// [`Vm::get_prop`] through a property handle.
+    #[inline]
     pub fn field(&self, obj: ObjId, prop: &Prop) -> Option<&Value> {
         let object = self.objects.get(obj)?;
         object.slots.get(self.classes[object.class].field_slot(prop)?)
     }
 
     /// [`Vm::set_prop`] through a property handle.
+    #[inline]
     pub fn set_field(&mut self, obj: ObjId, prop: &Prop, value: Value) -> bool {
         let class = self.objects[obj].class;
         match self.classes[class].field_slot(prop) {

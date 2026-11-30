@@ -88,6 +88,7 @@ pub enum Value {
 }
 
 impl Value {
+    #[inline]
     pub fn as_int(&self) -> i32 {
         match self {
             Value::Int(i) => *i,
@@ -97,6 +98,7 @@ impl Value {
             _ => 0,
         }
     }
+    #[inline]
     pub fn as_float(&self) -> f32 {
         match self {
             Value::Float(f) => *f,
@@ -105,6 +107,7 @@ impl Value {
             _ => 0.0,
         }
     }
+    #[inline]
     pub fn as_bool(&self) -> bool {
         match self {
             Value::Bool(b) => *b,
@@ -131,24 +134,28 @@ impl Value {
             _ => "None".into(),
         }
     }
+    #[inline]
     pub fn as_vec(&self) -> [f32; 3] {
         match self {
             Value::Vector(v) => *v,
             _ => [0.0; 3],
         }
     }
+    #[inline]
     pub fn as_rot(&self) -> [i32; 3] {
         match self {
             Value::Rotator(r) => *r,
             _ => [0; 3],
         }
     }
+    #[inline]
     pub fn as_obj(&self) -> Option<ObjId> {
         match self {
             Value::Object(o) => *o,
             _ => None,
         }
     }
+    #[inline]
     pub fn as_class(&self) -> Option<ClassId> {
         match self {
             Value::Class(c) => *c,
@@ -156,6 +163,7 @@ impl Value {
         }
     }
     /// Path of a non-script object reference (mesh, texture, sound, ...).
+    #[inline]
     pub fn as_resource(&self) -> Option<&str> {
         match self {
             Value::Resource(p) => Some(p),
@@ -437,6 +445,7 @@ impl Slots {
     }
 
     /// Write generation: changes whenever any slot may have been modified.
+    #[inline]
     pub fn generation(&self) -> u64 {
         self.wgen
     }
