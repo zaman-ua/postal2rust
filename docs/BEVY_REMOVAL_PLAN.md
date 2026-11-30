@@ -69,7 +69,7 @@ Bevy здесь не является физическим движком. `p2ga
 
 ## 6. Этап 3 — нативный HUD, ввод и окно
 
-- [ ] p2canvas/src/render.rs: вместо создания Bevy Mesh/Material преобразовывать DrawItem в GLES canvas batches, используя p2gles/src/dynamic/canvas.rs. Сохранить порядок рисования, UV, clipping, bitmap fonts, размеры Canvas, alpha/blend, animated materials и color grading.
+- [x] p2canvas/src/render.rs: вместо создания Bevy Mesh/Material преобразовывать DrawItem в GLES canvas batches (p2canvas::batch::Batcher; p2game/src/gles/hud.rs, A/B `P2GAME_GLES_HUD_BEVY=1`), используя p2gles/src/dynamic/canvas.rs. Сохранить порядок рисования, UV, clipping, bitmap fonts, размеры Canvas, alpha/blend, animated materials и color grading.
 - [ ] Перенести p2game/src/ui.rs и frontend.rs на общий UI state/adapter, не переписывая оригинальные скриптовые меню.
 - [ ] p2input/src/bevy_map.rs: добавить winit mapping с сохранением User.ini bindings, key edges, text input, mouse relative motion, focus/reset, gamepad (использовать существующую библиотеку напрямую при необходимости).
 - [ ] Окно: winit 0.30 + glutin 0.32 + glow 0.17, уже используемые проектом. Нативный event loop и создание EGL/GLES surface; resize, fullscreen, cursor lock, focus, vsync, exit и cleanup.

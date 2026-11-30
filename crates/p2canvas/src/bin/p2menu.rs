@@ -453,7 +453,7 @@ fn main() {
             }),
             ..default()
         }))
-        .add_plugins(CanvasPlugin { lib, clear: Some(Color::BLACK) })
+        .add_plugins(CanvasPlugin { lib, clear: Some(Color::BLACK), bevy_flush: true })
         .insert_non_send(menu)
         .insert_resource(args)
         .init_resource::<Frames>()

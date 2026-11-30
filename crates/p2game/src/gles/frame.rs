@@ -92,7 +92,7 @@ pub(super) fn draw_frame(
     window: Query<&Window, With<PrimaryWindow>>,
     cameras: Cameras,
     scene: SceneMeshes,
-    hud: Hud,
+    mut hud: Hud,
     meshes: Res<Assets<Mesh>>,
     images: Res<Assets<Image>>,
     grade: Query<&crate::settings::Grade>,
@@ -112,7 +112,7 @@ pub(super) fn draw_frame(
     let mut passes: Vec<Pass> = cams.iter().map(|_| Pass::default()).collect();
     scene.collect_meshes(&cams, gles, &meshes, &images, &mut passes);
     scene.collect_particles(&cams, gles, &meshes, &images, &mut passes);
-    let canvas = hud.collect(gles, &meshes, &images);
+    let canvas = if super::hud_direct() { gles.direct_hud(&mut hud.canvas.0, &hud.assets.db) } else { hud.collect(gles, &meshes, &images) };
     let lighting = cameras.lighting();
     let collected = start.elapsed();
 

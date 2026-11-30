@@ -8,8 +8,11 @@
 //! - [`eval::MaterialDb`]: flattens material graphs (Shader, Combiner, FinalBlend, ColorModifier,
 //!   TexPanner/Rotator/Scaler/Oscillator, ConstantColor, FadeColor, MaterialSwitch, animated
 //!   textures) into something one shader can draw, animated by time.
+//! - [`batch::Batcher`]: groups the queue into draw calls with evaluated materials and decoded
+//!   textures, for any renderer.
 //! - `render::CanvasPlugin` (feature `bevy`): batches the queue into Bevy 2D meshes every frame.
 
+pub mod batch;
 pub mod canvas;
 pub mod eval;
 pub mod font;

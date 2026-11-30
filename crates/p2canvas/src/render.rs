@@ -1,12 +1,12 @@
-//! Bevy side: turns the frame's queued [`DrawItem`]s into 2D meshes drawn with [`CanvasMaterial`].
-//!
-//! Immediate mode, like the original: every frame the Canvas queue is rebuilt from scratch. Runs of
-//! consecutive items that share a material and style become one mesh (one draw call). Batches are
-//! placed at increasing Z in the transparent 2D phase so painter's order matches call order.
-//! Mesh entities and material assets are pooled and reused between frames.
+//! Bevy side: turns the frame's [`crate::batch::Batch`]es into 2D meshes drawn with
+//! [`CanvasMaterial`]. Batches are placed at increasing Z in the transparent 2D phase so painter's
+//! order matches call order. Mesh entities and material assets are pooled and reused between
+//! frames. `CanvasPlugin { bevy_flush: false }` leaves the queue to another renderer (p2gles).
 
-use crate::canvas::{Canvas, DrawItem};
-use crate::eval::{Blend, Evaluated, MaterialDb, SlotSource, UvXform};
+use crate::batch::{Batch, Batcher, Quads, TexImage};
+pub use crate::batch::CanvasUniformData;
+use crate::canvas::Canvas;
+use crate::eval::{Blend, MaterialDb, UvXform};
 use crate::font::CanvasFont;
 use bevy::asset::{AssetPath, RenderAssetUsages, embedded_asset, embedded_path};
 use bevy::camera::ScalingMode;
@@ -24,7 +24,6 @@ use bevy::window::PrimaryWindow;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use upkg::library::{Library, Obj};
-use upkg::texture::read_texture;
 
 // ------------------------------------------------------------------ material
 
@@ -60,18 +59,6 @@ pub struct CanvasMaterial {
     #[sampler(6)]
     pub tex2: Option<Handle<Image>>,
     pub blend: Blend,
-}
-
-/// CPU copy of the uniform (kept separately so it can be compared/updated cheaply).
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct CanvasUniformData {
-    pub tint: [f32; 4],
-    pub slot_colors: [[f32; 4]; 3],
-    pub xforms: [UvXform; 3],
-    pub kinds: [u32; 3],
-    pub ops: [u32; 4],
-    pub modulate: f32,
-    pub alpha_test: f32,
 }
 
 impl bevy::render::render_resource::AsBindGroupShaderType<CanvasUniform> for CanvasMaterial {
@@ -195,12 +182,13 @@ struct CanvasBatch;
 
 #[derive(Default, Resource)]
 struct RenderCache {
-    images: HashMap<(String, usize, bool), Option<Handle<Image>>>,
-    materials: HashMap<(String, usize, u8, bool), (Handle<CanvasMaterial>, bool)>,
+    batcher: Batcher,
+    batches: Vec<Batch>,
+    indices: Vec<u32>,
+    images: HashMap<u32, Handle<Image>>,
+    /// By material id.
+    materials: Vec<Option<Handle<CanvasMaterial>>>,
     pool: Vec<(Entity, Handle<Mesh>)>,
-    /// Diagnostics: last frame's batch and quad counts.
-    pub batches: usize,
-    pub quads: usize,
 }
 
 /// Last frame's batch statistics.
@@ -216,6 +204,9 @@ pub struct CanvasPlugin {
     pub lib: Arc<Library>,
     /// Clear colour for the canvas camera; `None` draws over whatever earlier cameras rendered.
     pub clear: Option<Color>,
+    /// Batch the queue into Bevy meshes in `PostUpdate`. Off when another renderer takes
+    /// `HudCanvas::items` itself (p2game with p2gles).
+    pub bevy_flush: bool,
 }
 
 #[derive(Resource, Clone, Copy)]
@@ -231,8 +222,10 @@ impl Plugin for CanvasPlugin {
             .init_resource::<RenderCache>()
             .init_resource::<CanvasStats>()
             .add_systems(Startup, spawn_camera)
-            .add_systems(PreUpdate, begin_frame)
-            .add_systems(PostUpdate, flush);
+            .add_systems(PreUpdate, begin_frame);
+        if self.bevy_flush {
+            app.add_systems(PostUpdate, flush);
+        }
     }
 }
 
@@ -262,86 +255,20 @@ fn begin_frame(time: Res<Time>, windows: Query<&Window, With<PrimaryWindow>>, mu
     }
 }
 
-fn linear(c: [u8; 4]) -> [f32; 4] {
-    Color::srgba_u8(c[0], c[1], c[2], c[3]).to_linear().to_f32_array()
-}
-
-fn make_image(lib_tex: &Obj, nearest: bool) -> Option<Image> {
-    let tex = read_texture(&lib_tex.pkg, lib_tex.export).ok()?;
-    let (w, h) = (tex.mips.first()?.width, tex.mips.first()?.height);
-    let mut data = Vec::new();
-    let mut levels = 0u32;
-    let (mut ew, mut eh) = (w, h);
-    for level in 0..tex.mips.len() {
-        let m = &tex.mips[level];
-        if m.width != ew || m.height != eh {
-            break;
-        }
-        let Ok((_, _, px)) = tex.decode_rgba(level) else { break };
-        data.extend_from_slice(&px);
-        levels += 1;
-        if ew == 1 && eh == 1 {
-            break;
-        }
-        ew = (ew / 2).max(1);
-        eh = (eh / 2).max(1);
-    }
-    if levels == 0 {
-        return None;
-    }
-    let clamp_u = tex.props.byte("UClampMode") == Some(1);
-    let clamp_v = tex.props.byte("VClampMode") == Some(1);
-    let mut img = Image::new_uninit(Extent3d { width: w, height: h, depth_or_array_layers: 1 }, TextureDimension::D2, TextureFormat::Rgba8UnormSrgb, RenderAssetUsages::RENDER_WORLD);
-    img.data = Some(data);
-    img.texture_descriptor.mip_level_count = levels;
-    let filter = if nearest { ImageFilterMode::Nearest } else { ImageFilterMode::Linear };
+fn make_image(t: TexImage) -> Image {
+    let mut img = Image::new_uninit(Extent3d { width: t.width, height: t.height, depth_or_array_layers: 1 }, TextureDimension::D2, TextureFormat::Rgba8UnormSrgb, RenderAssetUsages::RENDER_WORLD);
+    img.data = Some(t.data);
+    img.texture_descriptor.mip_level_count = t.levels;
+    let filter = if t.nearest { ImageFilterMode::Nearest } else { ImageFilterMode::Linear };
     img.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
-        address_mode_u: if clamp_u { ImageAddressMode::ClampToEdge } else { ImageAddressMode::Repeat },
-        address_mode_v: if clamp_v { ImageAddressMode::ClampToEdge } else { ImageAddressMode::Repeat },
+        address_mode_u: if t.clamp_u { ImageAddressMode::ClampToEdge } else { ImageAddressMode::Repeat },
+        address_mode_v: if t.clamp_v { ImageAddressMode::ClampToEdge } else { ImageAddressMode::Repeat },
         mag_filter: filter,
         min_filter: filter,
         mipmap_filter: ImageFilterMode::Linear,
         ..default()
     });
-    Some(img)
-}
-
-impl RenderCache {
-    fn image(&mut self, images: &mut Assets<Image>, tex: &Obj, nearest: bool) -> Option<Handle<Image>> {
-        let key = (tex.pkg.name.clone(), tex.export, nearest);
-        self.images.entry(key).or_insert_with(|| make_image(tex, nearest).map(|i| images.add(i))).clone()
-    }
-
-    fn uniform_and_textures(&mut self, images: &mut Assets<Image>, ev: &Evaluated, nearest: bool) -> (CanvasUniformData, [Option<Handle<Image>>; 3]) {
-        let mut d = CanvasUniformData { tint: ev.tint, modulate: 1.0, alpha_test: ev.alpha_test.unwrap_or(-1.0), ..default() };
-        let mut texs: [Option<Handle<Image>>; 3] = [None, None, None];
-        for (i, s) in ev.slots.iter().enumerate() {
-            d.xforms[i] = s.xform;
-            match &s.source {
-                SlotSource::Empty => d.kinds[i] = 0,
-                SlotSource::Texture(t) => match self.image(images, t, nearest) {
-                    Some(h) => {
-                        d.kinds[i] = 1;
-                        d.slot_colors[i] = s.color;
-                        texs[i] = Some(h);
-                    }
-                    None => d.kinds[i] = 0,
-                },
-                SlotSource::Color(c) => {
-                    d.kinds[i] = 2;
-                    // Constant colours are authored in sRGB.
-                    d.slot_colors[i] = Color::srgba(c[0], c[1], c[2], c[3]).to_linear().to_f32_array();
-                }
-            }
-        }
-        if let Some(c) = &ev.combine {
-            d.ops = [c.color_op as u32, c.alpha_op as u32, c.invert_mask as u32, 1];
-            d.modulate = c.modulate;
-        } else if ev.opacity_from_mask {
-            d.ops = [0, 0, 0, 2];
-        }
-        (d, texs)
-    }
+    img
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -359,87 +286,59 @@ fn flush(
     let canvas = &mut hud.0;
     let items = std::mem::take(&mut canvas.items);
     let (sw, sh, t) = (canvas.size_x as f32, canvas.size_y as f32, canvas.time);
-    let db = assets.db.clone();
-
-    // Group consecutive items with the same material, style and filtering.
-    let mut batches: Vec<(Handle<CanvasMaterial>, &[DrawItem])> = Vec::new();
-    let mut start = 0;
-    while start < items.len() {
-        let a = &items[start];
-        let mut end = start + 1;
-        while end < items.len() {
-            let b = &items[end];
-            if b.material.export != a.material.export || !Arc::ptr_eq(&b.material.pkg, &a.material.pkg) || b.style != a.style || b.no_smooth != a.no_smooth {
-                break;
-            }
-            end += 1;
-        }
-        let key = (a.material.pkg.name.clone(), a.material.export, a.style, a.no_smooth);
-        let handle = match cache.materials.get(&key).cloned() {
-            Some((h, animated)) => {
-                if animated {
-                    if let Some(ev) = db.evaluate(&a.material, a.style, t) {
-                        let (d, texs) = cache.uniform_and_textures(&mut images, &ev, a.no_smooth);
-                        if let Some(mut m) = mats.get_mut(&h) {
-                            if m.uniform_data != d || m.tex0 != texs[0] || m.tex1 != texs[1] || m.tex2 != texs[2] {
-                                m.uniform_data = d;
-                                [m.tex0, m.tex1, m.tex2] = texs;
-                            }
-                        }
-                    }
-                }
-                Some(h)
-            }
-            None => db.evaluate(&a.material, a.style, t).map(|ev| {
-                let (d, texs) = cache.uniform_and_textures(&mut images, &ev, a.no_smooth);
-                let [tex0, tex1, tex2] = texs;
-                let h = mats.add(CanvasMaterial { uniform_data: d, tex0, tex1, tex2, blend: ev.blend });
-                cache.materials.insert(key, (h.clone(), ev.animated));
-                h
-            }),
-        };
-        if let Some(h) = handle {
-            batches.push((h, &items[start..end]));
-        }
-        start = end;
+    let cache = &mut *cache;
+    let mut batches = std::mem::take(&mut cache.batches);
+    cache.batcher.build(&assets.db, &items, (sw, sh), t, &mut batches);
+    for (id, img) in cache.batcher.take_new_images() {
+        cache.images.insert(id, images.add(make_image(img)));
     }
 
-    // Build one mesh per batch; reuse pooled entities.
-    let mut quads = 0;
-    for (bi, (mat, run)) in batches.iter().enumerate() {
-        let n = run.len();
-        quads += n;
-        let mut pos = Vec::with_capacity(n * 4);
-        let mut uv = Vec::with_capacity(n * 4);
-        let mut col = Vec::with_capacity(n * 4);
-        let mut idx = Vec::with_capacity(n * 6);
-        for it in run.iter() {
-            let base = pos.len() as u32;
-            let (x0, y0, x1, y1) = (it.x - sw * 0.5, sh * 0.5 - it.y, it.x + it.w - sw * 0.5, sh * 0.5 - (it.y + it.h));
-            pos.extend_from_slice(&[[x0, y0, 0.0], [x1, y0, 0.0], [x1, y1, 0.0], [x0, y1, 0.0]]);
-            uv.extend_from_slice(&[[it.u0, it.v0], [it.u1, it.v0], [it.u1, it.v1], [it.u0, it.v1]]);
-            let c = linear(it.color.0);
-            col.extend_from_slice(&[c; 4]);
-            idx.extend_from_slice(&[base, base + 2, base + 1, base, base + 3, base + 2]);
+    // Material assets, created or updated for the batches that changed.
+    for b in &batches {
+        let id = b.material_id as usize;
+        if cache.materials.len() <= id {
+            cache.materials.resize(id + 1, None);
         }
+        if !b.changed && cache.materials[id].is_some() {
+            continue;
+        }
+        let m = cache.batcher.material_of(b.material_id);
+        let [tex0, tex1, tex2] = m.tex.map(|t| t.and_then(|t| cache.images.get(&t).cloned()));
+        let new = CanvasMaterial { uniform_data: m.uniform.clone(), tex0, tex1, tex2, blend: m.blend };
+        if let Some(mut mat) = cache.materials[id].as_ref().and_then(|h| mats.get_mut(h)) {
+            *mat = new;
+        } else {
+            cache.materials[id] = Some(mats.add(new));
+        }
+    }
+
+    // One mesh per batch; reuse pooled entities.
+    let mut quads = 0;
+    for (bi, b) in batches.iter().enumerate() {
+        let n = b.quads.len();
+        quads += n;
+        let v = cache.batcher.quads.vertices(&b.quads);
+        let q: &Quads = &cache.batcher.quads;
+        Quads::indices(n, &mut cache.indices);
         let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD);
-        mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, pos);
-        mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uv);
-        mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, col);
-        mesh.insert_indices(Indices::U32(idx));
+        mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, q.pos[v.clone()].to_vec());
+        mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, q.uv[v.clone()].to_vec());
+        mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, q.color[v].to_vec());
+        mesh.insert_indices(Indices::U32(cache.indices.clone()));
+        let mat = cache.materials[b.material_id as usize].clone().expect("material made above");
         let z = bi as f32 * 0.01;
         if let Some((e, mh)) = cache.pool.get(bi).cloned() {
             let _ = meshes.insert(&mh, mesh);
             if let Ok((mut tf, mut vis, mut mm)) = batches_q.get_mut(e) {
                 tf.translation.z = z;
                 *vis = Visibility::Visible;
-                if mm.0 != *mat {
-                    mm.0 = mat.clone();
+                if mm.0 != mat {
+                    mm.0 = mat;
                 }
             }
         } else {
             let mh = meshes.add(mesh);
-            let e = commands.spawn((Mesh2d(mh.clone()), MeshMaterial2d(mat.clone()), Transform::from_xyz(0.0, 0.0, z), NoFrustumCulling, CanvasBatch)).id();
+            let e = commands.spawn((Mesh2d(mh.clone()), MeshMaterial2d(mat), Transform::from_xyz(0.0, 0.0, z), NoFrustumCulling, CanvasBatch)).id();
             cache.pool.push((e, mh));
         }
     }
@@ -448,7 +347,7 @@ fn flush(
             *vis = Visibility::Hidden;
         }
     }
-    *stats = CanvasStats { batches: batches.len(), quads, materials: cache.materials.len(), images: cache.images.len() };
-    cache.batches = batches.len();
-    cache.quads = quads;
+    let (materials, images) = cache.batcher.cache_sizes();
+    *stats = CanvasStats { batches: batches.len(), quads, materials, images };
+    cache.batches = batches;
 }

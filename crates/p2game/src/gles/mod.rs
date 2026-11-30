@@ -8,7 +8,8 @@
 //! thread); the main thread reaches it through the non-send [`Gles`] resource.
 //!
 //! - [`bake`]: which level geometry goes into the static world buffers, and when;
-//! - [`collect`]: the ECS read into p2gles draw lists (cameras, meshes, particles, canvas);
+//! - [`collect`]: the ECS read into p2gles draw lists (cameras, meshes, particles);
+//! - [`hud`]: the HUD and menus straight from the canvas queue;
 //! - [`assets`]: which Bevy meshes and images have GPU copies;
 //! - [`frame`]: the per-frame system that ties them together;
 //! - [`p2gles::bridge`]: the GL side (frame protocol, render thread, lower-resolution 3D);
@@ -18,9 +19,11 @@ mod assets;
 mod bake;
 mod collect;
 mod frame;
+mod hud;
 mod view;
 
 pub(crate) use bake::{bake_world, classify_baked, queue_bake, LevelBake};
+pub(crate) use hud::direct as hud_direct;
 pub(crate) use view::{fog_end, projection, View};
 
 use bevy::prelude::*;
@@ -32,7 +35,8 @@ use std::collections::HashSet;
 
 
 pub fn enabled() -> bool {
-    std::env::var_os("P2GAME_GLES").is_some_and(|v| v != "0")
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("P2GAME_GLES").is_some_and(|v| v != "0"))
 }
 
 /// The main thread's side of the renderer.
@@ -40,6 +44,7 @@ pub struct Gles {
     link: backend::Link,
     assets: assets::Resident,
     stats: frame::FrameStats,
+    hud: hud::DirectHud,
     /// Screenshot entities waiting for the frame being drawn.
     capturing: Vec<Entity>,
 }
@@ -51,7 +56,7 @@ impl Gles {
         let surfaces = unsafe { backend::surfaces(window, size, vsync) }?;
         let link = backend::link_from_env(surfaces)?;
         println!("gles: rendering on {}", if link.threaded() { "its own thread" } else { "the main thread" });
-        Ok(Gles { link, assets: default(), stats: default(), capturing: Vec::new() })
+        Ok(Gles { link, assets: default(), stats: default(), hud: default(), capturing: Vec::new() })
     }
 
     /// Frees the previous level's world; the new one is baked a couple of script frames later.

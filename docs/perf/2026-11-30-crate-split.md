@@ -83,3 +83,19 @@ The GL thread draws a frame in ~14 ms and the main thread never waits for it
 code is ~12% of it, about 3.5 ms; the Bevy-shaped glue in p2game (dynmesh, collect, sync) adds a
 little more. Removing Bevy should be expected to give a few ms per frame, not a step change; the
 VM is the larger target. Small side finding: `getenv` shows up at 0.27% (env lookups per frame).
+
+## Stage 3 start: HUD straight from the canvas queue (N) vs through Bevy meshes (O)
+
+Same binary; O = `P2GAME_GLES_HUD_BEVY=1`. Order O1 N1 N2 O2, then N3 O3 N4 O4.
+
+| mode | frame windows (ms) | median |
+|---|---|---|
+| N (direct) | 30.1 30.2 30.2 29.2 · 29.8 30.2 30.3 30.3 · 28.8 29.8 29.7 29.4 · 29.3 29.6 29.6 29.5 | 29.7 |
+| O (Bevy meshes) | 29.9 29.1 29.7 29.6 · 28.7 29.5 29.0 29.3 · 29.3 29.2 29.1 29.4 · 28.8 28.8 29.5 29.5 | 29.3 |
+
+Components the change touches are slightly lower with N (`wall:post_update` 2.59–2.69 vs
+2.71–2.72 ms, ECS collect 0.92–0.93 vs 0.95–0.99 ms); the frame difference sits in `game`
+(VM, untouched by this change) and inside run-to-run spread. Verdict: neutral for speed, the
+point is that the HUD no longer needs Bevy assets. Screenshots (suburbs-3, 800x480) of direct,
+Bevy-mesh and the pre-change binary match in the HUD area; differences elsewhere are 9–600
+pixels of moving actors.

@@ -47,7 +47,7 @@ fn main() {
             }),
             ..default()
         }))
-        .add_plugins(CanvasPlugin { lib, clear: Some(Color::srgb(0.16, 0.17, 0.2)) })
+        .add_plugins(CanvasPlugin { lib, clear: Some(Color::srgb(0.16, 0.17, 0.2)), bevy_flush: true })
         .insert_resource(args)
         .init_resource::<Frames>()
         .add_systems(Update, (draw_hud, capture_system))

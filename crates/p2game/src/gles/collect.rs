@@ -317,12 +317,14 @@ impl SceneMeshes<'_, '_> {
     }
 }
 
-/// HUD and menus: p2canvas batches.
+/// HUD and menus: p2canvas batches, either straight from the canvas queue ([`super::hud`]) or
+/// from the Bevy meshes p2canvas made of it (`P2GAME_GLES_HUD_BEVY=1`).
 #[derive(SystemParam)]
 pub(super) struct Hud<'w, 's> {
     batches: Query<'w, 's, (&'static Mesh2d, &'static MeshMaterial2d<CanvasMaterial>, &'static GlobalTransform, &'static InheritedVisibility)>,
     materials: Res<'w, Assets<CanvasMaterial>>,
-    canvas: Res<'w, p2canvas::HudCanvas>,
+    pub canvas: ResMut<'w, p2canvas::HudCanvas>,
+    pub assets: Res<'w, p2canvas::CanvasAssets>,
 }
 
 impl Hud<'_, '_> {
@@ -346,15 +348,14 @@ impl Hud<'_, '_> {
                     let handle = handle.as_ref()?;
                     gles.upload_image(handle.id(), images.get(handle)?).then(|| aid(handle.id()))
                 });
-                Some(canvas_draw(aid(mesh2d.0.id()), textures, material))
+                Some(canvas_draw(aid(mesh2d.0.id()), textures, &material.uniform_data, material.blend))
             })
             .collect()
     }
 }
 
-fn canvas_draw(mesh: u64, tex: [Option<u64>; 3], material: &CanvasMaterial) -> CanvasDraw {
+pub(super) fn canvas_draw(mesh: u64, tex: [Option<u64>; 3], d: &p2canvas::batch::CanvasUniformData, blend: p2canvas::eval::Blend) -> CanvasDraw {
     use p2canvas::eval::Blend as B;
-    let d = &material.uniform_data;
     CanvasDraw {
         mesh,
         tex,
@@ -366,7 +367,7 @@ fn canvas_draw(mesh: u64, tex: [Option<u64>; 3], material: &CanvasMaterial) -> C
         ops: d.ops.map(|o| o as i32),
         modulate: d.modulate,
         alpha_test: d.alpha_test,
-        blend: match material.blend {
+        blend: match blend {
             B::Opaque => CanvasBlend::Opaque,
             B::Alpha => CanvasBlend::Alpha,
             B::Translucent => CanvasBlend::Translucent,

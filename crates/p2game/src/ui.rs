@@ -56,7 +56,7 @@ pub(crate) fn install(app: &mut App, sim: &mut Sim, game_root: &std::path::Path)
         let intro = std::env::args().skip_while(|a| a != "--intro-secs").nth(1).and_then(|s| s.parse().ok()).unwrap_or(120.0);
         crate::smoke::SmokeDriver::new(intro)
     });
-    app.add_plugins(CanvasPlugin { lib, clear: None }).insert_non_send(UiState { front, smoke, shots: Vec::new() });
+    app.add_plugins(CanvasPlugin { lib, clear: None, bevy_flush: !crate::gles::hud_direct() }).insert_non_send(UiState { front, smoke, shots: Vec::new() });
 }
 
 #[allow(clippy::too_many_arguments)]
