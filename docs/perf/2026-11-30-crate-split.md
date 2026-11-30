@@ -51,3 +51,35 @@ Same command, binary with p2canvas and p2fx Bevy adapters behind `bevy` features
 
 Within the A range above; same error lines, no panics. The fixed camera exercises few effects,
 so this is a smoke check of the refactor, not FX coverage.
+
+## Follow-up: GLES bridge moved to p2gles::bridge (D)
+
+| run | frame (4 windows)       | game  | systems | render+other | draws | tris   |
+|-----|-------------------------|-------|---------|--------------|-------|--------|
+| D1  | 29.9 29.6 29.3 28.8     | 14.98 | 12.83   | 1.0          | 289   | 103717 |
+| A3  | 29.2 29.4 29.2 29.7     | 15.37 | 13.23   | 1.1          | 289   | 103717 |
+| D2  | 28.7 29.8 30.5 30.6     | 15.97 | 13.47   | 1.1          | 289   | 103717 |
+
+Parity; render thread still used (`gles: rendering on its own thread`).
+
+## Where the main thread goes (perf, C binary, same scene)
+
+`perf record -F 499 -g --call-graph fp -t <main tid> -- sleep 20` after 70 s warm-up, 5500
+samples. Self time grouped by crate (generic code is counted under the first crate name in the
+symbol, so Bevy query iteration inside p2game systems lands under bevy_ecs):
+
+| crate | % main thread |
+|---|---|
+| uscript | 39.1 |
+| p2game | 13.6 |
+| bevy_* (ecs 8.9, asset 1.0, transform 0.4, camera 0.4, mesh 0.3, ...) | 12.4 |
+| p2anim | 8.2 |
+| p2physics | 6.8 |
+| mimalloc | 4.2 |
+| p2collide / upkg / p2fx | 2.7 / 2.6 / 2.4 |
+
+The GL thread draws a frame in ~14 ms and the main thread never waits for it
+(`main thread waited 0.00 ms`), so the frame (~29.5 ms) is bound by the main thread. Bevy's own
+code is ~12% of it, about 3.5 ms; the Bevy-shaped glue in p2game (dynmesh, collect, sync) adds a
+little more. Removing Bevy should be expected to give a few ms per frame, not a step change; the
+VM is the larger target. Small side finding: `getenv` shows up at 0.27% (env lookups per frame).

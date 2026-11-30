@@ -4202,8 +4202,6 @@ dependencies = [
  "bevy_render",
  "foldhash 0.2.0",
  "glam",
- "glow",
- "glutin",
  "mimalloc",
  "p2anim",
  "p2canvas",

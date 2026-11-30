@@ -4,7 +4,7 @@
 
 use glow::HasContext;
 
-pub(super) struct ScaledTarget {
+pub(crate) struct ScaledTarget {
     scale: f32,
     /// (framebuffer, colour, depth, size), rebuilt when the window size changes.
     buffers: Option<(glow::Framebuffer, glow::Renderbuffer, glow::Renderbuffer, (u32, u32))>,

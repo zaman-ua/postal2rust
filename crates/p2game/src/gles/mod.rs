@@ -4,37 +4,31 @@
 //! meshes, particles and the HUD read from the ECS.
 //!
 //! The GL context is created on Bevy's own winit window (EGL, GLES 3.0). All GL calls happen in
-//! [`backend`], by default on a render thread of its own (`P2GAME_GLES_THREAD=0`: on the main
+//! [`p2gles::bridge`], by default on a render thread of its own (`P2GAME_GLES_THREAD=0`: on the main
 //! thread); the main thread reaches it through the non-send [`Gles`] resource.
 //!
 //! - [`bake`]: which level geometry goes into the static world buffers, and when;
 //! - [`collect`]: the ECS read into p2gles draw lists (cameras, meshes, particles, canvas);
 //! - [`assets`]: which Bevy meshes and images have GPU copies;
 //! - [`frame`]: the per-frame system that ties them together;
-//! - [`backend`]: the GL side; [`scaled`]: lower-resolution 3D;
+//! - [`p2gles::bridge`]: the GL side (frame protocol, render thread, lower-resolution 3D);
 //! - [`view`]: what a camera sees.
 
 mod assets;
-mod backend;
 mod bake;
 mod collect;
 mod frame;
-mod scaled;
 mod view;
 
 pub(crate) use bake::{bake_world, classify_baked, queue_bake, LevelBake};
-pub(crate) use view::{fog_end, View};
+pub(crate) use view::{fog_end, projection, View};
 
 use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
-use glutin::config::{Api, ConfigTemplateBuilder, GlConfig};
-use glutin::context::{ContextApi, ContextAttributesBuilder, Version};
-use glutin::display::{Display, DisplayApiPreference, GlDisplay};
-use glutin::surface::{SurfaceAttributesBuilder, WindowSurface};
+use p2gles::bridge as backend;
 use p2view::scene::SceneData;
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 use std::collections::HashSet;
-use std::num::NonZeroU32;
 
 
 pub fn enabled() -> bool {
@@ -52,21 +46,10 @@ pub struct Gles {
 
 impl Gles {
     fn create(window: &(impl HasWindowHandle + HasDisplayHandle), size: (u32, u32), vsync: bool) -> Result<Gles, String> {
-        let raw_display = window.display_handle().map_err(|e| e.to_string())?.as_raw();
-        let raw_window = window.window_handle().map_err(|e| e.to_string())?.as_raw();
         // SAFETY: the handles belong to Bevy's live winit window, which outlives this resource
         // (both are dropped with the app on the main thread).
-        let display = unsafe { Display::new(raw_display, DisplayApiPreference::Egl) }.map_err(|e| format!("EGL display: {e}"))?;
-        let template = ConfigTemplateBuilder::new().compatible_with_native_window(raw_window).with_api(Api::GLES3).with_depth_size(24).with_alpha_size(0).build();
-        let config = unsafe { display.find_configs(template) }.map_err(|e| e.to_string())?.reduce(|a, b| if b.num_samples() < a.num_samples() { b } else { a }).ok_or("no EGL config")?;
-        let cattrs = ContextAttributesBuilder::new().with_context_api(ContextApi::Gles(Some(Version::new(3, 0)))).build(Some(raw_window));
-        let context = unsafe { display.create_context(&config, &cattrs) }.map_err(|e| format!("GLES 3.0 context: {e}"))?;
-        let sattrs = SurfaceAttributesBuilder::<WindowSurface>::new().build(raw_window, NonZeroU32::new(size.0.max(1)).unwrap(), NonZeroU32::new(size.1.max(1)).unwrap());
-        let surface = unsafe { display.create_window_surface(&config, &sattrs) }.map_err(|e| format!("surface: {e}"))?;
-        let surfaces = backend::Surfaces { display, context, surface, size, vsync };
-        let wanted = std::env::var_os("P2GAME_GLES_THREAD").is_none_or(|v| v != "0");
-        let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
-        let link = if wanted && cores > 1 { backend::Link::thread(surfaces)? } else { backend::Link::inline(surfaces)? };
+        let surfaces = unsafe { backend::surfaces(window, size, vsync) }?;
+        let link = backend::link_from_env(surfaces)?;
         println!("gles: rendering on {}", if link.threaded() { "its own thread" } else { "the main thread" });
         Ok(Gles { link, assets: default(), stats: default(), capturing: Vec::new() })
     }

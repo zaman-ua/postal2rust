@@ -1096,7 +1096,7 @@ fn pose_rigs(
                 let Projection::Perspective(p) = projection else { return None };
                 let p = PerspectiveProjection { aspect_ratio: p.aspect_ratio.max(window_aspect), ..p.clone() };
                 // Camera entities are roots: their Transform is already this frame's placement.
-                Some(crate::gles::View::new(crate::gles::View::projection(&p, transform.to_matrix()), transform.translation, crate::gles::fog_end(fog)))
+                Some(crate::gles::View::new(crate::gles::projection(&p, transform.to_matrix()), transform.translation, crate::gles::fog_end(fog)))
             })
             .collect()
     });

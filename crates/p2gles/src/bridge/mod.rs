@@ -1,20 +1,30 @@
-//! The GL side of the bridge: owns the context and draws what it is told through [`Cmd`]s, with no
-//! access to the ECS. [`Link`] runs it either inline or on its own thread.
+//! Frame protocol between a game front end and the GL side: the front end describes each frame as
+//! plain data ([`Frame`]: cameras, draw lists, HUD) and resource updates as [`Cmd`]s; the
+//! [`Backend`] owns the context and draws, with no access to game or ECS state. [`Link`] runs it
+//! either inline or on its own thread. [`surfaces`] makes the EGL context on a native window.
 //!
 //! On its own thread the game and the renderer overlap: while frame N is being submitted to the GPU
 //! (and swap waits for it) the main thread already runs the game for frame N+1. At most one frame
 //! is in flight.
 
-use super::scaled::ScaledTarget;
+mod scaled;
+mod view;
+
+pub use view::View;
+
+use crate::dynamic::{CanvasDraw, Draw, Dynamic, Env, PackedMesh, ParticleDraw, TexIn};
+use crate::renderer::{Options, Renderer};
+use scaled::ScaledTarget;
 use glow::HasContext;
 use glutin::context::{NotCurrentContext, NotCurrentGlContext, PossiblyCurrentContext};
-use glutin::display::{Display, GlDisplay};
+use glutin::config::{Api, ConfigTemplateBuilder, GlConfig};
+use glutin::context::{ContextApi, ContextAttributesBuilder, Version};
+use glutin::display::{Display, DisplayApiPreference, GlDisplay};
 use glutin::prelude::*;
-use glutin::surface::{Surface, SwapInterval, WindowSurface};
-use bevy::math::{Mat4, Vec3};
-use p2gles::dynamic::{CanvasDraw, Draw, Dynamic, Env, PackedMesh, ParticleDraw, TexIn};
-use p2gles::renderer::{Options, Renderer};
-use p2view::scene::{PixelFormat, SceneData};
+use glutin::surface::{Surface, SurfaceAttributesBuilder, SwapInterval, WindowSurface};
+use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
+use glam::{Mat4, Vec3};
+use p2scene::scene::{PixelFormat, SceneData};
 use std::collections::HashSet;
 use std::num::NonZeroU32;
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -26,7 +36,7 @@ use std::time::{Duration, Instant};
 const FOG_HIDES_BELOW: f32 = 5000.0;
 
 /// A texture's data, owned so it can cross to the render thread.
-pub(super) struct Texture {
+pub struct Texture {
     pub width: u32,
     pub height: u32,
     pub format: PixelFormat,
@@ -36,7 +46,7 @@ pub(super) struct Texture {
 }
 
 /// What one camera draws.
-pub(super) struct CameraFrame {
+pub struct CameraFrame {
     pub view_proj: Mat4,
     pub pos: Vec3,
     /// Colour to clear to; `None` keeps the previous camera's picture (depth is always cleared).
@@ -50,7 +60,7 @@ pub(super) struct CameraFrame {
 }
 
 /// Everything needed to draw and present one frame.
-pub(super) struct Frame {
+pub struct Frame {
     /// Window size in pixels.
     pub size: (u32, u32),
     pub cameras: Vec<CameraFrame>,
@@ -63,7 +73,7 @@ pub(super) struct Frame {
     pub capture: bool,
 }
 
-pub(super) enum Cmd {
+pub enum Cmd {
     Mesh(u64, PackedMesh),
     RemoveMesh(u64),
     Texture(u64, Texture),
@@ -74,13 +84,13 @@ pub(super) enum Cmd {
 }
 
 #[derive(Default, Clone, Copy)]
-pub(super) struct Drawn {
+pub struct Drawn {
     pub draws: u32,
     pub tris: u64,
 }
 
 /// The answer to a [`Cmd::Frame`].
-pub(super) struct Done {
+pub struct Done {
     pub drawn: Drawn,
     /// Time spent drawing and presenting.
     pub busy: Duration,
@@ -89,7 +99,7 @@ pub(super) struct Done {
 }
 
 /// The window-system objects, made on the main thread and handed to whichever thread draws.
-pub(super) struct Surfaces {
+pub struct Surfaces {
     pub display: Display,
     pub context: NotCurrentContext,
     pub surface: Surface<WindowSurface>,
@@ -97,7 +107,32 @@ pub(super) struct Surfaces {
     pub vsync: bool,
 }
 
-pub(super) struct Backend {
+/// Makes an OpenGL ES 3.0 context and window surface on a native window.
+///
+/// # Safety
+/// The window must outlive the returned [`Surfaces`] and every [`Link`] made from them.
+pub unsafe fn surfaces(window: &(impl HasWindowHandle + HasDisplayHandle), size: (u32, u32), vsync: bool) -> Result<Surfaces, String> {
+    let raw_display = window.display_handle().map_err(|e| e.to_string())?.as_raw();
+    let raw_window = window.window_handle().map_err(|e| e.to_string())?.as_raw();
+    // SAFETY: the caller keeps the window alive for as long as the surfaces.
+    let display = unsafe { Display::new(raw_display, DisplayApiPreference::Egl) }.map_err(|e| format!("EGL display: {e}"))?;
+    let template = ConfigTemplateBuilder::new().compatible_with_native_window(raw_window).with_api(Api::GLES3).with_depth_size(24).with_alpha_size(0).build();
+    let config = unsafe { display.find_configs(template) }.map_err(|e| e.to_string())?.reduce(|a, b| if b.num_samples() < a.num_samples() { b } else { a }).ok_or("no EGL config")?;
+    let cattrs = ContextAttributesBuilder::new().with_context_api(ContextApi::Gles(Some(Version::new(3, 0)))).build(Some(raw_window));
+    let context = unsafe { display.create_context(&config, &cattrs) }.map_err(|e| format!("GLES 3.0 context: {e}"))?;
+    let sattrs = SurfaceAttributesBuilder::<WindowSurface>::new().build(raw_window, NonZeroU32::new(size.0.max(1)).unwrap(), NonZeroU32::new(size.1.max(1)).unwrap());
+    let surface = unsafe { display.create_window_surface(&config, &sattrs) }.map_err(|e| format!("surface: {e}"))?;
+    Ok(Surfaces { display, context, surface, size, vsync })
+}
+
+/// A [`Link`] on its own render thread unless `P2GAME_GLES_THREAD=0` or there is a single core.
+pub fn link_from_env(surfaces: Surfaces) -> Result<Link, String> {
+    let wanted = std::env::var_os("P2GAME_GLES_THREAD").is_none_or(|v| v != "0");
+    let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+    if wanted && cores > 1 { Link::thread(surfaces) } else { Link::inline(surfaces) }
+}
+
+pub struct Backend {
     gl: glow::Context,
     ctx: PossiblyCurrentContext,
     surface: Surface<WindowSurface>,
@@ -155,7 +190,7 @@ impl Backend {
     fn load_world(&mut self, data: &SceneData, skip_exports: HashSet<usize>) {
         let dre = self.display.get_proc_address(c"glDrawRangeElements");
         if !dre.is_null() {
-            let _ = p2gles::renderer::DRAW_RANGE_ELEMENTS.set(dre as usize);
+            let _ = crate::renderer::DRAW_RANGE_ELEMENTS.set(dre as usize);
         }
         self.drop_world();
         let t = Instant::now();
@@ -245,7 +280,7 @@ impl Backend {
 }
 
 /// How the main thread reaches the backend.
-pub(super) enum Link {
+pub enum Link {
     /// Commands run as they are sent; a frame's answer waits for [`Link::wait`].
     Inline { backend: Box<Backend>, done: Option<Done> },
     Thread { commands: Option<Sender<Cmd>>, done: Receiver<Done>, in_flight: bool, thread: Option<JoinHandle<()>> },

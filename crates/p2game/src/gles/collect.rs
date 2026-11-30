@@ -87,7 +87,7 @@ impl Cameras<'_, '_> {
                 if !camera.is_active {
                     return None;
                 }
-                let view_proj = View::projection(p, transform.to_matrix());
+                let view_proj = super::view::projection(p, transform.to_matrix());
                 let view = View::new(view_proj, transform.translation(), fog_end(fog));
                 let clear = match camera.clear_color {
                     ClearColorConfig::Default => Some(default_clear),
