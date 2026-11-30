@@ -3,7 +3,7 @@
 //! every surface, DrawScale only) and prints per projector: tris new/old, the decal's projected
 //! extent coverage (fraction of the box's width/height spanned by the generated polygons), and
 //! flags (0 tris, coverage drop). No map args = every map in the install. Read-only.
-use bevy::math::Vec3;
+use glam::Vec3;
 use p2fx::decal::DecalSpec;
 use std::sync::Arc;
 use upkg::{ObjRef, Package, begin_object};

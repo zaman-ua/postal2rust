@@ -48,9 +48,9 @@ Bevy здесь не является физическим движком. `p2ga
 - [x] В p2anim/Cargo.toml сделать Bevy optional (feature `bevy`; математика в `p2anim::space`) (например bevy-viewer); gate rig.rs и связанные viewer-only модули, проверить notify_host/character. Viewer binary требует feature. В p2game подключать p2anim без viewer в native режиме.
 - [x] Из p2view/src/scene.rs выделить p2scene (scene, terrain_clip, projectors, deco; p2view реэкспортирует): SceneData, TexData, MatData, geometry, material/lightmap loading и нужные вспомогательные модули. Проверить outdoor/ambient/uvanim/projectors/terrain_clip/zones по реальным зависимостям. Использовать одну совместимую версию glam; сохранить оси, handedness, UU_PER_M и winding.
 - [x] p2gles/Cargo.toml: заменить p2view на p2scene, bevy_math на glam там, где допустимо; проверить весь crate, включая standalone viewer.
-- [ ] p2canvas: разделить canvas/eval/font/natives/shell и Bevy render adapter; p2input не должен автоматически включать bevy для core.
-- [ ] p2fx: разделить load/sim/geom/vm/decal/collide и Bevy plugin/render_vm; заменить оставшиеся Bevy math types на glam либо собственные типы, сохранить core semantics.
-- [ ] Проверить p2sound и p2movie default-features: p2view сейчас может транзитивно включать Bevy через p2sound. Оставить audio device feature независимым.
+- [x] p2canvas: разделить canvas/eval/font/natives/shell и Bevy render adapter; p2input не должен автоматически включать bevy для core. (Сделано: feature `bevy` гейтит render.rs, bin'ы и p2input/bevy.)
+- [x] p2fx: разделить load/sim/geom/vm/decal/collide и Bevy plugin/render_vm; заменить оставшиеся Bevy math types на glam либо собственные типы, сохранить core semantics. (Сделано: Bevy-часть lib.rs -> plugin.rs, render_vm и FxCollision Resource под feature `bevy`; core на glam.)
+- [x] Проверить p2sound и p2movie default-features: p2view сейчас может транзитивно включать Bevy через p2sound. Оставить audio device feature независимым. (p2game уже берёт оба с default-features = false; Bevy через p2sound тянет только p2view.)
 - [ ] p2game: выделить features native-gles и legacy-bevy (старый window сохранить как совместимый alias на время миграции), dev-tools отдельно. native-gles включает GL, window/input, audio, canvas/fx core; legacy включает Bevy adapters. Не включать оба backend через default-features в ARM сборке.
 - [ ] Сохранить headless mode и примеры, проверить cargo tree -p p2game --no-default-features -e normal,features. По завершении headless graph не должен содержать Bevy.
 

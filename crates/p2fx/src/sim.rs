@@ -18,7 +18,7 @@
 //! - Velocity: acceleration is added each tick, then the per-axis MaxAbsVelocity clamp, then the
 //!   VelocityLossRange damping `v -= v * loss * dt`.
 
-use bevy::math::{Mat3, Vec3};
+use glam::{Mat3, Vec3};
 use upkg::emitter::{DrawStyle, EmitterKind, ParticleEmitter, Range, RangeVector};
 
 pub const F_ALIVE: u32 = 1;

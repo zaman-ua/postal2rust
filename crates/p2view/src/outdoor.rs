@@ -1,7 +1,7 @@
 //! Outdoor rendering for p2view: per-pixel terrain splatting, terrain decoration layers, the sky
 //! zone sub-scene and animated light effects.
 
-use crate::scene::{Builder, DecoInstance, MeshData, SceneData, UU_PER_M, to_bevy};
+use crate::scene::{DecoInstance, MeshData, SceneData};
 use bevy::asset::{RenderAssetUsages, uuid_handle};
 use bevy::camera::visibility::{RenderLayers, VisibilityRange};
 use bevy::camera::ClearColorConfig;
@@ -11,10 +11,7 @@ use bevy::pbr::{ExtendedMaterial, MaterialExtension, MaterialPlugin};
 use bevy::prelude::*;
 use bevy::render::render_resource::{AsBindGroup, Extent3d, TextureDimension, TextureFormat};
 use bevy::shader::ShaderRef;
-use std::sync::Arc;
-use upkg::Package;
 use upkg::lighting::LightType;
-use upkg::terrain::Terrain;
 
 const SPLAT_SHADER: Handle<Shader> = uuid_handle!("6f1c2b0e-8a43-4d0a-9c55-2b7e4f9d1a31");
 

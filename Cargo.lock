@@ -4184,6 +4184,7 @@ name = "p2fx"
 version = "0.1.0"
 dependencies = [
  "bevy",
+ "glam",
  "p2collide",
  "upkg",
  "uscript",

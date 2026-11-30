@@ -4,7 +4,7 @@
 
 use crate::load::{FxEmitter, MeshData};
 use crate::sim::{EmitterState, Owner, Particle, Rng, direction_rotator, rotator_matrix};
-use bevy::math::{Mat3, Vec3};
+use glam::{Mat3, Vec3};
 use upkg::emitter::{EmitterKind, ParticleEmitter};
 
 /// Unreal units per metre (same scale as p2view / p2anim).

@@ -13,7 +13,7 @@
 
 use crate::geom::{Batch, to_bevy};
 use crate::load::{FxLibrary, TexData};
-use bevy::math::{Mat3, Vec3};
+use glam::{Mat3, Vec3};
 use std::collections::HashMap;
 use std::sync::Arc;
 use upkg::emitter::DrawStyle;

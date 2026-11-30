@@ -50,7 +50,7 @@ wgpu = { version = "29", default-features = false, features = ["gles"], optional
 [features]
 default = ["window"]
 # Windowed mode (Bevy + p2view). Build with --no-default-features for a headless-only binary.
-window = ["dep:p2view", "p2anim/bevy", "dep:bevy", "dep:p2fx", "p2sound/device", "dep:p2canvas", "dep:p2input", "dep:winit", "dep:p2gles", "dep:glutin", "dep:glow", "dep:raw-window-handle"]
+window = ["dep:p2view", "p2anim/bevy", "dep:bevy", "dep:p2fx", "p2fx/bevy", "p2sound/device", "dep:p2canvas", "p2canvas/bevy", "dep:p2input", "dep:winit", "dep:p2gles", "dep:glutin", "dep:glow", "dep:raw-window-handle"]
 # Chrome-trace spans for every Bevy system and render phase (writes trace-*.json in the cwd).
 # Build with `--features trace` into a separate target dir; open the file in ui.perfetto.dev.
 trace = ["window", "bevy/trace_chrome"]

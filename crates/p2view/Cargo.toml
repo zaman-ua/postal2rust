@@ -11,7 +11,7 @@ p2scene = { path = "../p2scene" }
 p2anim = { path = "../p2anim", features = ["bevy"] }
 p2collide = { path = "../p2collide" }
 p2sound = { path = "../p2sound" }
-p2fx = { path = "../p2fx" }
+p2fx = { path = "../p2fx", features = ["bevy"] }
 bevy = "0.19"
 rayon = "1"
 

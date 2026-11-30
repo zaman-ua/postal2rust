@@ -22,13 +22,13 @@
 //! DetachProjector / AbandonProjector` (dynamic decals, see [`crate::decal`]).
 //!
 //! Rendering is decoupled: [`FxWorld::snapshot`] produces Send data ([`FxFrame`]) that a Bevy
-//! front end draws with [`crate::FxVmPlugin`]. Headless runs simply never take snapshots.
+//! front end draws (Bevy: `FxVmPlugin`, GLES: p2game). Headless runs simply never take snapshots.
 
 use uscript::prop;
 use crate::decal::{DecalSpec, Decals};
 use crate::load::{FxEmitter, FxLibrary};
 use crate::sim::{ActorSettings, Owner, SystemState, rotator_matrix};
-use bevy::math::Vec3;
+use glam::Vec3;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -575,7 +575,7 @@ impl FxWorld {
 /// segment startpt..endpt (radius lineradius, half-height lineheight)? Tests the end points, then
 /// the perpendicular XY distance to the segment and the Z overlap.
 pub fn thick_line_cylinder(a: Vec3, b: Vec3, lr: f32, lh: f32, p: Vec3, r: f32, h: f32) -> bool {
-    let xy = |v: Vec3| bevy::math::Vec2::new(v.x, v.y);
+    let xy = |v: Vec3| glam::Vec2::new(v.x, v.y);
     let (a2, b2, p2) = (xy(a), xy(b), xy(p));
     if (p2 - a2).length() <= r + lr && (a.z - p.z).abs() < h + lh {
         return true;

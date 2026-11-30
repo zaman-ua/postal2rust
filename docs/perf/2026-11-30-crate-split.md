@@ -39,3 +39,15 @@ dyn_meshes 1.74, pre_update 1.25, draw_frame 1.00, pose_rigs 0.77, sync 0.36, sp
 Takeaway for the plan: on this scene the GL side is ~1 ms; Bevy-side systems (`ui_frame`,
 `post_update`, `dyn_meshes`, `pre_update`) take ~10 ms of the ~13 ms "systems" bucket, which is
 where stages 3–6 can win.
+
+## Follow-up: p2canvas / p2fx core split (C)
+
+Same command, binary with p2canvas and p2fx Bevy adapters behind `bevy` features.
+
+| run | frame (4 windows)       | game  | systems | render+other | draws | tris   |
+|-----|-------------------------|-------|---------|--------------|-------|--------|
+| C1  | 29.5 29.2 29.9 29.5     | 15.49 | 13.01   | 1.0          | 289   | 103717 |
+| C2  | 29.7 29.6 29.7 29.7     | 15.43 | 13.24   | 1.1          | 289   | 103717 |
+
+Within the A range above; same error lines, no panics. The fixed camera exercises few effects,
+so this is a smoke check of the refactor, not FX coverage.
