@@ -42,8 +42,10 @@ pub struct PhysHost {
     /// Relinks caused by `pull` (script-side moves) since install (perf diagnostics).
     pub pull_relinks: Cell<u64>,
     /// Non-static actors without collision yet (re-checked every 15 frames in case script
-    /// switches their collision or physics on).
-    pending: Cell<Vec<ObjId>>,
+    /// switches their collision or physics on), with each one's slot generation when it was last
+    /// found without collision: the flags that decide it are its own slots, so an unchanged
+    /// generation means an unchanged answer.
+    pending: Cell<Vec<(ObjId, u64)>>,
     /// Package library (static mesh trace geometry for KActors).
     lib: std::sync::Arc<upkg::library::Library>,
     /// Mesh-space collision triangles per static mesh path.
@@ -216,7 +218,7 @@ impl PhysHost {
             // May switch collision on later (rechecked by `frame`); static actors never do.
             if !vm.objects[a].deleted && !pb(vm, a, "bStatic") {
                 let mut p = self.pending.take();
-                p.push(a);
+                p.push((a, vm.objects[a].slots.generation()));
                 self.pending.set(p);
             }
             return;
@@ -653,11 +655,20 @@ impl PhysHost {
             // rescan walks the unregistered non-static list instead of every actor.
             let mut pend = self.pending.take();
             pend.sort_unstable();
-            pend.dedup();
-            // `register` re-queues the ones still without collision.
-            for a in pend {
+            pend.dedup_by_key(|e| e.0);
+            // `register` re-queues the ones still without collision; actors whose slots were not
+            // written since they were queued would give the same answer and stay queued as they are.
+            let mut keep = Vec::new();
+            for (a, wgen) in pend {
+                if !vm.objects[a].deleted && vm.objects[a].slots.generation() == wgen && self.bridge.borrow().phys(a).is_none() {
+                    keep.push((a, wgen));
+                    continue;
+                }
                 self.register(vm, a);
             }
+            let mut p = self.pending.take();
+            p.append(&mut keep);
+            self.pending.set(p);
         }
         if self.frames.get() % 5 == 0 {
             // Static mesh swaps (SetStaticMesh: broken props) rebuild the mesh collider.
@@ -903,7 +914,7 @@ pub fn install(host: &GameHost, vm: &mut Vm) -> Option<Rc<PhysHost>> {
                 }
                 registered += 1;
             } else if !vm.objects[a].deleted && !pb(vm, a, "bStatic") {
-                pending.push(a);
+                pending.push((a, vm.objects[a].slots.generation()));
             }
         }
     }
