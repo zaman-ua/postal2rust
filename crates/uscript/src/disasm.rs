@@ -63,7 +63,7 @@ impl<'a> Disasm<'a> {
     pub fn expr(&self, e: &Expr) -> String {
         use Expr::*;
         match e {
-            LocalVar(r) | InstanceVar(r) | NativeParm(r) => self.n(*r).to_string(),
+            LocalVar(r, _) | InstanceVar(r, _) | NativeParm(r, _) => self.n(*r).to_string(),
             DefaultVar(r) => format!("default.{}", self.n(*r)),
             Return(x) => match **x {
                 Nothing => "return".into(),
@@ -106,7 +106,7 @@ impl<'a> Disasm<'a> {
             MetaCast { class, expr } => format!("class<{}>({})", self.n(*class), self.expr(expr)),
             SelfRef => "self".into(),
             Skip { expr, .. } => self.expr(expr),
-            VirtualFunction { name, args } => format!("{}({})", self.nm(*name), self.args(args)),
+            VirtualFunction { name, args, .. } => format!("{}({})", self.nm(*name), self.args(args)),
             GlobalFunction { name, args } => format!("global.{}({})", self.nm(*name), self.args(args)),
             // A statically bound call to a function that is not itself final is a `super` call.
             FinalFunction { func, args } => {

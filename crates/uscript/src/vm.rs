@@ -303,6 +303,27 @@ pub(crate) fn with_lower<R>(s: &str, f: impl FnOnce(&str) -> R) -> R {
 }
 
 /// Case-insensitive 64-bit hash of a name (FNV-1a over lowercase bytes).
+/// Inline-cache key of a function for local variable nodes: non-zero, 48 bits.
+fn local_ic_key(f: FieldId) -> u64 {
+    if f.pkg >= 1 << 15 || f.export >= 1 << 32 - 1 {
+        return 0;
+    }
+    (1 << 47) | (f.pkg as u64) << 32 | f.export as u64
+}
+
+/// Inline-cache key of (class, state) for virtual call nodes: non-zero.
+fn virtual_ic_key(class: ClassId, state: Option<FieldId>) -> Option<u64> {
+    if class >= 1 << 23 {
+        return None;
+    }
+    let st = match state {
+        None => 0,
+        Some(s) if s.pkg < (1 << 15) && s.export < (1 << 24) => 1 << 39 | (s.pkg as u64) << 24 | s.export as u64,
+        Some(_) => return None,
+    };
+    Some((class as u64 + 1) << 40 | st)
+}
+
 pub(crate) fn name_hash(s: &str) -> u64 {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     for c in s.bytes() {
@@ -781,6 +802,9 @@ pub struct Vm {
     pub(crate) tick_slots: Rc<Vec<Option<[usize; 4]>>>,
     /// Per class: true when an actor outside any state has no Tick to run (see `tick_actor`).
     pub(crate) tick_noop: Vec<Option<bool>>,
+    /// Per class: the `Tick` function a stateless actor of the class runs (with its info), when
+    /// it has one (see `tick_live_actor`).
+    pub(crate) tick_fn: Vec<Option<(FieldId, Rc<FuncInfo>)>>,
     /// Per object: idle (no Tick, state, timer or lifespan), stored densely for `tick_world`.
     tick_idle: Vec<bool>,
     tick_wakes: Arc<TickWakes>,
@@ -857,6 +881,7 @@ impl Vm {
             profile_nested: Vec::new(),
             tick_slots: Rc::new(Vec::new()),
             tick_noop: Vec::new(),
+            tick_fn: Vec::new(),
             tick_idle: Vec::new(),
             tick_wakes: Arc::default(),
             tick_order: Vec::new(),
@@ -1784,22 +1809,17 @@ impl Vm {
         Ok(self.invoke_with(f, this, Some(class), args, false)?.0)
     }
 
-    /// Invokes a function with evaluated arguments. Returns the result and final parameter values
-    /// (for out-parameter write-back).
-    fn invoke(&mut self, f: FieldId, this: Option<ObjId>, class: Option<ClassId>, args: Vec<Value>) -> Result<(Value, Vec<Value>)> {
-        self.invoke_with(f, this, class, args, true)
-    }
-
-    /// [`Vm::invoke`]; with `want_params` false the final parameter values are not collected
-    /// (the returned Vec is empty) because the caller discards them (events, `call`).
-    fn invoke_with(&mut self, f: FieldId, this: Option<ObjId>, class: Option<ClassId>, args: Vec<Value>, want_params: bool) -> Result<(Value, Vec<Value>)> {
+    /// Invokes a function with evaluated arguments. Returns the result and, with `want_params`,
+    /// the final parameter values (for out-parameter write-back); events and `call` discard
+    /// them and pass false.
+    pub(crate) fn invoke_with(&mut self, f: FieldId, this: Option<ObjId>, class: Option<ClassId>, args: Vec<Value>, want_params: bool) -> Result<(Value, Vec<Value>)> {
         let fi = self.func_info(f)?;
         self.invoke_fi(f, fi, this, class, args, want_params)
     }
 
     /// [`Vm::invoke_with`] for a caller that already holds the function's info (saves the second
     /// `funcs` lookup per call).
-    fn invoke_fi(&mut self, f: FieldId, fi: Rc<FuncInfo>, this: Option<ObjId>, class: Option<ClassId>, mut args: Vec<Value>, want_params: bool) -> Result<(Value, Vec<Value>)> {
+    pub(crate) fn invoke_fi(&mut self, f: FieldId, fi: Rc<FuncInfo>, this: Option<ObjId>, class: Option<ClassId>, mut args: Vec<Value>, want_params: bool) -> Result<(Value, Vec<Value>)> {
         self.calls_total += 1;
         if fi.flags & func_flags::NATIVE != 0 {
             self.native_calls_total += 1;
@@ -2050,7 +2070,7 @@ impl Vm {
                 Some(f) => (f, args),
                 None => return Ok(None),
             },
-            Expr::VirtualFunction { name, args } => {
+            Expr::VirtualFunction { name, args, .. } => {
                 // Runs for every state-code statement that is a call: borrow the name from the
                 // package rather than copying it.
                 let sp = self.pkgs[pkg].clone();
@@ -2089,7 +2109,7 @@ impl Vm {
         let (f, args) = match call {
             Expr::NativeCall { index, args } => (self.native_decl.get(index).copied(), args),
             Expr::FinalFunction { func, args } => (self.resolve(pkg, *func), args),
-            Expr::VirtualFunction { name, args } | Expr::GlobalFunction { name, args } => {
+            Expr::VirtualFunction { name, args, .. } | Expr::GlobalFunction { name, args } => {
                 let fname = self.pkgs[pkg].pkg.name(*name as usize).to_string();
                 (class.and_then(|c| self.find_virtual(this, c, &fname)), args)
             }
@@ -2181,13 +2201,31 @@ impl Vm {
     fn place(&mut self, e: &Expr, ctx: Ctx) -> Result<Place> {
         let pkg = self.frame().pkg;
         Ok(match e {
-            Expr::LocalVar(r) | Expr::NativeParm(r) => {
+            Expr::LocalVar(r, ic) | Expr::NativeParm(r, ic) => {
+                // The node belongs to one function, so its local index never changes; the key
+                // (the frame's function) guards against a node evaluated in another frame.
+                let fi = self.frame().fi.as_ref();
+                let key = fi.map_or(0, |fi| local_ic_key(fi.field));
+                let cached = ic.0.get();
+                if key != 0 && cached >> 16 == key {
+                    return Ok(Place::new(Root::Local((cached & 0xFFFF) as usize - 1)));
+                }
                 let ObjRef::Export(i) = r else { return err("local variable is not an export") };
-                let idx = self.frame().fi.as_ref().and_then(|fi| fi.local_index.get(&(*i as u32)).copied());
+                let idx = fi.and_then(|fi| fi.local_index.get(&(*i as u32)).copied());
                 let idx = idx.ok_or_else(|| ScriptError::Bad("unknown local".into()))?;
+                if key != 0 && idx < 0xFFFF {
+                    ic.0.set(key << 16 | (idx as u64 + 1));
+                }
                 Place::new(Root::Local(idx))
             }
-            Expr::InstanceVar(r) => {
+            Expr::InstanceVar(r, ic) => {
+                // Monomorphic cache: (class + 1) << 32 | slot of the last object class seen here.
+                if let Some(o) = self.ctx_obj(ctx) {
+                    let (cached, class) = (ic.0.get(), self.objects[o].class as u64);
+                    if cached >> 32 == class + 1 {
+                        return Ok(Place::new(Root::Inst(o, (cached & 0xFFFF_FFFF) as usize)));
+                    }
+                }
                 let f = self.resolve(pkg, *r).ok_or_else(|| ScriptError::Bad("unresolved instance variable".into()))?;
                 let Some(o) = self.ctx_obj(ctx) else {
                     if let Ctx::Class(c) = ctx {
@@ -2203,7 +2241,12 @@ impl Vm {
                 };
                 let class = self.objects[o].class;
                 let s = match self.classes[class].slot_by_field.get(&f) {
-                    Some(&s) => s,
+                    Some(&s) => {
+                        if (class as u64) < u32::MAX as u64 && (s as u64) < u32::MAX as u64 {
+                            ic.0.set((class as u64 + 1) << 32 | s as u64);
+                        }
+                        s
+                    }
                     None => {
                         // `class X within Y`: Y's variables are accessed through the Outer object.
                         let outer = self.get_prop(o, "Outer").and_then(|v| v.as_obj());
@@ -2252,7 +2295,7 @@ impl Vm {
                     Value::Resource(path) => {
                         // Property of a non-script object (Tex.USize): ask the host.
                         let prop = match expr.as_ref() {
-                            Expr::InstanceVar(r) => self.resolve(pkg, *r).map(|f| self.field_name(f)),
+                            Expr::InstanceVar(r, _) => self.resolve(pkg, *r).map(|f| self.field_name(f)),
                             _ => None,
                         };
                         let h = self.host.clone();
@@ -2330,9 +2373,9 @@ impl Vm {
 
     fn eval(&mut self, e: &Expr, ctx: Ctx) -> Result<Value> {
         match e {
-            Expr::LocalVar(_)
-            | Expr::NativeParm(_)
-            | Expr::InstanceVar(_)
+            Expr::LocalVar(..)
+            | Expr::NativeParm(..)
+            | Expr::InstanceVar(..)
             | Expr::DefaultVar(_)
             | Expr::ArrayElement { .. }
             | Expr::DynArrayElement { .. }
@@ -2484,20 +2527,35 @@ impl Vm {
                 let (this, class) = (self.ctx_obj(ctx), self.ctx_class(ctx));
                 self.call_expr(f, this, class, args)?
             }
-            Expr::VirtualFunction { name, args } => {
-                let sp = self.pkgs[pkg].clone();
-                let fname = sp.pkg.name(*name as usize);
+            Expr::VirtualFunction { name, args, ic } => {
                 let (this, class) = (self.ctx_obj(ctx), self.ctx_class(ctx));
+                // Target cached per (class, state of `this`): find_virtual depends on nothing
+                // else, and its own lookups are never invalidated.
+                let key = class.and_then(|c| virtual_ic_key(c, this.and_then(|o| self.objects[o].exec.state)));
+                let [ck, cf] = ic.0.get();
+                let hit = key.filter(|&k| k == ck && cf != 0).map(|_| FieldId { pkg: (cf >> 32) as u32, export: cf as u32 });
                 let Some(class) = class else {
+                    let fname = self.pkgs[pkg].pkg.name(*name as usize).to_string();
                     self.push_log(format!("Warning: Accessed None (call {fname})"));
                     return Ok(Value::Void);
                 };
-                let f = match self.find_virtual(this, class, fname) {
+                let found = match hit {
+                    Some(f) => Some(f),
+                    None => {
+                        let sp = self.pkgs[pkg].clone();
+                        let f = self.find_virtual(this, class, sp.pkg.name(*name as usize));
+                        if let (Some(k), Some(f)) = (key, f) {
+                            ic.0.set([k, (f.pkg as u64) << 32 | f.export as u64]);
+                        }
+                        f
+                    }
+                };
+                let f = match found {
                     Some(f) => f,
                     None => {
                         // `class X within Y`: functions of Y are callable on the Outer object.
                         let outer = this.and_then(|o| self.get_prop(o, "Outer")).and_then(|v| v.as_obj());
-                        let fname = fname.to_string();
+                        let fname = self.pkgs[pkg].pkg.name(*name as usize).to_string();
                         if let Some(w) = outer {
                             let wc = self.objects[w].class;
                             if let Some(f) = self.find_virtual(Some(w), wc, &fname) {

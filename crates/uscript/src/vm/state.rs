@@ -371,7 +371,7 @@ impl Vm {
             self.steps = 0;
         }
         // Events discard the final parameter values, so do not collect them.
-        Ok(Some(self.invoke_with(f, Some(obj), Some(class), args, false)?.0))
+        Ok(Some(self.invoke_fi(f, fi, Some(obj), Some(class), args, false)?.0))
     }
 
     /// Like [`Vm::call_event`], also returning the final parameter values (out parameters, e.g.
@@ -394,7 +394,7 @@ impl Vm {
         if self.frames.is_empty() {
             self.steps = 0;
         }
-        Ok(Some(self.invoke(f, Some(obj), Some(class), args)?))
+        Ok(Some(self.invoke_fi(f, fi, Some(obj), Some(class), args, true)?))
     }
 
     /// The current script call stack, innermost last, as `Object.Owner.Function` strings
@@ -570,18 +570,39 @@ impl Vm {
         let class = self.objects[obj].class;
         let stateless = self.objects[obj].exec.state.is_none();
         let noop = stateless && self.tick_noop.get(class).copied().flatten().unwrap_or_else(|| {
-            let n = match self.find_function(class, "Tick") {
-                None => true,
-                Some(f) => self.func_info(f).map(|fi| fi.flags & (crate::vm::func_flags::DEFINED | crate::vm::func_flags::NATIVE) == 0 || fi.empty).unwrap_or(false),
+            let found = self.find_function(class, "Tick").and_then(|f| self.func_info(f).ok().map(|fi| (f, fi)));
+            let n = match &found {
+                None => self.find_function(class, "Tick").is_none(),
+                Some((_, fi)) => fi.flags & (crate::vm::func_flags::DEFINED | crate::vm::func_flags::NATIVE) == 0 || fi.empty,
             };
             if self.tick_noop.len() <= class {
                 self.tick_noop.resize(class + 1, None);
+                self.tick_fn.resize(class + 1, None);
             }
             self.tick_noop[class] = Some(n);
+            self.tick_fn[class] = found.filter(|_| !n);
             n
         });
         if !noop {
-            self.fire_event(obj, "Tick", vec![Value::Float(dt)]);
+            // Stateless: the class's Tick, as `call_event` would find it (the lookup depends only
+            // on the class). Same checks and error handling as `fire_event`, without the lookups.
+            let target = if stateless && !self.profile { self.tick_fn.get(class).cloned().flatten() } else { None };
+            match target {
+                Some((f, fi)) => {
+                    let ignored = fi.probe.is_some_and(|bit| self.is_ignored_bit(obj, bit));
+                    if !ignored {
+                        if self.frames.is_empty() {
+                            self.steps = 0;
+                        }
+                        if let Err(e) = self.invoke_fi(f, fi, Some(obj), Some(class), vec![Value::Float(dt)], false) {
+                            self.record_error("Tick", &e);
+                        }
+                    }
+                }
+                None => {
+                    self.fire_event(obj, "Tick", vec![Value::Float(dt)]);
+                }
+            }
         }
         if self.objects[obj].exec.code.is_some() || self.objects[obj].exec.latent.is_some() {
             if let Err(e) = self.process_state(obj, dt) {

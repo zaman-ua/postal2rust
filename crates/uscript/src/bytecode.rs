@@ -19,10 +19,35 @@ pub const EX_FIRST_NATIVE: u8 = 0x70;
 /// A package-local name index (resolve with `Package::name`).
 pub type NameIdx = u32;
 
+/// Inline cache of one expression node: what the VM resolved for it last time (a local's frame
+/// index, an instance variable's slot for one class, a virtual call's target for one class and
+/// state). Starts empty (0); the VM checks the key it stored before using a value. Not part of
+/// the expression: equality ignores it and clones keep it.
+#[derive(Default)]
+pub struct Ic<T: Copy>(pub std::cell::Cell<T>);
+
+impl<T: Copy> Clone for Ic<T> {
+    fn clone(&self) -> Self {
+        Ic(std::cell::Cell::new(self.0.get()))
+    }
+}
+
+impl<T: Copy> PartialEq for Ic<T> {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl<T: Copy> std::fmt::Debug for Ic<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Ic")
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Expr {
-    LocalVar(ObjRef),
-    InstanceVar(ObjRef),
+    LocalVar(ObjRef, Ic<u64>),
+    InstanceVar(ObjRef, Ic<u64>),
     DefaultVar(ObjRef),
     Return(Box<Expr>),
     Switch { size: u8, expr: Box<Expr> },
@@ -46,7 +71,7 @@ pub enum Expr {
     Skip { len: u16, expr: Box<Expr> },
     Context { obj: Box<Expr>, skip: u16, size: u8, expr: Box<Expr> },
     ArrayElement { index: Box<Expr>, array: Box<Expr> },
-    VirtualFunction { name: NameIdx, args: Vec<Expr> },
+    VirtualFunction { name: NameIdx, args: Vec<Expr>, ic: Ic<[u64; 2]> },
     FinalFunction { func: ObjRef, args: Vec<Expr> },
     GlobalFunction { name: NameIdx, args: Vec<Expr> },
     NativeCall { index: u16, args: Vec<Expr> },
@@ -63,7 +88,7 @@ pub enum Expr {
     IntOne,
     True,
     False,
-    NativeParm(ObjRef),
+    NativeParm(ObjRef, Ic<u64>),
     NoObject,
     IntConstByte(u8),
     BoolVariable(Box<Expr>),
@@ -171,8 +196,8 @@ impl<'a> Decoder<'a> {
         let at = self.r.pos();
         let tok = self.u8()?;
         Ok(match tok {
-            0x00 => Expr::LocalVar(self.obj()?),
-            0x01 => Expr::InstanceVar(self.obj()?),
+            0x00 => Expr::LocalVar(self.obj()?, Ic::default()),
+            0x01 => Expr::InstanceVar(self.obj()?, Ic::default()),
             0x02 => Expr::DefaultVar(self.obj()?),
             0x04 => Expr::Return(self.b()?),
             0x05 => {
@@ -234,7 +259,7 @@ impl<'a> Decoder<'a> {
             0x1A => Expr::ArrayElement { index: self.b()?, array: self.b()? },
             0x1B => {
                 let name = self.name()?;
-                Expr::VirtualFunction { name, args: self.args()? }
+                Expr::VirtualFunction { name, args: self.args()?, ic: Ic::default() }
             }
             0x1C => {
                 let func = self.obj()?;
@@ -262,7 +287,7 @@ impl<'a> Decoder<'a> {
             0x26 => Expr::IntOne,
             0x27 => Expr::True,
             0x28 => Expr::False,
-            0x29 => Expr::NativeParm(self.obj()?),
+            0x29 => Expr::NativeParm(self.obj()?, Ic::default()),
             0x2A => Expr::NoObject,
             0x2C => Expr::IntConstByte(self.u8()?),
             0x2D => Expr::BoolVariable(self.b()?),
