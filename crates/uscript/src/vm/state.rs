@@ -696,11 +696,14 @@ impl Vm {
             let t = self.get_prop(l, "TimeSeconds").map(|v| v.as_float()).unwrap_or(0.0);
             self.set_prop(l, "TimeSeconds", Value::Float(t + dt * dil));
         }
-        let mut list = std::mem::take(&mut self.tick_order);
-        list.clear();
-        list.extend_from_slice(&self.actors);
+        // The actors at the start of the frame, in order. During the frame the list only grows
+        // (spawns are appended and tick next frame; destroyed actors leave it in
+        // `cleanup_destroyed` below), so walking the first `n` entries is the same as walking a
+        // copy, without copying ~5000 ids every frame.
+        let n = self.actors.len();
         self.tick_wakes.apply(&mut self.tick_idle);
-        for &a in &list {
+        for i in 0..n {
+            let Some(&a) = self.actors.get(i) else { break };
             if self.tick_idle.get(a).copied().unwrap_or(false) {
                 continue;
             }
@@ -708,7 +711,6 @@ impl Vm {
             // Script may have written to an idle actor later in this tick's actor order.
             self.tick_wakes.apply(&mut self.tick_idle);
         }
-        self.tick_order = list;
         self.cleanup_destroyed();
     }
 }

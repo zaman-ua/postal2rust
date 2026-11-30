@@ -808,8 +808,6 @@ pub struct Vm {
     /// Per object: idle (no Tick, state, timer or lifespan), stored densely for `tick_world`.
     tick_idle: Vec<bool>,
     tick_wakes: Arc<TickWakes>,
-    /// Actor IDs at the start of a tick, reused between frames.
-    tick_order: Vec<ObjId>,
     pub(crate) object_slot_cache: Rc<Vec<Vec<usize>>>,
     pub missing_native_policy: MissingNativePolicy,
     /// Unimplemented natives encountered, keyed `"Class.Function"`, with call counts.
@@ -884,7 +882,6 @@ impl Vm {
             tick_fn: Vec::new(),
             tick_idle: Vec::new(),
             tick_wakes: Arc::default(),
-            tick_order: Vec::new(),
             object_slot_cache: Rc::new(Vec::new()),
             missing_native_policy: MissingNativePolicy::Strict,
             missing_natives: HashMap::new(),

@@ -15,33 +15,62 @@ pub enum Collider {
     Cylinder,
     /// Static mesh collision triangles in mesh space, placed at
     /// `location + R(rotation) * diag(scale) * (v - pivot)`.
-    Mesh { local: Arc<Vec<[Vec3; 3]>>, scale: Vec3, pivot: Vec3, placed: TriMesh },
+    Mesh { local: Arc<Vec<[Vec3; 3]>>, scale: Vec3, pivot: Vec3, placed: TriMesh, at: Option<PlaceKey> },
     /// A brush Model (volumes, blocking volumes, brush movers), placed at
     /// `location + R(rotation) * diag(scale) * (v - pivot)`.
-    Brush { model: Arc<BrushModel>, scale: Vec3, pivot: Vec3, placed: PlacedBrush },
+    Brush { model: Arc<BrushModel>, scale: Vec3, pivot: Vec3, placed: PlacedBrush, at: Option<PlaceKey> },
+}
+
+/// Everything a placed mesh or brush was computed from (geometry by address, floats by bits):
+/// placing again with an equal key would rebuild the same triangles, so it is skipped (movers
+/// and props are re-placed on every relink, most of the time where they already are).
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct PlaceKey {
+    geometry: usize,
+    location: [u32; 3],
+    rotation: [i32; 3],
+    scale: [u32; 3],
+    pivot: [u32; 3],
+}
+
+impl PlaceKey {
+    fn new(geometry: usize, location: Vec3, rotation: [i32; 3], scale: Vec3, pivot: Vec3) -> PlaceKey {
+        let bits = |v: Vec3| v.to_array().map(f32::to_bits);
+        PlaceKey { geometry, location: bits(location), rotation, scale: bits(scale), pivot: bits(pivot) }
+    }
 }
 
 impl Collider {
     pub fn mesh(local: Arc<Vec<[Vec3; 3]>>, scale: Vec3, pivot: Vec3) -> Collider {
-        Collider::Mesh { local, scale, pivot, placed: TriMesh::default() }
+        Collider::Mesh { local, scale, pivot, placed: TriMesh::default(), at: None }
     }
 
     pub fn brush(model: Arc<BrushModel>, scale: Vec3, pivot: Vec3) -> Collider {
         let placed = PlacedBrush::new(model.clone(), Vec3::ZERO, Mat3::IDENTITY, pivot);
-        Collider::Brush { model, scale, pivot, placed }
+        Collider::Brush { model, scale, pivot, placed, at: None }
     }
 
     /// Re-places mesh and brush geometry for a new transform.
     pub(crate) fn place(&mut self, location: Vec3, rotation: [i32; 3]) {
         match self {
             Collider::Cylinder => {}
-            Collider::Mesh { local, scale, pivot, placed } => {
+            Collider::Mesh { local, scale, pivot, placed, at } => {
+                let key = PlaceKey::new(Arc::as_ptr(local) as usize, location, rotation, *scale, *pivot);
+                if *at == Some(key) {
+                    return;
+                }
                 let m = rotator_matrix(rotation) * Mat3::from_diagonal(*scale);
                 *placed = TriMesh::transformed(local, location, m, *pivot);
+                *at = Some(key);
             }
-            Collider::Brush { model, scale, pivot, placed } => {
+            Collider::Brush { model, scale, pivot, placed, at } => {
+                let key = PlaceKey::new(Arc::as_ptr(model) as usize, location, rotation, *scale, *pivot);
+                if *at == Some(key) {
+                    return;
+                }
                 let m = rotator_matrix(rotation) * Mat3::from_diagonal(*scale);
                 *placed = PlacedBrush::new(model.clone(), location, m, *pivot);
+                *at = Some(key);
             }
         }
     }
