@@ -259,12 +259,16 @@ pub struct Linked {
     pub set: Arc<AnimSet>,
     /// Animation bone index to skeleton bone index.
     pub map: Vec<Option<usize>>,
+    /// Per sequence, built on first partial sample: skeleton bone -> index of the track that
+    /// drives it (the last one, as a full pass over the tracks would leave it), u32::MAX = none.
+    track_of: Vec<std::sync::OnceLock<Box<[u32]>>>,
 }
 
 impl Linked {
     pub fn new(set: Arc<AnimSet>, skel: &Skeleton) -> Self {
         let map = set.anim.bones.iter().map(|b| skel.bone(&b.name)).collect();
-        Self { set, map }
+        let track_of = set.anim.moves.iter().map(|_| std::sync::OnceLock::new()).collect();
+        Self { set, map, track_of }
     }
 
     /// Samples a sequence at a normalized frame. Unanimated bones are None.
@@ -276,6 +280,30 @@ impl Linked {
         let Some(m) = self.set.anim.moves.get(seq) else { return };
         let n = self.set.frames(seq);
         let f = frame * n;
+        if let Bones::Only { indices, .. } = bones {
+            // A few bones (attachment chains): look their tracks up instead of scanning them all.
+            let table = self.track_of[seq].get_or_init(|| {
+                let mut t: Vec<u32> = Vec::new();
+                for i in 0..m.tracks.len() {
+                    let ab = m.bone_indices.get(i).map_or(i, |&b| b as usize);
+                    let Some(Some(sb)) = self.map.get(ab) else { continue };
+                    if t.len() <= *sb {
+                        t.resize(*sb + 1, u32::MAX);
+                    }
+                    t[*sb] = i as u32;
+                }
+                t.into_boxed_slice()
+            });
+            for &sb in indices {
+                let Some(&i) = table.get(sb) else { continue };
+                if i == u32::MAX || sb >= out.len() {
+                    continue;
+                }
+                let (q, p) = m.tracks[i as usize].sample(f, n, looping);
+                out[sb] = Some(BoneTransform { rot: stored_quat(sb, q), pos: Vec3::from(p) });
+            }
+            return;
+        }
         for (i, t) in m.tracks.iter().enumerate() {
             let ab = m.bone_indices.get(i).map_or(i, |&b| b as usize);
             let Some(Some(sb)) = self.map.get(ab) else { continue };
