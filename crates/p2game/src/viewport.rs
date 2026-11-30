@@ -52,7 +52,7 @@ impl uscript::host::Host for ViewportHost {
 }
 
 fn level_hook(host: &crate::host::GameHost, _vm: &mut Vm) {
-    host.ext.borrow_mut().push(Rc::new(ViewportHost));
+    host.add_ext(Rc::new(ViewportHost));
 }
 
 /// Registers the viewport host for every level. Call before the first level boots.

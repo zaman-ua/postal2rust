@@ -544,7 +544,7 @@ impl Ai {
                 continue;
             }
             let Some(f) = obj(vm, c, prop!("Focus")).filter(|&f| f != p && !vm.objects[f].deleted) else { continue };
-            if vm.objects[c].exec.latent.as_ref().is_some_and(|l| l.name.to_ascii_lowercase().starts_with("move")) {
+            if vm.objects[c].exec.latent.as_ref().is_some_and(|l| l.lower.starts_with("move")) {
                 continue;
             }
             let d = Vec3::from(vm.actor_loc(f)) - Vec3::from(vm.actor_loc(p));

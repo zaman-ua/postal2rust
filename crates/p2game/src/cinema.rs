@@ -105,7 +105,7 @@ fn level_hook(host: &GameHost, vm: &mut Vm) {
     }
     c.stats.borrow_mut().scenes = scenes.len();
     *c.scenes.borrow_mut() = scenes;
-    host.ext.borrow_mut().push(Rc::new(CinemaHost { c: c.clone() }));
+    host.add_ext(Rc::new(CinemaHost { c: c.clone() }));
     let c2 = c.clone();
     host.frame_hooks.borrow_mut().push(Box::new(move |vm, dt| c2.frame(vm, dt)));
 }
@@ -353,11 +353,11 @@ struct CinemaHost {
 
 impl Host for CinemaHost {
     fn native(&self, vm: &mut Vm, call: &NativeCall, args: &mut Vec<Value>) -> Option<uscript::Result<Value>> {
-        let name = call.name.to_ascii_lowercase();
+        let name = call.lower;
         if call.class.eq_ignore_ascii_case("Movie") {
             return self.c.movie_native(vm, call.this, &name, args).map(Ok);
         }
-        match (call.class.to_ascii_lowercase().as_str(), name.as_str()) {
+        match (call.class_lower, name) {
             ("movietexture", "initializemovie") => {
                 if let Some(me) = call.this {
                     self.c.ensure_movie_object(vm, me);

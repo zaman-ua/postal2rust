@@ -97,7 +97,7 @@ impl uscript::host::Host for ViewportExt {
 }
 
 fn level_hook(host: &p2game::host::GameHost, _vm: &mut uscript::vm::Vm) {
-    host.ext.borrow_mut().push(std::rc::Rc::new(ViewportExt));
+    host.add_ext(std::rc::Rc::new(ViewportExt));
 }
 
 /// Registers the weapons extension host for every level (and the running one).

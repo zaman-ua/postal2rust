@@ -112,7 +112,7 @@ fn level_hook(host: &GameHost, _vm: &mut Vm) {
     let shell = SHELL.with(|s| s.borrow().clone());
     let db = MATERIALS.with(|m| m.borrow().clone());
     if let (Some(shell), Some(db)) = (shell, db) {
-        host.ext.borrow_mut().push(Rc::new(CanvasExt { db, shell }));
+        host.add_ext(Rc::new(CanvasExt { db, shell }));
     }
 }
 

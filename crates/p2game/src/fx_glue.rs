@@ -72,7 +72,7 @@ fn level_hook(host: &GameHost, _vm: &mut Vm) {
         world.borrow_mut().camera = Some((e, t));
     }
     CURRENT.with(|c| *c.borrow_mut() = Some(world.clone()));
-    host.ext.borrow_mut().push(Rc::new(FxHost { world: world.clone() }));
+    host.add_ext(Rc::new(FxHost { world: world.clone() }));
     let mut frame = FxFrame::default();
     let mut demo = std::env::var("P2FX_DEMO").ok().map(|k| Demo { kind: k, t: 0.0, step: 0, actors: vec![], at: None });
     // Test hook: `P2FX_PITCH=-6000` holds the local player's view pitch (Unreal units) so scripted

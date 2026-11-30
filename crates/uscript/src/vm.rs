@@ -554,6 +554,11 @@ pub struct FuncInfo {
     pub name: String,
     /// Name of the class (or state) that declares the function.
     pub owner: String,
+    /// `name` and `owner` in lower case (what hosts match natives on).
+    pub name_lower: String,
+    pub owner_lower: String,
+    /// `Owner.Name`, the key of [`Vm::missing_natives`].
+    pub qualified: String,
     pub flags: u32,
     pub native: u16,
     /// (property export, flags, type) for every local including parameters, in declaration order.
@@ -1711,6 +1716,9 @@ impl Vm {
             field: f,
             probe: probe_bit(&name),
             empty,
+            name_lower: name.to_ascii_lowercase(),
+            owner_lower: owner.to_ascii_lowercase(),
+            qualified: format!("{owner}.{name}"),
             name,
             owner,
             flags: fd.flags,
@@ -1898,7 +1906,7 @@ impl Vm {
             Some(nf) => Some(nf(self, &mut args)),
             None => {
                 let h = self.host.clone();
-                h.native(self, &NativeCall { this, class: &fi.owner, name: &fi.name }, &mut args)
+                h.native(self, &NativeCall { this, class: &fi.owner, name: &fi.name, class_lower: &fi.owner_lower, lower: &fi.name_lower }, &mut args)
             }
         };
         if let Some(t0) = t0 {
@@ -1911,7 +1919,13 @@ impl Vm {
             Some(r) => Ok((r?, args)),
             None if fi.flags & func_flags::LATENT != 0 => Ok((Value::Void, args)),
             None => {
-                *self.missing_natives.entry(format!("{}.{}", fi.owner, fi.name)).or_default() += 1;
+                // Counted per call: a lookup first, so a native called every frame allocates once.
+                match self.missing_natives.get_mut(fi.qualified.as_str()) {
+                    Some(n) => *n += 1,
+                    None => {
+                        self.missing_natives.insert(fi.qualified.clone(), 1);
+                    }
+                }
                 match self.missing_native_policy {
                     MissingNativePolicy::Strict => err(format!("native function {} (index {}) is not implemented", fi.name, fi.native)),
                     MissingNativePolicy::Lenient => Ok((fi.ret_zero(), args)),
@@ -2060,7 +2074,7 @@ impl Vm {
                 Some(a) => self.eval(a, Ctx::Frame)?,
             });
         }
-        Ok(Some(Latent { name: fi.name.clone(), native: fi.native, args: vals, elapsed: 0.0 }))
+        Ok(Some(Latent { name: fi.name.clone(), lower: fi.name_lower.clone(), native: fi.native, args: vals, elapsed: 0.0 }))
     }
 
     /// Evaluates a `foreach` header: calls the iterator function (through the host) and binds its

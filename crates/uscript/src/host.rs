@@ -32,6 +32,9 @@ pub struct NativeCall<'a> {
     /// Name of the class declaring the native (e.g. `Canvas`).
     pub class: &'a str,
     pub name: &'a str,
+    /// `class` and `name` in lower case.
+    pub class_lower: &'a str,
+    pub lower: &'a str,
 }
 
 /// Parameters of `Trace`.
@@ -318,7 +321,7 @@ pub fn default_iterate(vm: &mut Vm, this: Option<ObjId>, name: &str, args: &[Val
 
 /// Records movement targets on the controller (`Destination`, `MoveTarget`, `Focus`).
 pub fn default_latent_begin(vm: &mut Vm, actor: ObjId, l: &mut Latent) {
-    match l.name.to_ascii_lowercase().as_str() {
+    match l.lower.as_str() {
         "moveto" | "movetowithradius" => {
             vm.set_prop(actor, "Destination", l.args.first().cloned().unwrap_or(Value::Vector([0.0; 3])));
             if let Some(f @ Value::Object(_)) = l.args.get(1) {
@@ -341,7 +344,7 @@ pub fn default_latent_begin(vm: &mut Vm, actor: ObjId, l: &mut Latent) {
 /// movement moves the controller's pawn straight to the destination at its ground speed; the
 /// rest complete immediately.
 pub fn default_latent_tick<H: Host + ?Sized>(host: &H, vm: &mut Vm, actor: ObjId, l: &mut Latent) -> bool {
-    match l.name.to_ascii_lowercase().as_str() {
+    match l.lower.as_str() {
         "finishanim" => {
             let ch = l.args.first().map(|v| v.as_int()).unwrap_or(0);
             !host.anim_channel(vm, actor, ch).is_some_and(|c| c.playing)
@@ -349,7 +352,7 @@ pub fn default_latent_tick<H: Host + ?Sized>(host: &H, vm: &mut Vm, actor: ObjId
         "moveto" | "movetoward" | "movetowithradius" | "movetowardwithradius" => {
             let Some(pawn) = vm.get_prop(actor, "Pawn").and_then(|v| v.as_obj()).filter(|p| !vm.objects[*p].deleted) else { return true };
             let dest = match vm.get_prop(actor, "MoveTarget").and_then(|v| v.as_obj()) {
-                Some(t) if l.name.to_ascii_lowercase().starts_with("movetoward") && !vm.objects[t].deleted => vm.actor_loc(t),
+                Some(t) if l.lower.starts_with("movetoward") && !vm.objects[t].deleted => vm.actor_loc(t),
                 _ => vm.get_prop(actor, "Destination").map(|v| v.as_vec()).unwrap_or_default(),
             };
             let from = vm.actor_loc(pawn);

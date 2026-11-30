@@ -78,7 +78,9 @@ pub struct GameHost {
     pub sounds: RefCell<Vec<(Option<ObjId>, String)>>,
     pub stats: RefCell<AnimStats>,
     /// Extra hosts consulted (in order) for natives and resource properties this host lacks.
-    pub ext: RefCell<Vec<Rc<dyn Host>>>,
+    /// Shared snapshot: hosts iterate a cheap clone of the `Rc` (calls into them may register
+    /// more hosts). Add with [`GameHost::add_ext`].
+    pub ext: RefCell<Rc<Vec<Rc<dyn Host>>>>,
     /// The collision/physics host: receives move_actor, set_rotation, trace, fast_trace,
     /// line_of_sight and latent_tick (MoveTo etc.). None: VM defaults.
     pub world: RefCell<Option<Rc<dyn Host>>>,
@@ -350,7 +352,7 @@ impl GameHost {
             pending_travel: RefCell::new(None),
             sounds: RefCell::new(Vec::new()),
             stats: RefCell::new(AnimStats::default()),
-            ext: RefCell::new(Vec::new()),
+            ext: RefCell::new(Rc::new(Vec::new())),
             frame_hooks: RefCell::new(Vec::new()),
             frame_hook_names: RefCell::new(Vec::new()),
             world: RefCell::new(None),
@@ -473,7 +475,7 @@ impl GameHost {
             self.deliver(vm, a, e);
         }
         // `P2GAME_ATTACH_EARLY=1`: the old order (attachments before the frame hooks), for A/B.
-        let early = std::env::var_os("P2GAME_ATTACH_EARLY").is_some();
+        let early = env_flag("P2GAME_ATTACH_EARLY", &ATTACH_EARLY);
         if early {
             self.update_attachments(vm);
         }
@@ -530,7 +532,7 @@ impl GameHost {
             }
             AnimEvent::Notify { channel, notify, .. } => {
                 self.notify_channel.set(channel as i32);
-                if std::env::var_os("P2GAME_NOTIFY_TRACE").is_some() {
+                if env_flag("P2GAME_NOTIFY_TRACE", &NOTIFY_TRACE) {
                     println!("NOTIFY {} ch {} {:?}", vm.object_name(a), channel, notify.kind);
                 }
                 let kind = match &notify.kind {
@@ -846,7 +848,7 @@ impl GameHost {
                 (Vec3::from(vm.actor_loc(v)) - center).length() <= radius + r
             })
             .collect();
-        if std::env::var_os("P2_HURT_TRACE").is_some() {
+        if env_flag("P2_HURT_TRACE", &HURT_TRACE) {
             let names: Vec<String> = victims.iter().map(|&v| vm.object_name(v).to_string()).collect();
             let t = vm.level.and_then(|l| vm.get_prop(l, "TimeSeconds")).map(|t| t.as_float()).unwrap_or(0.0);
             println!("HURT t={t:.2} {} dmg {dmg:.2} radius {radius:.0} at {center:.0} -> {names:?}", vm.object_name(me));
@@ -1217,7 +1219,7 @@ impl Host for GameHost {
 
     fn native(&self, vm: &mut Vm, call: &NativeCall, args: &mut Vec<Value>) -> Option<uscript::Result<Value>> {
         if let Some(me) = call.this {
-            if let Some(v) = self.anim_native(vm, me, &call.name.to_ascii_lowercase(), args) {
+            if let Some(v) = self.anim_native(vm, me, call.lower, args) {
                 return Some(Ok(v));
             }
         }
@@ -1252,5 +1254,36 @@ impl Host for GameHost {
     fn load_object(&self, vm: &mut Vm, path: &str, class: uscript::vm::ClassId) -> Option<Value> {
         let ext = self.ext.borrow().clone();
         ext.iter().find_map(|h| h.load_object(vm, path, class))
+    }
+}
+
+static ATTACH_EARLY: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+static NOTIFY_TRACE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+static HURT_TRACE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+
+/// An environment switch read once per process (these are checked every frame or call).
+fn env_flag(name: &str, cell: &std::sync::OnceLock<bool>) -> bool {
+    *cell.get_or_init(|| std::env::var_os(name).is_some())
+}
+
+impl GameHost {
+    /// Registers an extension host (asked after the built-in natives, in order).
+    pub fn add_ext(&self, h: Rc<dyn Host>) {
+        Rc::make_mut(&mut self.ext.borrow_mut()).push(h);
+    }
+
+    /// Registers an extension host asked before all others.
+    pub fn add_ext_first(&self, h: Rc<dyn Host>) {
+        Rc::make_mut(&mut self.ext.borrow_mut()).insert(0, h);
+    }
+
+    /// Replaces `old` (if registered) with `new`.
+    pub fn replace_ext(&self, old: Option<&Rc<dyn Host>>, new: Rc<dyn Host>) {
+        let mut ext = self.ext.borrow_mut();
+        let v = Rc::make_mut(&mut ext);
+        if let Some(old) = old {
+            v.retain(|h| !Rc::ptr_eq(h, old));
+        }
+        v.push(new);
     }
 }

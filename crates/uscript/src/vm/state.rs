@@ -114,6 +114,8 @@ pub struct StateFrame {
 #[derive(Debug, Clone)]
 pub struct Latent {
     pub name: String,
+    /// `name` in lower case (latent ticks match on it every frame).
+    pub lower: String,
     /// Native index of the declaration (e.g. 256 for Sleep, 261 for FinishAnim).
     pub native: u16,
     /// Evaluated arguments (Void for omitted optionals).

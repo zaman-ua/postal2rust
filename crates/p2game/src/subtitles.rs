@@ -103,7 +103,7 @@ fn deliver(st: &Rc<RefCell<State>>, vm: &mut Vm) {
 
 fn level_hook(host: &crate::host::GameHost, _vm: &mut Vm) {
     let st = Rc::new(RefCell::new(State::default()));
-    host.ext.borrow_mut().push(Rc::new(SubtitleHost { st: st.clone() }));
+    host.add_ext(Rc::new(SubtitleHost { st: st.clone() }));
     CURRENT.with(|c| *c.borrow_mut() = Some(st.clone()));
     host.add_frame_hook("subtitles", move |vm, _dt| deliver(&st, vm));
 }

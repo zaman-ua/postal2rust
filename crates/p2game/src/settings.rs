@@ -507,7 +507,7 @@ fn open_url(url: &str) {
 
 fn level_hook(host: &p2game::host::GameHost, vm: &mut Vm) {
     // First in the list: these answers win over the fixed viewport replies of older hosts.
-    host.ext.borrow_mut().insert(0, Rc::new(SettingsExt));
+    host.add_ext_first(Rc::new(SettingsExt));
     vm.watch_calls("CreateMenuContents", menu_created);
     vm.watch_calls("SetGammaSlidersEnabled", gamma_sliders);
     vm.watch_calls("AddSocialIcons", social_icons);

@@ -150,7 +150,7 @@ fn level_hook(host: &GameHost, _vm: &mut Vm) {
     a.ambient_seen.borrow_mut().clear();
     a.frame_no.set(0);
     *a.lib.borrow_mut() = Some(host.lib.clone());
-    host.ext.borrow_mut().push(Rc::new(AudioHost { audio: a.clone(), lib: host.lib.clone() }));
+    host.add_ext(Rc::new(AudioHost { audio: a.clone(), lib: host.lib.clone() }));
     let a2 = a.clone();
     host.frame_hooks.borrow_mut().push(Box::new(move |vm, _dt| a2.frame(vm)));
 }
@@ -189,7 +189,7 @@ impl Audio {
         let ini_vol = |vm: &mut Vm, k: &str| vm.console_get_set(&format!("get ini:Engine.Engine.AudioDevice {k}")).and_then(|s| s.trim().parse::<f32>().ok()).map(|v| v.clamp(0.0, 1.0));
         let (sv, mv) = if full { (ini_vol(vm, "SoundVolume"), ini_vol(vm, "MusicVolume")) } else { (None, None) };
         self.with(|e| {
-            if std::env::var_os("P2GAME_SOUND_TRACE").is_some() && (sv.is_some_and(|v| v != e.sound_volume) || mv.is_some_and(|v| v != e.music_volume)) {
+            if sound_trace() && (sv.is_some_and(|v| v != e.sound_volume) || mv.is_some_and(|v| v != e.music_volume)) {
                 println!("AUDIO volume sound {:?} music {:?}", sv, mv);
             }
             if let Some(v) = sv {
@@ -267,7 +267,7 @@ impl Audio {
         // start played WeaponSounds.weapon_select at load (FIDELITY #25).
         let level_time = vm.level.and_then(|l| vm.get_prop(l, "TimeSeconds")).map(|t| t.as_float()).unwrap_or(1.0);
         if level_time <= 0.0 {
-            if std::env::var_os("P2GAME_SOUND_TRACE").is_some() {
+            if sound_trace() {
                 println!("SOUND {} actor {:?} vol {:.2} t=0 LEVELSETUP", req.sound, actor.map(|a| vm.object_name(a)), req.volume);
             }
             return None;
@@ -296,7 +296,7 @@ impl Audio {
             let dist = actor.map(|a| Vec3::from(vm.actor_loc(a)).distance(e.listener_position()));
             (e.play_sound(actor.map(|a| a as u64), &res.data, p), dist)
         });
-        if std::env::var_os("P2GAME_SOUND_TRACE").is_some() {
+        if sound_trace() {
             let t = vm.level.and_then(|l| vm.get_prop(l, "TimeSeconds")).map(|t| t.as_float()).unwrap_or(0.0);
             let state = if v.is_some() { "" } else { " CULLED" };
             println!("SOUND {} actor {:?} vol {:.2} radius {:.0} dist {:.0} t={t:.2}{state}", req.sound, actor.map(|a| vm.object_name(a)), req.volume, req.radius, dist.unwrap_or(0.0));
@@ -320,7 +320,7 @@ impl Audio {
         }
         let Some(d) = self.music_data(song) else {
             self.stats.borrow_mut().unresolved += 1;
-            if std::env::var_os("P2GAME_SOUND_TRACE").is_some() {
+            if sound_trace() {
                 println!("MUSIC {song} NOT FOUND");
             }
             return 0;
@@ -336,7 +336,7 @@ impl Audio {
         *h += 1;
         self.music.borrow_mut().insert(handle, v);
         self.stats.borrow_mut().music_started += 1;
-        if std::env::var_os("P2GAME_SOUND_TRACE").is_some() {
+        if sound_trace() {
             println!("MUSIC start {song} handle {handle} actor {actor:?} at {loc:?} fade {fade:.2} vol {volume:.2} radius {radius:.0} override {volume_override:.2}");
         }
         handle
@@ -423,8 +423,8 @@ impl Host for AudioHost {
 
     fn native(&self, vm: &mut Vm, call: &NativeCall, a: &mut Vec<Value>) -> Option<uscript::Result<Value>> {
         let song = || a.first().map(|v| v.as_str()).unwrap_or_default();
-        let trace = std::env::var_os("P2GAME_SOUND_TRACE").is_some();
-        Some(Ok(match call.name.to_ascii_lowercase().as_str() {
+        let trace = sound_trace();
+        Some(Ok(match call.lower {
             // PlayMusic(Song, FadeInTime, optional VolumeOverride, optional bAllowPause)
             "playmusic" => Value::Int(self.audio.play_music(&song(), None, Vec3::ZERO, arg_f(a, 1, 0.0), 1.0, 0.0, 1.0, arg_f(a, 2, 0.0))),
             // Actor.PlayMusicAttenuate(Song, FadeInTime, Volume, Radius, Pitch, VolumeOverride, ...):
@@ -471,4 +471,10 @@ mod tests {
         let (f, u) = rot_axes([0, 16384, 0]);
         assert!((f - Vec3::Y).length() < 1e-4 && (u - Vec3::Z).length() < 1e-4);
     }
+}
+
+/// `P2GAME_SOUND_TRACE`, read once (checked on sound natives and every frame).
+fn sound_trace() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("P2GAME_SOUND_TRACE").is_some())
 }

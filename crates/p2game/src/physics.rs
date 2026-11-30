@@ -520,7 +520,7 @@ impl PhysHost {
     /// (physics walks it there) and completes on arrival, when stuck, or after a timeout.
     fn steer(&self, vm: &mut Vm, controller: ObjId, l: &mut uscript::vm::Latent, dt: f32) -> bool {
         let Some(pawn) = vm.get_prop(controller, "Pawn").and_then(|v| v.as_obj()).filter(|p| !vm.objects[*p].deleted) else { return true };
-        let toward = l.name.to_ascii_lowercase().starts_with("movetoward");
+        let toward = l.lower.starts_with("movetoward");
         let target = vm.get_prop(controller, "MoveTarget").and_then(|v| v.as_obj()).filter(|t| !vm.objects[*t].deleted);
         let dest = match target {
             Some(t) if toward => Vec3::from(vm.actor_loc(t)),
@@ -544,7 +544,7 @@ impl PhysHost {
         };
         // MoveToWithRadius / MoveTowardWithRadius carry their own arrival radius (third arg). Stop
         // a little inside it: callers re-check with `<= radius` (CashierController.CloseEnoughTo).
-        let with_radius = l.name.to_ascii_lowercase().ends_with("withradius");
+        let with_radius = l.lower.ends_with("withradius");
         let with_r = if with_radius { l.args.get(2).map(|v| v.as_float()).unwrap_or(0.0) * 0.85 } else { 0.0 };
         let arrive = if with_r > 4.0 { with_r } else { radius.max(16.0) } + target_r;
         let height = vm.get_prop(pawn, "CollisionHeight").map(|v| v.as_float()).unwrap_or(40.0);
@@ -921,13 +921,7 @@ pub fn install(host: &GameHost, vm: &mut Vm) -> Option<Rc<PhysHost>> {
     crate::navfix::install(vm);
     let old = host.world.borrow_mut().replace(ph.clone());
     // Also an extension host for natives (HurtRadiusEX, Karma). Drop the previous level's.
-    {
-        let mut ext = host.ext.borrow_mut();
-        if let Some(old) = old {
-            ext.retain(|h| !Rc::ptr_eq(h, &old));
-        }
-        ext.push(ph.clone());
-    }
+    host.replace_ext(old.map(|o| o as Rc<dyn uscript::host::Host>).as_ref(), ph.clone());
     let h2 = ph.clone();
     host.frame_hooks.borrow_mut().push(Box::new(move |vm, dt| h2.frame(vm, dt)));
     CURRENT.with(|c| *c.borrow_mut() = Some(ph.clone()));
@@ -1048,8 +1042,8 @@ impl Host for PhysHost {
 
     fn native(&self, vm: &mut Vm, call: &uscript::host::NativeCall, args: &mut Vec<Value>) -> Option<uscript::Result<Value>> {
         let me = call.this?;
-        let name = call.name.to_ascii_lowercase();
-        match name.as_str() {
+        let name = call.lower;
+        match name {
             "hurtradiusex" => Some(Ok(self.hurt_radius_ex(vm, me, args))),
             n if n.starts_with('k') => self.karma_native(vm, me, n, args).map(Ok),
             _ => None,
@@ -1060,8 +1054,7 @@ impl Host for PhysHost {
     /// `bInterpolating` at the keyframe); WaitForLanding until the pawn stops falling. Movement
     /// latents (MoveTo/MoveToward) steer the pawn by Acceleration and let physics move it.
     fn latent_tick(&self, vm: &mut Vm, actor: ObjId, latent: &mut uscript::vm::Latent, dt: f32) -> uscript::Result<bool> {
-        let name = latent.name.to_ascii_lowercase();
-        match name.as_str() {
+        match latent.lower.as_str() {
             "finishinterpolation" => Ok(!pb(vm, actor, "bInterpolating") || latent.elapsed > 60.0),
             "waitforlanding" => {
                 let pawn = vm.get_prop(actor, "Pawn").and_then(|v| v.as_obj()).unwrap_or(actor);

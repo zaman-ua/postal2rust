@@ -85,7 +85,7 @@ fn level_hook(host: &GameHost, _vm: &mut Vm) {
     r.live.borrow_mut().clear();
     r.pending.borrow_mut().clear();
     r.viewport_checked.set(false);
-    host.ext.borrow_mut().push(Rc::new(RagdollHost { r: r.clone() }));
+    host.add_ext(Rc::new(RagdollHost { r: r.clone() }));
     let r2 = r.clone();
     // The frame hook needs the host's animation table. The hook is owned by `host.frame_hooks`
     // and only runs from `host.tick_anims(&self)` (after the animation borrow is released), so
@@ -165,7 +165,7 @@ impl Ragdolls {
         self.ensure_local_viewport(vm);
         // Start ragdolls for actors that just switched to PHYS_KarmaRagDoll.
         let candidates: Vec<ObjId> = host.anims.borrow().keys().copied().filter(|&a| !vm.objects[a].deleted && physics(vm, a) == PHYS_KARMA_RAGDOLL && !self.live.borrow().contains_key(&a)).collect();
-        if std::env::var_os("P2GAME_RAGDOLL_TRACE").is_some() {
+        if ragdoll_trace() {
             // Ragdoll-physics actors with no animation instance never start; dead pawns that
             // never reached ragdoll physics are reported once.
             let anims = host.anims.borrow();
@@ -213,7 +213,7 @@ impl Ragdolls {
                     l.frozen = true;
                     self.stats.borrow_mut().asleep += 1;
                 }
-                if std::env::var_os("P2GAME_RAGDOLL_TRACE").is_some() && (l.doll.time / 1.0).floor() != ((l.doll.time - dt) / 1.0).floor() {
+                if ragdoll_trace() && (l.doll.time / 1.0).floor() != ((l.doll.time - dt) / 1.0).floor() {
                     eprintln!("RAGDOLL {} t={:.1} speed {:.0} asleep {} root {:?}", vm.object_name(a), l.doll.time, l.doll.speed, l.frozen, l.doll.root_position().round());
                 }
                 // The actor follows the pelvis (keeps its rotation; the pose is re-expressed).
@@ -234,7 +234,7 @@ impl Ragdolls {
     }
 
     fn start(&self, vm: &mut Vm, host: &GameHost, a: ObjId) {
-        let trace = std::env::var_os("P2GAME_RAGDOLL_TRACE").is_some();
+        let trace = ragdoll_trace();
         let Some(skel) = skeleton_name(vm, a) else {
             if trace {
                 eprintln!("ragdoll: {} has no KParams skeleton", vm.object_name(a));
@@ -337,7 +337,7 @@ struct RagdollHost {
 impl Host for RagdollHost {
     fn native(&self, vm: &mut Vm, call: &NativeCall, args: &mut Vec<Value>) -> Option<uscript::Result<Value>> {
         let me = call.this?;
-        let name = call.name.to_ascii_lowercase();
+        let name = call.lower;
         if !name.starts_with('k') {
             return None;
         }
@@ -348,4 +348,10 @@ impl Host for RagdollHost {
         self.r.live.borrow_mut().remove(&actor);
         self.r.pending.borrow_mut().remove(&actor);
     }
+}
+
+/// `P2GAME_RAGDOLL_TRACE`, read once (checked every frame).
+fn ragdoll_trace() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("P2GAME_RAGDOLL_TRACE").is_some())
 }

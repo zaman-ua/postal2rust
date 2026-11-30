@@ -771,7 +771,7 @@ pub fn load_into_with(game: &mut Game, save: std::sync::Arc<Package>, sidecar_pa
         }
         if let Some((lname, native, elapsed, args)) = sc.latent.get(&name) {
             let args: Vec<Value> = args.iter().map(|a| decode_value(vm, a, &by_name)).collect();
-            vm.objects[*o].exec.latent = Some(uscript::vm::Latent { name: lname.clone(), native: *native, args, elapsed: *elapsed });
+            vm.objects[*o].exec.latent = Some(uscript::vm::Latent { name: lname.clone(), lower: lname.to_ascii_lowercase(), native: *native, args, elapsed: *elapsed });
             st.latents += 1;
         }
     }
@@ -962,7 +962,7 @@ thread_local! {
 pub fn install(dir: Option<PathBuf>) {
     SAVE_DIR.with(|d| *d.borrow_mut() = Some(dir.unwrap_or_else(user_save_dir)));
     crate::host::register_level_hook(|host, vm| {
-        host.ext.borrow_mut().push(Rc::new(SaveHost));
+        host.add_ext(Rc::new(SaveHost));
         // Class defaults name what BeginPlay will spawn (pawn dialog packages); the first frame
         // adds what the live objects reference by then.
         if std::env::var_os("P2GAME_SAVE_NO_WARM").is_none() {
