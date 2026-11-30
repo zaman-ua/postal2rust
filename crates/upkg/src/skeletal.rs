@@ -585,8 +585,10 @@ impl AnalogTrack {
     /// Samples the track at `frame` (0..track_time), interpolating linearly between keys and
     /// wrapping from the last key back to the first when `looping`. Returns (rotation, position).
     pub fn sample(&self, frame: f32, track_time: f32, looping: bool) -> ([f32; 4], [f32; 3]) {
-        let rot = sample_keys(&self.rotations, &self.times, frame, track_time, looping, nlerp, [0.0, 0.0, 0.0, 1.0]);
-        let pos = sample_keys(&self.positions, &self.times, frame, track_time, looping, lerp3, [0.0; 3]);
+        // Rotations and positions share the key times: find the key once when both span them.
+        let at = key_at(&self.times, frame);
+        let rot = sample_keys_at(&self.rotations, &self.times, frame, track_time, looping, nlerp, [0.0, 0.0, 0.0, 1.0], at);
+        let pos = sample_keys_at(&self.positions, &self.times, frame, track_time, looping, lerp3, [0.0; 3], at);
         (rot, pos)
     }
 }
@@ -614,6 +616,36 @@ fn nlerp(a: [f32; 4], b: [f32; 4], t: f32) -> [f32; 4] {
     }
     let len = (q.iter().map(|x| x * x).sum::<f32>()).sqrt().max(1e-12);
     q.map(|x| x / len)
+}
+
+/// Index of the last key at or before `frame` over all of `times`.
+fn key_at(times: &[f32], frame: f32) -> usize {
+    times.partition_point(|&t| t <= frame).saturating_sub(1)
+}
+
+/// [`sample_keys`] with the key index over the full `times` already found (`at`), reused when
+/// `keys` spans all of them (the same index `sample_keys` would compute).
+#[allow(clippy::too_many_arguments)]
+#[inline]
+fn sample_keys_at<T: Copy>(keys: &[T], times: &[f32], frame: f32, track_time: f32, looping: bool, mix: fn(T, T, f32) -> T, default: T, at: usize) -> T {
+    if keys.len() < 2 || keys.len() < times.len() {
+        return sample_keys(keys, times, frame, track_time, looping, mix, default);
+    }
+    let n = times.len();
+    if n < 2 {
+        return keys[0];
+    }
+    let i = at;
+    if i + 1 < n {
+        let (t0, t1) = (times[i], times[i + 1]);
+        let f = if t1 > t0 { ((frame - t0) / (t1 - t0)).clamp(0.0, 1.0) } else { 0.0 };
+        mix(keys[i], keys[i + 1], f)
+    } else if looping && track_time > times[n - 1] {
+        let f = ((frame - times[n - 1]) / (track_time - times[n - 1])).clamp(0.0, 1.0);
+        mix(keys[n - 1], keys[0], f)
+    } else {
+        keys[n - 1]
+    }
 }
 
 fn sample_keys<T: Copy>(keys: &[T], times: &[f32], frame: f32, track_time: f32, looping: bool, mix: fn(T, T, f32) -> T, default: T) -> T {

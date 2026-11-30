@@ -461,6 +461,11 @@ pub struct AnimInstance {
     dirty: bool,
     /// Per-channel sample buffer reused by `evaluate`.
     scratch_sampled: Vec<Option<BoneTransform>>,
+    /// Channel 0's root transform at the end of the last tick, with what it was sampled from
+    /// (set, sequence, frame bits, looping): the next tick's "before" value when the channel
+    /// was not touched in between.
+    /// The `Arc` keeps the set alive, so its address cannot be reused by another one.
+    root_cache: Option<((Arc<Linked>, usize, u32, bool), Option<BoneTransform>)>,
     /// Buffers of the partial pose behind `attachment_transforms`.
     partial_pose: Vec<BoneTransform>,
     partial_world: Vec<Mat4>,
@@ -490,6 +495,7 @@ impl AnimInstance {
             world: vec![Mat4::IDENTITY; n],
             dirty: true,
             scratch_sampled: Vec::new(),
+            root_cache: None,
             partial_pose: Vec::new(),
             partial_world: Vec::new(),
             partial_mask: Vec::new(),
@@ -998,7 +1004,10 @@ impl AnimInstance {
 
     /// Advances all channels by `dt` seconds, emitting events, and updates the pose.
     pub fn tick(&mut self, dt: f32, sink: &mut dyn AnimEventSink) {
-        let root_before = self.channel0_root();
+        let root_before = match self.cached_root() {
+            Some(r) => r,
+            None => self.channel0_root(),
+        };
         let mut wrapped = None;
         let mut changed = false;
         for c in 0..self.channels.len() {
@@ -1014,6 +1023,7 @@ impl AnimInstance {
         }
         // Root motion (channel 0) bookkeeping.
         let root_after = self.channel0_root();
+        self.store_root(root_after);
         // `GetRootLocation/Rotation` read this without evaluating the pose.
         if let Some(r) = root_after {
             self.root_current = r;
@@ -1037,6 +1047,28 @@ impl AnimInstance {
         // matrices (every other mutator marks the pose dirty itself).
         if changed {
             self.dirty = true;
+        }
+    }
+
+    /// What channel 0's root sample depends on: (set, sequence, frame bits, looping).
+    fn cached_root(&self) -> Option<Option<BoneTransform>> {
+        let ((cl, cs, cf, clp), r) = self.root_cache.as_ref()?;
+        let ch = self.channels.first()?;
+        let (l, s) = ch.seq.as_ref()?;
+        (Arc::ptr_eq(cl, l) && (*cs, *cf, *clp) == (*s, ch.frame.to_bits(), ch.looping)).then_some(*r)
+    }
+
+    /// Records channel 0's current root sample (reusing the cached `Arc` when the set is the same).
+    fn store_root(&mut self, root: Option<BoneTransform>) {
+        let Some((l, s, f, lp)) = self.channels.first().and_then(|ch| ch.seq.as_ref().map(|(l, s)| (l, *s, ch.frame.to_bits(), ch.looping))) else {
+            self.root_cache = None;
+            return;
+        };
+        match &mut self.root_cache {
+            Some(((cl, cs, cf, clp), r)) if Arc::ptr_eq(cl, l) => {
+                (*cs, *cf, *clp, *r) = (s, f, lp, root);
+            }
+            c => *c = Some(((l.clone(), s, f, lp), root)),
         }
     }
 
@@ -1081,7 +1113,7 @@ impl AnimInstance {
             }
         }
         // Root motion lock: pin the root to the sequence's first frame.
-        if let Some(r) = self.channel0_root() {
+        if let Some(r) = self.cached_root().unwrap_or_else(|| self.channel0_root()) {
             self.root_current = r;
         } else {
             self.root_current = if n > 0 && !bones.contains(0) {
