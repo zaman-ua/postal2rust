@@ -62,6 +62,12 @@ fn thread_cpu() -> f64 {
     START.get_or_init(Instant::now).elapsed().as_secs_f64()
 }
 
+/// One measured frame (a separate symbol: `valgrind --toggle-collect=tick_bench::bench_tick`).
+#[inline(never)]
+fn bench_tick(game: &mut Game) {
+    game.tick(1.0 / 30.0);
+}
+
 /// Nanoseconds per native call on an empty VM (CPU time).
 fn calibrate(system: &std::path::Path) -> f64 {
     let mut cv = uscript::vm::Vm::new(system).expect("vm");
@@ -81,15 +87,24 @@ fn main() {
     let calib0 = calibrate(&root.join("System"));
     let cfg = BootConfig::load(&root.join("System")).expect("ini");
     let c0 = thread_cpu();
+    // Physics as in the game (main.rs): without it pawns never move and AI keeps re-planning
+    // routes (FindRandomDest dominated the old numbers).
+    if std::env::var_os("P2_BENCH_NO_PHYSICS").is_none() {
+        p2game::host::register_level_hook(p2game::physics::level_hook);
+    }
     let mut world = World::new(cfg).expect("vm");
     let path = world.files.path(&map).cloned().expect("map not found");
     let pkg = Arc::new(upkg::Package::open(&path).expect("open map"));
     let level = world.load_level(pkg);
     let actors = level.actors.len();
     let t_load = thread_cpu() - c0;
-    let mut game = Game::new(world, level, None);
+    // `P2_BENCH_URL="?Game=GameTypes.GameSinglePlayer?SetDay=1"`: the options the windowed game's
+    // scripted runs use (classic week, Monday) instead of the map's default game.
+    let url = std::env::var("P2_BENCH_URL").unwrap_or_default();
+    let game_class = p2game::boot::url_option(&url, "Game");
+    let mut game = Game::new(world, level, game_class.as_deref());
     let c1 = thread_cpu();
-    game.begin_play("");
+    game.begin_play(&url);
     game.drain_log(false);
     let t_begin = thread_cpu() - c1;
     let vm = &mut game.world.vm;
@@ -98,6 +113,14 @@ fn main() {
         println!("vm: {} objects ({cells} slot cells), {} classes", vm.objects.len(), vm.classes.len());
     }
     vm.profile = a.iter().any(|x| x == "--profile");
+    // `P2_BENCH_WARMUP=N`: N untimed frames first (the opening frames re-plan every AI route
+    // and look up every function once; steady play is what the board runs).
+    let warmup: usize = std::env::var("P2_BENCH_WARMUP").ok().and_then(|s| s.parse().ok()).unwrap_or(0);
+    for _ in 0..warmup {
+        game.tick(1.0 / 30.0);
+        game.world.vm.log.clear();
+    }
+    let vm = &mut game.world.vm;
     let (s0, k0, n0) = (vm.steps_total, vm.calls_total, vm.native_calls_total);
     let mut ms = Vec::with_capacity(frames);
     let wall = Instant::now();
@@ -106,7 +129,7 @@ fn main() {
         // Thread CPU time has ~15.6 ms resolution on Windows, so single frames use wall time;
         // the CPU total below is the load-independent figure.
         let f = Instant::now();
-        game.tick(1.0 / 30.0);
+        bench_tick(&mut game);
         ms.push(f.elapsed().as_secs_f64() * 1000.0);
         game.world.vm.log.clear();
     }
@@ -138,6 +161,29 @@ fn main() {
         calls as f64 / total / 1e6
     );
     println!("calibration: {calib0:.1} ns per native call on an empty VM before, {calib:.1} after");
+    // Game state after the run (live actors: class, location, velocity, state): equal between
+    // two builds means an optimisation did not change what the game did.
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut mix = |x: u64| h = (h ^ x).wrapping_mul(0x0100_0000_01b3);
+    for &o in &vm.actors {
+        if vm.objects[o].deleted {
+            continue;
+        }
+        mix(o as u64);
+        mix(vm.objects[o].class as u64);
+        for c in vm.actor_loc(o) {
+            mix(c.to_bits() as u64);
+        }
+        if let Some(v) = vm.get_prop(o, "Velocity") {
+            for c in v.as_vec() {
+                mix(c.to_bits() as u64);
+            }
+        }
+        for b in vm.state_name(o).bytes() {
+            mix(b as u64);
+        }
+    }
+    println!("state hash {h:016x} ({} live actors)", game.live_actors());
     let mut errs: Vec<_> = vm.script_errors.iter().collect();
     errs.sort_by(|a, b| b.1.cmp(a.1));
     println!("script errors: {} distinct", errs.len());
