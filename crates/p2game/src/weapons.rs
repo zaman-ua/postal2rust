@@ -661,9 +661,9 @@ fn canvas_meshes(
     if let Projection::Perspective(p) = &mut *proj {
         p.fov = 2.0 * ((fov_h.to_radians() * 0.5).tan() / aspect).atan();
     }
-    let r = p2anim::rig::rotator_mat(c.rotation);
+    let r = p2anim::space::rotator_mat(c.rotation);
     let swap = |v: Vec3| Vec3::new(v.x, v.z, v.y);
-    *cam_tf = Transform::from_translation(p2anim::rig::to_bevy(c.location)).looking_to(swap(r.x_axis.truncate()).normalize_or_zero(), swap(r.z_axis.truncate()).normalize_or_zero());
+    *cam_tf = Transform::from_translation(p2anim::space::to_bevy(c.location)).looking_to(swap(r.x_axis.truncate()).normalize_or_zero(), swap(r.z_axis.truncate()).normalize_or_zero());
     let cm = c_mat();
     let ci = cm.inverse();
     let lib = &sim.game.host.lib;
@@ -945,9 +945,9 @@ fn fp_weapon(
     }
     // Unreal view: X forward, Z up (the rotator's axes), mapped to Bevy (swap Y/Z). The c_mat swap is
     // a reflection, so the axes are mapped directly rather than decomposing a matrix.
-    let r = p2anim::rig::rotator_mat(c.rotation);
+    let r = p2anim::space::rotator_mat(c.rotation);
     let swap = |v: Vec3| Vec3::new(v.x, v.z, v.y);
-    let pos = p2anim::rig::to_bevy(c.location);
+    let pos = p2anim::space::to_bevy(c.location);
     let fwd = swap(r.x_axis.truncate()).normalize_or_zero();
     let up = swap(r.z_axis.truncate()).normalize_or_zero();
     *cam_tf = Transform::from_translation(pos).looking_to(fwd, up);

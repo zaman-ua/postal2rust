@@ -7,7 +7,7 @@
 //! `TerrainClip` splits terrain triangles along the world BSP planes and keeps only the pieces
 //! in terrain zones (or in solid space, which no camera sees into).
 
-use bevy::math::Vec3;
+use glam::Vec3;
 use upkg::model::Model;
 use upkg::{ObjRef, Package, begin_object};
 

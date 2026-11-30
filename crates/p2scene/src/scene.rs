@@ -4,7 +4,7 @@
 //! Y-up. Swapping Y and Z converts between them (a single reflection fixes handedness), and
 //! everything is scaled from Unreal units to roughly metres.
 
-use bevy::math::{Mat3, Mat4, Vec3};
+use glam::{Mat3, Mat4, Vec3};
 use rayon::prelude::*;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -852,7 +852,7 @@ actor_static_light(&sm_obj, lin, Vec3::from(loc), props.bool("bSpecialLit") == S
                 b.stats.terrains += 1;
                 b.stats.terrain_tris += layers.iter().map(|l| l.mesh.indices.len() / 3).sum::<usize>();
                 terrain.extend(layers);
-                deco.extend(crate::outdoor::build_deco(&mut b, map, &t, terrain_clip.as_ref()));
+                deco.extend(crate::deco::build_deco(&mut b, map, &t, terrain_clip.as_ref()));
             }
             Err(e) => eprintln!("terrain {} failed: {e}", map.name(map.exports[ti].name)),
         }

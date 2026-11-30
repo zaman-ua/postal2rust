@@ -3,7 +3,7 @@
 use super::{Dynamic, MAX_JOINTS};
 use crate::program;
 use crate::shaders::{DYN_FS, DYN_VS};
-use bevy_math::{Mat4, Vec3};
+use glam::{Mat4, Vec3};
 use glow::HasContext;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

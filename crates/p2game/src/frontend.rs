@@ -53,7 +53,7 @@ pub(crate) fn apply_view_shake(vm: &Vm, pc: ObjId, rot: [i32; 3], eye: [f32; 3])
     if so == [0.0; 3] {
         return (rot, eye);
     }
-    let m = p2anim::rig::rotator_mat(rot);
+    let m = p2anim::space::rotator_mat(rot);
     let (x, y, z) = (m.x_axis.truncate(), m.y_axis.truncate(), m.z_axis.truncate());
     let d = x * so[0] + y * so[1] + z * so[2];
     (rot, [eye[0] + d.x, eye[1] + d.y, eye[2] + d.z])

@@ -2,7 +2,7 @@
 
 use super::Dynamic;
 use super::Env;
-use bevy_math::{Mat4, Vec3};
+use glam::{Mat4, Vec3};
 use glow::HasContext;
 
 #[derive(Clone)]

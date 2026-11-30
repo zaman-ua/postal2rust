@@ -1,6 +1,6 @@
 [package]
 name = "p2gles"
-description = "Stage 0: thin OpenGL ES 3.0 map renderer (UE2 style) for POSTAL 2 maps, uses p2view only for build_scene"
+description = "Stage 0: thin OpenGL ES 3.0 map renderer (UE2 style) for POSTAL 2 maps, scene data from p2scene"
 edition.workspace = true
 license.workspace = true
 version.workspace = true
@@ -15,8 +15,8 @@ path = "src/main.rs"
 
 [dependencies]
 upkg.workspace = true
-p2view = { path = "../p2view" }
-bevy_math = "0.19"
+p2scene = { path = "../p2scene" }
+glam = "0.32"
 winit = "0.30"
 glutin = "0.32"
 glutin-winit = "0.5"

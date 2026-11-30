@@ -2,9 +2,9 @@
 
 use crate::program;
 use crate::shaders::{FS, VS};
-use bevy_math::{Mat4, Vec3, Vec4};
+use glam::{Mat4, Vec3, Vec4};
 use glow::HasContext;
-use p2view::scene::{Blend, MeshData, PixelFormat, SceneData};
+use p2scene::scene::{Blend, MeshData, PixelFormat, SceneData};
 use std::collections::HashMap;
 
 const NONE: u32 = u32::MAX;

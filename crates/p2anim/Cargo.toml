@@ -1,6 +1,6 @@
 [package]
 name = "p2anim"
-description = "Bevy viewer for POSTAL 2 skeletal meshes and animations, loading data from the user's own install"
+description = "POSTAL 2 skeletal animation runtime (Bevy-free core) plus an optional Bevy viewer"
 edition.workspace = true
 license.workspace = true
 version.workspace = true
@@ -9,4 +9,14 @@ version.workspace = true
 upkg.workspace = true
 uscript = { path = "../uscript" }
 glam = "0.32"
-bevy = "0.19"
+bevy = { version = "0.19", optional = true }
+
+[features]
+default = []
+# Bevy rig spawning (rig.rs) and the standalone viewer binary.
+bevy = ["dep:bevy"]
+
+[[bin]]
+name = "p2anim"
+path = "src/main.rs"
+required-features = ["bevy"]

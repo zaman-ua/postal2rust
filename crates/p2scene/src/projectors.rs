@@ -4,7 +4,7 @@
 //! BSP polygons facing the projector and inside the box are clipped to it and re-textured
 //! with the projected material, producing decal meshes drawn with a small depth bias.
 
-use bevy::math::{Mat3, Vec3};
+use glam::{Mat3, Vec3};
 use upkg::library::Library;
 use upkg::model::{Model, pf};
 use upkg::{ObjRef, Package, begin_object};

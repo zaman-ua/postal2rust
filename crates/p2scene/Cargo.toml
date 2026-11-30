@@ -1,0 +1,12 @@
+[package]
+name = "p2scene"
+description = "Renderer-independent scene data (BSP, static meshes, terrain, materials, lightmaps) built from POSTAL 2 maps"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+
+[dependencies]
+upkg.workspace = true
+p2collide = { path = "../p2collide" }
+glam = "0.32"
+rayon = "1"

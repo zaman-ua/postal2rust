@@ -2,7 +2,7 @@
 //! draws one mesh per path (skinned, instanced, canvas, particles, grade), then checks glGetError.
 //! Run: `xvfb-run -a cargo run --release -p p2gles --example smoke`
 
-use bevy_math::{Mat4, Vec3};
+use glam::{Mat4, Vec3};
 use glow::HasContext;
 use glutin::config::{Api, ConfigTemplateBuilder, GlConfig};
 use glutin::context::{ContextApi, ContextAttributesBuilder, NotCurrentGlContext, Version};
@@ -43,7 +43,7 @@ impl ApplicationHandler for App {
         d.add_mesh(&gl, 1, &mesh(false));
         d.add_mesh(&gl, 2, &mesh(true));
         let px: Vec<u8> = (0..16 * 16 * 4).map(|i| (i * 7 % 255) as u8).collect();
-        d.add_tex(&gl, 10, &TexIn { width: 16, height: 16, format: p2view::scene::PixelFormat::Rgba8, mips: vec![&px], repeat: true });
+        d.add_tex(&gl, 10, &TexIn { width: 16, height: 16, format: p2scene::scene::PixelFormat::Rgba8, mips: vec![&px], repeat: true });
         let base = Draw { mesh: 1, tex: Some(10), lightmap: Some(10), model: Mat4::from_translation(Vec3::new(0.0, 0.0, -5.0)), joints: None, color: [1.0; 4], blend: Blend::Opaque, cutoff: 0.5, two_sided: false, light: Light::Dynamic, uv: UV_IDENTITY, depth: 5.0, overlay: false };
         let mut draws = vec![base.clone()];
         for l in [Light::Lightmap, Light::Vertex, Light::Unlit, Light::Unlit2x] {

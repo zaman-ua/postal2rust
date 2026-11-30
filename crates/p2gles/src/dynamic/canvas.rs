@@ -2,7 +2,7 @@
 
 use super::Dynamic;
 use crate::program;
-use bevy_math::Mat4;
+use glam::Mat4;
 use glow::HasContext;
 use std::collections::HashMap;
 

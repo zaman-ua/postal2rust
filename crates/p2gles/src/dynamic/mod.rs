@@ -22,7 +22,7 @@ use crate::shaders::{CANVAS_FS, CANVAS_VS, PART_FS, PART_VS};
 use canvas::CanvasProg;
 use glow::HasContext;
 use mesh::{new_mesh, GpuMesh};
-use p2view::scene::PixelFormat;
+use p2scene::scene::PixelFormat;
 use std::collections::HashSet;
 
 /// Maps keyed by the host's ids are looked up several times per draw: no SipHash.

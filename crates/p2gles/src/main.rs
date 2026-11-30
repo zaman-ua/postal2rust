@@ -6,14 +6,14 @@
 
 use p2gles::renderer;
 
-use bevy_math::{Mat4, Vec3};
+use glam::{Mat4, Vec3};
 use glutin::config::{Api, ConfigTemplateBuilder, GlConfig};
 use glutin::context::{ContextApi, ContextAttributesBuilder, NotCurrentGlContext, PossiblyCurrentContext, Version};
 use glutin::display::{GetGlDisplay, GlDisplay};
 use glutin::prelude::*;
 use glutin::surface::{Surface, SwapInterval, WindowSurface};
 use glutin_winit::{DisplayBuilder, GlWindow};
-use p2view::scene::{self, Options};
+use p2scene::scene::{self, Options};
 use raw_window_handle::HasWindowHandle;
 use std::collections::HashSet;
 use std::num::NonZeroU32;

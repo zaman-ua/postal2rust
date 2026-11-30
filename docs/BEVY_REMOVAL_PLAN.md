@@ -35,9 +35,9 @@ Bevy здесь не является физическим движком. `p2ga
 - [ ] Собрать `P2_FEATURES="" P2_PROFILE=dist tools/docker/build.sh arm p2game`. Запустить с `P2GAME_GLES=1`. arm-board нужен для legacy Bevy renderer, не GLES; его исключение само по себе не удаляет Bevy.
 - [ ] Зафиксировать release/dist, target-cpu (сейчас cortex-a55), Mesa, governor, температуру, vsync, длительность прогрева и измерения. Сравнивать только одинаковые настройки.
 - [ ] Записать p50/p95/p99 wall frame time, CPU time, VM/physics/animation, ECS collect, GL draw+swap, main-thread wait, draw calls, RSS/PSS, время загрузки, размер binary. Использовать текущие логи window.rs и gles/frame.rs; добавить недостающие counters без постоянных аллокаций.
-- [ ] Исправить examples/tick_bench.rs: Linux thread_cpu() сейчас возвращает Instant::now().elapsed(), что не измеряет CPU time. Использовать CLOCK_THREAD_CPUTIME_ID; отдельно сохранять wall time.
+- [x] Исправить examples/tick_bench.rs: Linux thread_cpu() сейчас возвращает Instant::now().elapsed(), что не измеряет CPU time. Использовать CLOCK_THREAD_CPUTIME_ID; отдельно сохранять wall time.
 - [ ] A/B существующих переключателей: P2GAME_GLES_THREAD=0, P2GAME_SINGLE_THREADED=none (GLES default all), P2GAME_SERIAL_POSE=1, P2GAME_GLES_BEVY_FULL=1, P2GAME_GLES_SCALE=0.5. Последнее меняет качество, использовать только для диагностики GPU bottleneck. Не отключать physics/ragdoll в итоговом режиме.
-- [ ] Сохранить замеры в docs/perf/ с SHA, platform и командами. Для CPU профиля использовать perf record/report либо существующий sampler, желательно profiling build с теми же оптимизациями.
+- [x] Сохранить замеры в docs/perf/ (первый: docs/perf/2026-11-30-crate-split.md) с SHA, platform и командами. Для CPU профиля использовать perf record/report либо существующий sampler, желательно profiling build с теми же оптимизациями.
 
 Критерий: имеется воспроизводимый baseline. README содержит прежние результаты x86/ARM, но это не замена новым измерениям.
 
@@ -45,9 +45,9 @@ Bevy здесь не является физическим движком. `p2ga
 
 Сначала разделить данные и runtime, не менять визуальный результат.
 
-- [ ] В p2anim/Cargo.toml сделать Bevy optional (например bevy-viewer); gate rig.rs и связанные viewer-only модули, проверить notify_host/character. Viewer binary требует feature. В p2game подключать p2anim без viewer в native режиме.
-- [ ] Из p2view/src/scene.rs выделить p2scene: SceneData, TexData, MatData, geometry, material/lightmap loading и нужные вспомогательные модули. Проверить outdoor/ambient/uvanim/projectors/terrain_clip/zones по реальным зависимостям. Использовать одну совместимую версию glam; сохранить оси, handedness, UU_PER_M и winding.
-- [ ] p2gles/Cargo.toml: заменить p2view на p2scene, bevy_math на glam там, где допустимо; проверить весь crate, включая standalone viewer.
+- [x] В p2anim/Cargo.toml сделать Bevy optional (feature `bevy`; математика в `p2anim::space`) (например bevy-viewer); gate rig.rs и связанные viewer-only модули, проверить notify_host/character. Viewer binary требует feature. В p2game подключать p2anim без viewer в native режиме.
+- [x] Из p2view/src/scene.rs выделить p2scene (scene, terrain_clip, projectors, deco; p2view реэкспортирует): SceneData, TexData, MatData, geometry, material/lightmap loading и нужные вспомогательные модули. Проверить outdoor/ambient/uvanim/projectors/terrain_clip/zones по реальным зависимостям. Использовать одну совместимую версию glam; сохранить оси, handedness, UU_PER_M и winding.
+- [x] p2gles/Cargo.toml: заменить p2view на p2scene, bevy_math на glam там, где допустимо; проверить весь crate, включая standalone viewer.
 - [ ] p2canvas: разделить canvas/eval/font/natives/shell и Bevy render adapter; p2input не должен автоматически включать bevy для core.
 - [ ] p2fx: разделить load/sim/geom/vm/decal/collide и Bevy plugin/render_vm; заменить оставшиеся Bevy math types на glam либо собственные типы, сохранить core semantics.
 - [ ] Проверить p2sound и p2movie default-features: p2view сейчас может транзитивно включать Bevy через p2sound. Оставить audio device feature независимым.

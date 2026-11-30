@@ -5,7 +5,7 @@ A thin OpenGL ES 3.0 renderer for POSTAL 2 maps with UE2-style lighting. It has 
 - the `p2gles` binary, a fly-through viewer of the static world, used for benchmarks;
 - `p2game` with `P2GAME_GLES=1`, which embeds it in the game (`crates/p2game/src/gles/`).
 
-Scene data comes from `p2view::scene::build_scene`; nothing is parsed twice.
+Scene data comes from `p2scene::scene::build_scene`; nothing is parsed twice.
 
 ## Layout
 

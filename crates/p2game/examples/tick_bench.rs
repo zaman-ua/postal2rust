@@ -37,9 +37,29 @@ fn thread_cpu() -> f64 {
     t(k) + t(u)
 }
 
-#[cfg(not(windows))]
+/// CPU time used by this thread, in seconds (`CLOCK_THREAD_CPUTIME_ID`).
+#[cfg(target_os = "linux")]
 fn thread_cpu() -> f64 {
-    Instant::now().elapsed().as_secs_f64()
+    #[repr(C)]
+    struct Timespec {
+        sec: std::ffi::c_long,
+        nsec: std::ffi::c_long,
+    }
+    unsafe extern "C" {
+        fn clock_gettime(clk: i32, tp: *mut Timespec) -> i32;
+    }
+    const CLOCK_THREAD_CPUTIME_ID: i32 = 3;
+    let mut ts = Timespec { sec: 0, nsec: 0 };
+    let r = unsafe { clock_gettime(CLOCK_THREAD_CPUTIME_ID, &mut ts) };
+    assert_eq!(r, 0, "clock_gettime(CLOCK_THREAD_CPUTIME_ID) failed");
+    ts.sec as f64 + ts.nsec as f64 * 1e-9
+}
+
+/// No per-thread CPU clock wired up here: fall back to wall time since the first call.
+#[cfg(not(any(windows, target_os = "linux")))]
+fn thread_cpu() -> f64 {
+    static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    START.get_or_init(Instant::now).elapsed().as_secs_f64()
 }
 
 /// Nanoseconds per native call on an empty VM (CPU time).

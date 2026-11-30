@@ -7,7 +7,8 @@ version.workspace = true
 
 [dependencies]
 upkg.workspace = true
-p2anim = { path = "../p2anim" }
+p2scene = { path = "../p2scene" }
+p2anim = { path = "../p2anim", features = ["bevy"] }
 p2collide = { path = "../p2collide" }
 p2sound = { path = "../p2sound" }
 p2fx = { path = "../p2fx" }

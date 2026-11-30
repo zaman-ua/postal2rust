@@ -4228,12 +4228,12 @@ dependencies = [
 name = "p2gles"
 version = "0.1.0"
 dependencies = [
- "bevy_math",
  "foldhash 0.2.0",
+ "glam",
  "glow",
  "glutin",
  "glutin-winit",
- "p2view",
+ "p2scene",
  "png",
  "raw-window-handle",
  "upkg",
@@ -4291,6 +4291,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "p2scene"
+version = "0.1.0"
+dependencies = [
+ "glam",
+ "p2collide",
+ "rayon",
+ "upkg",
+]
+
+[[package]]
 name = "p2sound"
 version = "0.1.0"
 dependencies = [
@@ -4308,6 +4318,7 @@ dependencies = [
  "p2anim",
  "p2collide",
  "p2fx",
+ "p2scene",
  "p2sound",
  "rayon",
  "upkg",

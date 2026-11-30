@@ -3,9 +3,9 @@
 
 pub mod baked;
 pub mod outdoor;
-pub mod projectors;
-pub mod scene;
+pub use p2scene::projectors;
+pub use p2scene::scene;
 pub mod spawn;
-pub mod terrain_clip;
+pub use p2scene::terrain_clip;
 pub mod uvanim;
 pub mod zones;
