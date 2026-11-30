@@ -47,6 +47,12 @@ impl PhysWorld {
     /// Advances one actor.
     pub fn tick_actor(&mut self, id: ActorId, dt: f32) {
         let a = self.actor(id);
+        // Most of a level: no movement, not a pawn, not turning (nothing below would run;
+        // `phys_rotation` only acts on pawns, rotate-to-desired, fixed-direction spins of moving
+        // physics modes, and PHYS_Rotating).
+        if a.physics == Physics::None && a.pawn.is_none() && !a.rotate_to_desired {
+            return;
+        }
         let physics = a.physics;
         if a.is_pawn() {
             self.update_crouch(id);
@@ -754,7 +760,8 @@ impl PhysWorld {
     /// stands back up when there is room. Sends StartCrouch / EndCrouch(HeightAdjust).
     fn update_crouch(&mut self, id: ActorId) {
         let a = self.actor(id);
-        let Some(p) = a.pawn.clone() else { return };
+        // Every pawn, every frame: read the few fields in place (no PawnInfo copy).
+        let Some(p) = a.pawn.as_ref() else { return };
         let want = p.wants_to_crouch && p.can_crouch && a.physics == Physics::Walking;
         if want == p.is_crouched {
             return;
