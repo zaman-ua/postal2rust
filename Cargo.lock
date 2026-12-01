@@ -4217,6 +4217,7 @@ dependencies = [
  "p2sound",
  "p2view",
  "raw-window-handle",
+ "rayon",
  "upkg",
  "uscript",
  "wgpu",

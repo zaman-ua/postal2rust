@@ -390,7 +390,6 @@ impl World {
     pub fn trace(&self, start: Vec3, end: Vec3, shape: &Shape, flags: TraceFlags) -> Option<Hit> {
         let d = end - start;
         let ext = shape.extent();
-        let qb = Aabb::swept(start, end, ext + Vec3::splat(0.01));
         let (faces, sedges) = shape.features();
         let mut best: Option<Hit> = None;
         let consider = |tri: &[Vec3; 3], src: Source, mat: u32, best: &mut Option<Hit>| {
@@ -420,7 +419,7 @@ impl World {
         }
         if flags.terrain {
             for (k, hf) in self.terrains.iter().enumerate() {
-                hf.for_tris(&qb, |t| consider(&t, Source::Terrain(k as u16), NO_MATERIAL, &mut best));
+                hf.for_tris_along(start, d, ext + Vec3::splat(0.01), |t| consider(&t, Source::Terrain(k as u16), NO_MATERIAL, &mut best));
             }
         }
         // Terrain: the material is the layer with the most weight under the hit point.

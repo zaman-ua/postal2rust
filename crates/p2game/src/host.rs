@@ -340,6 +340,35 @@ fn orthonormal(m: Mat3) -> Mat3 {
     Mat3::from_cols(x, y, x.cross(y))
 }
 
+/// One parent's attachments, ready for their bone transforms to be computed.
+struct AttachPrep {
+    parent: ObjId,
+    world: Mat4,
+    ids: Vec<u64>,
+    moves: Vec<(u64, Mat4)>,
+}
+
+/// The worker pool of the per-actor animation work.
+mod par {
+    use std::sync::OnceLock;
+
+    /// Fewer items than this run on the calling thread: handing them out costs more than it saves.
+    pub const MIN_ITEMS: usize = 24;
+
+    /// `P2GAME_ANIM_THREADS=n` runs the per-actor animation work on n workers (0/1/unset = serial,
+    /// the default). On the PC (0.7 ms of anim per frame) the hand-over cost more than it saved
+    /// (anim 0.70 -> 0.86 ms); the board's A55 does ~6x the work per frame, so it is worth a try there.
+    pub fn pool() -> Option<&'static rayon::ThreadPool> {
+        static POOL: OnceLock<Option<rayon::ThreadPool>> = OnceLock::new();
+        POOL.get_or_init(|| {
+            let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+            let n: usize = std::env::var("P2GAME_ANIM_THREADS").ok().and_then(|s| s.parse().ok()).unwrap_or(0).min(cores);
+            (n >= 2).then(|| rayon::ThreadPoolBuilder::new().num_threads(n).thread_name(|i| format!("p2-anim-{i}")).build().ok()).flatten()
+        })
+        .as_ref()
+    }
+}
+
 impl GameHost {
     pub fn new(lib: Arc<Library>) -> Self {
         Self {
@@ -453,19 +482,37 @@ impl GameHost {
     /// attachments. Call once per frame after the script tick.
     pub fn tick_anims(&self, vm: &mut Vm, dt: f32) {
         let t0 = std::time::Instant::now();
-        let ids: Vec<ObjId> = self.anims.borrow().keys().copied().collect();
         let mut events: Vec<(ObjId, AnimEvent)> = Vec::new();
         {
             let mut m = self.anims.borrow_mut();
-            for a in ids {
-                if vm.objects.get(a).is_none_or(|o| o.deleted) {
-                    m.remove(&a);
-                    continue;
+            m.retain(|a, _| vm.objects.get(*a).is_some_and(|o| !o.deleted));
+            match par::pool().filter(|_| m.len() >= par::MIN_ITEMS) {
+                // Each instance advances on its own (it only reads shared animation data), so the
+                // ticks spread over the worker threads; events keep the map's order either way.
+                Some(pool) => {
+                    use rayon::prelude::*;
+                    let mut items: Vec<(ObjId, &mut AnimInstance)> = m.iter_mut().map(|(a, x)| (*a, &mut x.inst)).collect();
+                    let per_actor: Vec<Vec<AnimEvent>> = pool.install(|| {
+                        items
+                            .par_iter_mut()
+                            .map(|(_, inst)| {
+                                let mut ev = Vec::new();
+                                inst.tick(dt, &mut ev);
+                                ev
+                            })
+                            .collect()
+                    });
+                    for ((a, _), ev) in items.iter().zip(per_actor) {
+                        events.extend(ev.into_iter().map(|e| (*a, e)));
+                    }
                 }
-                let Some(x) = m.get_mut(&a) else { continue };
-                let mut ev: Vec<AnimEvent> = Vec::new();
-                x.inst.tick(dt, &mut ev);
-                events.extend(ev.into_iter().map(|e| (a, e)));
+                None => {
+                    let mut ev: Vec<AnimEvent> = Vec::new();
+                    for (a, x) in m.iter_mut() {
+                        x.inst.tick(dt, &mut ev);
+                        events.extend(ev.drain(..).map(|e| (*a, e)));
+                    }
+                }
             }
         }
         for (a, e) in events {
@@ -725,8 +772,42 @@ impl GameHost {
         let mut ids = Vec::new();
         let mut moves = Vec::new();
         let physics = self.world.borrow().clone();
-        for (_, a) in order {
-            self.place_children(vm, a, &mut ids, &mut moves, physics.as_deref());
+        let Some(pool) = par::pool().filter(|_| order.len() >= par::MIN_ITEMS) else {
+            for (_, a) in order {
+                self.place_children(vm, a, &mut ids, &mut moves, physics.as_deref());
+            }
+            return;
+        };
+        // Parents of one depth do not depend on each other (a child's depth is its parent's plus
+        // one), so their bone transforms are computed together and then applied in order.
+        let mut i = 0;
+        while i < order.len() {
+            let depth = order[i].0;
+            let end = i + order[i..].iter().take_while(|(d, _)| *d == depth).count();
+            let mut preps: Vec<AttachPrep> = order[i..end].iter().filter_map(|&(_, a)| self.prepare_children(vm, a)).collect();
+            i = end;
+            let slot: FastMap<ObjId, usize> = preps.iter().enumerate().map(|(k, p)| (p.parent, k)).collect();
+            {
+                use rayon::prelude::*;
+                let mut m = self.anims.borrow_mut();
+                let mut jobs: Vec<(usize, &mut AnimInstance)> = m.iter_mut().filter_map(|(a, x)| slot.get(a).map(|&k| (k, &mut x.inst))).collect();
+                let ids_of: Vec<&[u64]> = preps.iter().map(|p| p.ids.as_slice()).collect();
+                let done: Vec<(usize, Vec<(u64, Mat4)>)> = pool.install(|| {
+                    jobs.par_iter_mut()
+                        .map(|(k, inst)| {
+                            let mut out = Vec::new();
+                            inst.attachment_transforms_into(ids_of[*k], &mut out);
+                            (*k, out)
+                        })
+                        .collect()
+                });
+                for (k, out) in done {
+                    preps[k].moves = out;
+                }
+            }
+            for p in &preps {
+                self.apply_children(vm, p.world, &p.moves, physics.as_deref());
+            }
         }
     }
 
@@ -736,32 +817,33 @@ impl GameHost {
         self.place_children(vm, parent, &mut Vec::new(), &mut Vec::new(), physics.as_deref());
     }
 
-    /// Moves every actor attached to `a`'s bones to its bone transform.
-    fn place_children(&self, vm: &mut Vm, a: ObjId, ids: &mut Vec<u64>, moves: &mut Vec<(u64, Mat4)>, physics: Option<&dyn Host>) {
-        let world = {
-            let mut m = self.anims.borrow_mut();
-            let Some(x) = m.get_mut(&a) else { return };
-            let world = skel_actor_world(vm, a, x.inst.skeleton.mesh_xform);
-            ids.clear();
-            ids.extend(x.inst.attachments().map(|(id, _)| *id));
-            ids.retain(|&id| {
-                let child = id as ObjId;
-                if vm.objects.get(child).is_none_or(|o| o.deleted)
-                    || vm.field(child, prop!("Base")).and_then(Value::as_obj) != Some(a)
-                {
-                    x.inst.detach_from_bone(id);
-                    Self::remove_attached_actor(vm, a, child);
-                    return false;
-                }
-                // Script may change RelativeLocation/Rotation after attaching (heads do).
-                let (rel_l, rel_r) = attachment_relative(vm, child);
-                x.inst.set_attachment_relative(id, rel_l, rel_r);
-                true
-            });
-            x.inst.attachment_transforms_into(ids, moves);
-            world
-        };
-        for &(id, transform) in moves.iter() {
+    /// The part of [`Self::place_children`] that reads and edits the VM: the parent's world
+    /// transform and the attachments still in place (the others are detached).
+    fn prepare_children(&self, vm: &mut Vm, a: ObjId) -> Option<AttachPrep> {
+        let mut m = self.anims.borrow_mut();
+        let x = m.get_mut(&a)?;
+        let world = skel_actor_world(vm, a, x.inst.skeleton.mesh_xform);
+        let mut ids: Vec<u64> = x.inst.attachments().map(|(id, _)| *id).collect();
+        ids.retain(|&id| {
+            let child = id as ObjId;
+            if vm.objects.get(child).is_none_or(|o| o.deleted)
+                || vm.field(child, prop!("Base")).and_then(Value::as_obj) != Some(a)
+            {
+                x.inst.detach_from_bone(id);
+                Self::remove_attached_actor(vm, a, child);
+                return false;
+            }
+            // Script may change RelativeLocation/Rotation after attaching (heads do).
+            let (rel_l, rel_r) = attachment_relative(vm, child);
+            x.inst.set_attachment_relative(id, rel_l, rel_r);
+            true
+        });
+        Some(AttachPrep { parent: a, world, ids, moves: Vec::new() })
+    }
+
+    /// Writes the children's world Location/Rotation from their bone transforms.
+    fn apply_children(&self, vm: &mut Vm, world: Mat4, moves: &[(u64, Mat4)], physics: Option<&dyn Host>) {
+        for &(id, transform) in moves {
             let child = id as ObjId;
             let w = world * transform;
             let loc = w.w_axis.truncate().to_array();
@@ -775,6 +857,15 @@ impl GameHost {
                 physics.place_bone_attachment(child, loc, rot);
             }
         }
+    }
+
+    /// Moves every actor attached to `a`'s bones to its bone transform.
+    fn place_children(&self, vm: &mut Vm, a: ObjId, _ids: &mut Vec<u64>, moves: &mut Vec<(u64, Mat4)>, physics: Option<&dyn Host>) {
+        let Some(prep) = self.prepare_children(vm, a) else { return };
+        if let Some(x) = self.anims.borrow_mut().get_mut(&a) {
+            x.inst.attachment_transforms_into(&prep.ids, moves);
+        }
+        self.apply_children(vm, prep.world, moves, physics);
     }
 
     /// `FPSGameInfo.BuildPathNodeLists` / `BuildHomeNodeLists`: link the level's PathNodes into
