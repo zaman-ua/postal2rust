@@ -121,6 +121,16 @@ fn automated() -> bool {
         || ["P2GAME_EXEC", "P2GAME_PILOT", "P2GAME_REAL", "P2GAME_SHOTS", "P2GAME_EXIT", "P2GAME_DEMO_GOTO"].iter().any(|v| std::env::var_os(v).is_some())
 }
 
+/// The one resolution the handheld build offers (`arm-board`: the panel is 800x480, every other mode only costs
+/// frame time). `P2GAME_LOCK_RES=WxH` picks another, `P2GAME_LOCK_RES=0` lifts the lock; other builds have none.
+pub(crate) fn locked_res() -> Option<(u32, u32)> {
+    let default = cfg!(feature = "arm-board").then_some("800x480");
+    let v = std::env::var("P2GAME_LOCK_RES").ok();
+    let s = v.as_deref().or(default)?;
+    let (w, h) = s.split_once('x')?;
+    Some((w.parse().ok()?, h.parse().ok()?))
+}
+
 /// Startup state from the saved user ini, then the env overrides (`P2GAME_RES=WxH`,
 /// `P2GAME_FULLSCREEN=1` only when the user has not chosen a window mode, `P2GAME_NOVSYNC=1`,
 /// `P2GAME_FPS_LIMIT=N`). Returns the primary window description.
@@ -150,6 +160,9 @@ pub(crate) fn initial_window(vm: &mut Vm, title: String) -> Window {
             (v.width, v.height) = (w, h);
         }
     }
+    if let Some(r) = locked_res() {
+        (v.width, v.height) = r;
+    }
     if let Some((w, h)) = std::env::var("P2GAME_RES").ok().and_then(|s| s.split_once('x').and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?)))) {
         (v.width, v.height) = (w, h);
     }
@@ -172,7 +185,7 @@ pub(crate) fn initial_window(vm: &mut Vm, title: String) -> Window {
     // Where the user last left the window (position and size), for every windowed launch.
     crate::window_memory::apply_saved(&mut w);
     if let (WindowMode::Windowed, Some((_, _, sw, sh))) = (w.mode, crate::window_memory::saved()) {
-        if std::env::var_os("P2GAME_RES").is_none() {
+        if std::env::var_os("P2GAME_RES").is_none() && locked_res().is_none() {
             (v.width, v.height) = (sw, sh);
         }
     }
@@ -235,10 +248,14 @@ impl uscript::host::Host for SettingsExt {
             "setrenderdeviceogl" | "flush" => return "1".into(),
             "getsupportedresolution" => {
                 let i: usize = rest.rsplit('=').next().and_then(|s| s.trim().parse().ok()).unwrap_or(0);
+                if let Some((w, h)) = locked_res() {
+                    return if i == 0 { format!("{w}x{h}x60x32") } else { String::new() };
+                }
                 return MODES.lock().map(|m| m.get(i).map(|(w, h, r)| format!("{w}x{h}x{r}x32")).unwrap_or_default()).unwrap_or_default();
             }
             "setres" => {
                 let Some((w, h, full)) = parse_setres(rest) else { return String::new() };
+                let (w, h) = locked_res().unwrap_or((w, h));
                 let section = vm.ini_section(VIEWPORT);
                 let (_, borderless) = viewport_mode_flags(vm, &section);
                 let mode = match full {
