@@ -131,6 +131,35 @@ suspect, so the lever is fewer draws: batch characters' sections, instance or me
 cull far/small dynamic objects, merge world chunks. LOD stays (it is free, saves triangles/memory
 bandwidth) but is not the answer by itself.
 
+## 6. Fewer draw calls (done on the PC, board verification pending)
+
+The standalone `p2gles` viewer reproduces the game's world draw counts on the PC with the same
+camera (`p2gles --game DIR --map suburbs-3 --cam 3537,-12296,-4294,YAW,0 --screenshot x.png` prints
+draws/tris): +180°: 632 draws / 153k tris against 535 / 151k in the game, so it is a deterministic
+proxy for world draw counts. `P2GLES_HIST=1` prints a histogram of the baked chunks: of 1953 draw
+records 1310 (67%) have under 200 triangles and carry 15% of the triangles.
+
+1. **Chunk merging** (`p2gles::renderer::merge_small_chunks`, `P2GLES_MERGE_TRIS`, default 400, 0 = off):
+   neighbouring chunks of one material (not blended) are merged 2x2/4x4/8x8/16x16 while their union
+   stays under the triangle budget. World draws / triangles by budget (yaw 200 / 16584 / 32968 / 49352):
+
+   | budget | spawn | +90° | +180° | +270° |
+   |---|---|---|---|---|
+   | 0 (before) | 240 / 97k | 645 / 177k | 632 / 153k | 81 / 32k |
+   | 400 | 250 / 107k | 463 / 181k | 511 / 161k | 101 / 38k |
+   | 1500 | 225 / 136k | 360 / 203k | 450 / 191k | 103 / 55k |
+   | 4000 | 195 / 172k | 299 / 247k | 397 / 260k | 99 / 98k |
+
+   Screenshots at budgets 0 / 400 / 1500 are pixel-identical in all four views. Merging trades some
+   culling precision (spawn and +270° get a few draws and some triangles worse, the heavy views
+   gain 20–45% of the draws). Whether it pays depends on the real per-draw cost: to be measured.
+2. **Tiny rigid props** (`collect.rs`, `P2GAME_MIN_PX`, default 2, 0 = off): rigid dynamic meshes
+   whose bounding sphere has under ~2 px radius (at 480 lines) are not drawn.
+3. **Skeletal LOD** (section 5, `P2GAME_LOD_SCALE`).
+
+Board check (when it is back): `tools/board-views-ab.sh <binary>` runs the four views for base /
+merge / minpx / lod / all / merge1500 and prints p50 per window and draws/tris.
+
 ## How to reproduce
 
 `P2GAME_CAM_LOG=N` prints `CAM@frame: x,y,z,yaw,pitch` every N script frames (the pose of the
