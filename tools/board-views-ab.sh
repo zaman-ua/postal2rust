@@ -4,7 +4,7 @@
 # Configurations (env on the board): base = everything off, then each switch alone, then all on.
 # CONFIGS="base compact all" limits the configurations. Prints the p50 of the 5 s windows of each view plus draws/tris. Needs ../bench-p2rust.sh's ssh setup.
 BIN=${1:?binary name in ~/games/postal2rust on the board}; SECS=${2:-40}
-HOST=root@192.168.8.136; P='3537,-12296,-4294'
+HOST=root@${BOARD_IP:-10.77.0.2}; P='3537,-12296,-4294'
 FR=$(( SECS * 38 ))   # script frames per view at ~38 fps; windows 2.. of each view are the steady ones
 CAMV="1:$P,200,0;$FR:$P,16584,0;$((2*FR)):$P,32968,0;$((3*FR)):$P,49352,0"
 ssh $HOST "cd /home/zaman/games/postal2rust; printf '#!/bin/bash\nexport P2GAME_CAM_AT=\"$CAMV\"\nexec ./$BIN \"\$@\"\n' > camwrap4.sh; chown zaman:zaman camwrap4.sh; chmod +x camwrap4.sh" 2>&1 | grep -v '^#'
