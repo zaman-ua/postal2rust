@@ -52,6 +52,7 @@ fn main() {
         ui(&mut front, &mut game);
         game.world.vm.log.clear();
     }
+    game.world.vm.profile = std::env::args().any(|a| a == "--profile");
     let (s0, k0) = (game.world.vm.steps_total, game.world.vm.calls_total);
     let mut ms = Vec::with_capacity(frames);
     let mut items = 0usize;
@@ -76,6 +77,17 @@ fn main() {
         ui_steps as f64 / frames as f64,
         items as f64 / frames as f64
     );
+    let vm = &game.world.vm;
+    if vm.profile {
+        for (title, m) in [("events", &vm.profile_events), ("natives", &vm.profile_natives)] {
+            let mut v: Vec<_> = m.iter().collect();
+            v.sort_by(|a, b| b.1.1.partial_cmp(&a.1.1).unwrap());
+            println!("top {title} by inclusive wall time (ms per frame):");
+            for (k, (n, secs)) in v.iter().take(14) {
+                println!("  {:>8.3} ms {:>7.1} calls  {k}", secs * 1000.0 / frames as f64, *n as f64 / frames as f64);
+            }
+        }
+    }
     let mut errs: Vec<_> = game.world.vm.script_errors.iter().collect();
     errs.sort_by(|a, b| b.1.cmp(a.1));
     println!("script errors: {} distinct", errs.len());

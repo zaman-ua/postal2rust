@@ -196,6 +196,25 @@ Found and fixed:
 - Parallel per-actor animation work (`P2GAME_ANIM_THREADS=n`, hash-identical): slower on the PC
   (anim 0.70 -> 0.86 ms with 3 workers; hand-over cost), so off by default; a config in the board A/B.
 
+## 9. PGO (profile-guided optimization) for the interpreter
+
+`tools/docker-host/pgo-x86.sh`: builds `tick_bench` + `hud_bench` instrumented (`-Cprofile-generate`), trains on
+suburbs-3 (600 + 300 frames) and estates, merges with `llvm-profdata` (rustup `llvm-tools-preview` inside the
+project's own `.rustup-home`) and rebuilds with `-Cprofile-use`. x86-64 result (same machine, A/B):
+
+| | plain | PGO |
+|---|---|---|
+| `hud_bench` instructions per UI frame (callgrind) | 750.1 M / 300 frames | 644.6 M (-14%) |
+| `tick_bench` instructions per tick (callgrind) | 1154.9 M / 300 frames | 1187.1 M (+2.8%) |
+| `tick_bench` wall ms/frame (3 runs) | 0.681 0.691 0.692 | 0.587 0.594 0.705 (-13% in 2 of 3) |
+| game state hash | 769417601ac1d4f1 | 769417601ac1d4f1 |
+
+Fewer instructions in the UI frame and better layout (more time saved than instructions) in the tick. The x86
+profile also applies to the aarch64 build (`tools/docker-host/build-p2rust-pgo.sh`: no "no profile data" or hash
+mismatch warnings for the hot crates), so the shipped build can use it without running anything on the board;
+a profile collected on the board itself (instrumented aarch64 binary) would match even better. Board check:
+`tools/board-pgo-ab.sh <dir>` (plain and PGO benches, A B B A) and the PGO dist game binary in `board-views-ab.sh`.
+
 ## How to reproduce
 
 `P2GAME_CAM_LOG=N` prints `CAM@frame: x,y,z,yaw,pitch` every N script frames (the pose of the
