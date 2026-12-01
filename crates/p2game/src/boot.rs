@@ -298,6 +298,28 @@ impl Game {
         out
     }
 
+    /// Milliseconds spent in each phase since the previous `lap` (script, anim, then the frame hooks), for naming
+    /// what a slow frame was busy with. `prev` is the caller's state (cumulative counters it saw last time).
+    pub fn lap(&self, prev: &mut Vec<f64>) -> Vec<(String, f64)> {
+        let t = self.host.times.borrow();
+        let names = self.host.frame_hook_names.borrow();
+        let cur: Vec<f64> = [t.script, t.anim].into_iter().chain(t.hooks.iter().copied()).collect();
+        prev.resize(cur.len(), 0.0);
+        let mut out = Vec::new();
+        for (i, c) in cur.iter().enumerate() {
+            // `take_frame_times` resets the counters: a smaller value means the counter restarted.
+            let d = if *c >= prev[i] { c - prev[i] } else { *c };
+            prev[i] = *c;
+            let name = match i {
+                0 => "script".to_string(),
+                1 => "anim".to_string(),
+                _ => names.get(i - 2).cloned().flatten().unwrap_or_else(|| format!("hook{}", i - 2)),
+            };
+            out.push((name, d * 1000.0));
+        }
+        out
+    }
+
     /// Counts (and optionally echoes) VM log lines since the last call.
     pub fn drain_log(&mut self, echo: bool) {
         // Test hook: P2GAME_SCRIPT_LOG=1 echoes script Log() lines in every mode (window runs too).

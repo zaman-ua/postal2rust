@@ -107,6 +107,20 @@ fn main() {
     game.begin_play(&url);
     game.drain_log(false);
     let t_begin = thread_cpu() - c1;
+    // `P2_BENCH_LOAD=N` (with `P2_USER_DIR` holding `Save/SaveN.usa`): load that save before the warm-up, so the
+    // bench runs the state a player actually reached (travel included).
+    if let Some(n) = std::env::var("P2_BENCH_LOAD").ok().and_then(|s| s.parse::<i32>().ok()) {
+        p2game::save::request_load(n);
+        for l in p2game::save::process_requests(&mut game) {
+            println!("load: {l}");
+        }
+        game.drain_log(false);
+        if let Some((map, opts)) = game.take_travel() {
+            println!("load: travel {map}{opts}");
+            game.travel(&map, &opts);
+            game.drain_log(false);
+        }
+    }
     let vm = &mut game.world.vm;
     if a.iter().any(|x| x == "--sizes") {
         let cells: usize = vm.objects.iter().map(|o| o.slots.len()).sum();

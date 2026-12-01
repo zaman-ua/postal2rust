@@ -173,6 +173,8 @@ pub(crate) struct FlyCam {
 
 #[derive(Resource, Default)]
 struct Frames {
+    /// Cumulative game phase counters seen by the slow-frame log (`Game::lap`).
+    lap_prev: Vec<f64>,
     n: u32,
     start: Option<std::time::Instant>,
     last_report: f64,
@@ -1325,6 +1327,19 @@ fn report(
     fr.wall_frames += 1;
     if fr.interactive {
         fr.dts.push(time.delta_secs() * 1000.0);
+    }
+    // Slow frames name what the game was busy with (`P2GAME_HITCH_MS`, default 80, 0 = off): when the phases do
+    // not add up to the frame, the rest was rendering, asset upload or the GL thread.
+    {
+        let lap = sim.game.lap(&mut fr.lap_prev);
+        static HITCH: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
+        let limit = *HITCH.get_or_init(|| std::env::var("P2GAME_HITCH_MS").ok().and_then(|s| s.parse().ok()).unwrap_or(80.0));
+        let dt = time.delta_secs() * 1000.0;
+        if fr.interactive && limit > 0.0 && dt > limit {
+            let sum: f64 = lap.iter().map(|p| p.1).sum();
+            let list = lap.iter().filter(|p| p.1 >= 0.5).map(|(n, ms)| format!("{n} {ms:.1}")).collect::<Vec<_>>().join("  ");
+            println!("hitch: frame {} took {dt:.0} ms, game phases {sum:.1} ms [{list}]", sim.frames);
+        }
     }
     // Load time: the first of 10 consecutive frames under 50 ms after the scene exists counts as
     // the first interactive frame (GPU uploads and pipeline compiles stall the frames before it).
