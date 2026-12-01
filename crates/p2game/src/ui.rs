@@ -59,6 +59,30 @@ pub(crate) fn install(app: &mut App, sim: &mut Sim, game_root: &std::path::Path)
     app.add_plugins(CanvasPlugin { lib, clear: None, bevy_flush: !crate::gles::hud_direct() }).insert_non_send(UiState { front, smoke, shots: Vec::new() });
 }
 
+/// Whole wheel notches to deliver this frame. High-resolution wheels (and touchpads) report many small fractions per
+/// notch; every one of them used to count as a full step, so a light roll ran the weapon selector from end to end.
+/// Fractions now add up across frames, and only whole notches go out (reversing direction drops the remainder).
+fn wheel_steps(scroll: &AccumulatedMouseScroll) -> f32 {
+    thread_local! {
+        static ACC: std::cell::Cell<f32> = const { std::cell::Cell::new(0.0) };
+    }
+    // Pixel deltas (smooth scrolling): about 20 px to a notch.
+    let lines = match scroll.unit {
+        bevy::input::mouse::MouseScrollUnit::Line => scroll.delta.y,
+        bevy::input::mouse::MouseScrollUnit::Pixel => scroll.delta.y / 20.0,
+    };
+    ACC.with(|a| {
+        let mut acc = a.get();
+        if lines != 0.0 && acc * lines < 0.0 {
+            acc = 0.0;
+        }
+        acc += lines;
+        let whole = acc.trunc();
+        a.set(acc - whole);
+        whole
+    })
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn ui_frame(
     mut sim: NonSendMut<Sim>,
@@ -78,7 +102,7 @@ pub(crate) fn ui_frame(
     let _t = crate::window::SysTimer::new("ui_frame");
     let (w, h) = (win.physical_width().max(1) as i32, win.physical_height().max(1) as i32);
     let dt = time.delta_secs().clamp(0.0, 0.2);
-    let mut events = p2input::bevy_map::collect_events(&keys, &mouse, motion.delta, scroll.delta.y, &[]);
+    let mut events = p2input::bevy_map::collect_events(&keys, &mouse, motion.delta, wheel_steps(&scroll), &[]);
     let shift = keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight);
     let mut typed: Vec<char> = keys.get_just_pressed().filter_map(|k| keycode_char(*k, shift)).collect();
     let mut mouse_pos = win.cursor_position().map(|p| (p.x, p.y));
