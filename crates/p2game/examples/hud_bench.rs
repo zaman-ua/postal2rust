@@ -45,6 +45,12 @@ fn main() {
     let mut game = Game::new(world, level, game_class.as_deref());
     game.begin_play(&url);
     game.drain_log(false);
+    // `P2_BENCH_LOAD=N` (with `P2_USER_DIR`): the HUD of a player who has weapons and a fight behind him.
+    if let Some(n) = std::env::var("P2_BENCH_LOAD").ok().and_then(|s| s.parse::<i32>().ok()) {
+        p2game::save::request_load(n);
+        let _ = p2game::save::process_requests(&mut game);
+        game.drain_log(false);
+    }
     let mut front = Frontend::install(&mut game, &root, 800, 480, true);
     let warmup: usize = std::env::var("P2_BENCH_WARMUP").ok().and_then(|s| s.parse().ok()).unwrap_or(300);
     for _ in 0..warmup {

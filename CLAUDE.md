@@ -53,8 +53,8 @@ Rust-хост для оригинального UnrealScript POSTAL 2 (VM, св�
 
 ### Что осталось (по приоритету)
 1. **Скрипты в бою**: 10-16 мс на кадр. Идеи: `render_hidden` (слот-кэш в thread_local, 1,9%), per-frame хуки `ai::level_hook`/`audio::level_hook`,
-   сотни мелких `Tick` (NPCUrethraWeapon/PersonPawn/GainAmmo/Head ≈ 100 вызовов каждый на кадр), HUD-скрипт 18% (можно ли кэшировать
-   draw-list, не ломая анимации HUD), LOD анимации далёких NPC, `ZombiePerimeterCheck` при толпе (нужен воспроизводящий стенд).
+   сотни мелких `Tick` (NPCUrethraWeapon/PersonPawn/GainAmmo/Head ≈ 100 вызовов каждый на кадр), HUD-скрипт 18% в реальной игре (на ПК `hud_bench` с сохранением 21 даёт всего 0,41 мс за кадр UI, ≈2,5 мс на плате:
+   значит, основная доля — открытый селектор оружия и события боя, то есть отложенный пункт выше),, LOD анимации далёких NPC, `ZombiePerimeterCheck` при толпе (нужен воспроизводящий стенд).
 2. **GPU governor**: решить, делать ли постоянным (`run.sh` через `sudo` или systemd-сервис), и проверить на плате A/B (`devfreq`
    `simple_ondemand` 125-800 МГц vs `performance`) в одинаковых условиях.
 3. Проверить на плате ragdoll-оптимизацию в бою (не было драк в последней сессии) и `cleanup_destroyed` (в пилоте 30 fps).
