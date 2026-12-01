@@ -5,7 +5,7 @@
 //! naming the missing function so coverage can grow incrementally.
 
 use crate::Result;
-use crate::vm::{Ty, Value, Vm};
+use crate::vm::{FieldName, Ty, Value, Vm};
 
 type A = Vec<Value>;
 
@@ -309,8 +309,8 @@ fn split_all(s: &str, d: &str) -> Vec<String> {
     s.split(d).map(str::to_string).collect()
 }
 
-fn color_get(v: &Value) -> [(String, i32); 4] {
-    let mut out: [(String, i32); 4] = [("B".into(), 0), ("G".into(), 0), ("R".into(), 0), ("A".into(), 0)];
+fn color_get(v: &Value) -> [(FieldName, i32); 4] {
+    let mut out: [(FieldName, i32); 4] = [("B".into(), 0), ("G".into(), 0), ("R".into(), 0), ("A".into(), 0)];
     if let Value::Struct(f) = v {
         for (k, (n, x)) in f.iter().enumerate().take(4) {
             out[k] = (n.clone(), x.as_int());
@@ -319,7 +319,7 @@ fn color_get(v: &Value) -> [(String, i32); 4] {
     out
 }
 
-fn color_make(c: [(String, i32); 4]) -> Value {
+fn color_make(c: [(FieldName, i32); 4]) -> Value {
     Value::Struct(c.into_iter().map(|(n, x)| (n, Value::Byte(x.clamp(0, 255) as u8))).collect())
 }
 

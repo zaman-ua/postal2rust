@@ -584,7 +584,7 @@ impl WCx<'_> {
     }
 }
 
-fn is_color(fields: &[(String, Ty)]) -> bool {
+fn is_color(fields: &[(uscript::vm::FieldName, Ty)]) -> bool {
     fields.len() == 4 && fields.iter().all(|(_, t)| *t == Ty::Byte) && fields.iter().map(|(n, _)| n.to_ascii_lowercase()).collect::<Vec<_>>() == ["b", "g", "r", "a"]
 }
 

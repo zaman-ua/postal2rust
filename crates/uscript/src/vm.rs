@@ -50,6 +50,9 @@ pub use state::{Latent, PROBE_NAMES, StateFrame, probe_bit};
 /// HashMap with foldhash's fixed-seed hasher: the interpreter's per-statement lookups (locals,
 /// instance variables, functions, states, natives) are on small integer keys, where std's
 /// SipHash cost dominated. Fixed seed, so behaviour is deterministic; nothing iterates these maps.
+/// A struct member name: shared, so copying a struct value (done on every read of one) copies no strings.
+pub type FieldName = Rc<str>;
+
 pub type FastMap<K, V> = HashMap<K, V, foldhash::fast::FixedState>;
 
 /// A script field (class, function, property, ...) identified by loaded-package index and export.
@@ -79,7 +82,7 @@ pub enum Value {
     Resource(String),
     Vector([f32; 3]),
     Rotator([i32; 3]),
-    Struct(Vec<(String, Value)>),
+    Struct(Vec<(FieldName, Value)>),
     Array(Vec<Value>),
     /// An unbound delegate (calls go to the delegate's own declared body).
     Delegate,
@@ -224,7 +227,7 @@ pub enum Ty {
     Class,
     Vector,
     Rotator,
-    Struct(Vec<(String, Ty)>),
+    Struct(Vec<(FieldName, Ty)>),
     Array(Box<Ty>),
     Fixed(Box<Ty>, usize),
     Delegate,
@@ -657,6 +660,13 @@ struct IterState {
     places: Vec<Option<Place>>,
     /// Statement index of the loop body.
     body: usize,
+}
+
+/// A variable slot found through an inline cache: what [`Vm::plain_root`] returns (small, unlike [`Root`]).
+#[derive(Clone, Copy)]
+enum Plain {
+    Local(usize),
+    Inst(ObjId, usize),
 }
 
 enum Root {
@@ -1113,7 +1123,7 @@ impl Vm {
         for c in sp.children(f.export as usize) {
             if let Some(ScriptObject::Property(p)) = &sp.objects[c] {
                 let ty = self.prop_ty(FieldId { pkg: f.pkg, export: c as u32 }, &p.kind, p.array_dim, depth + 1);
-                fields.push((sp.export_name(c).to_string(), ty));
+                fields.push((sp.export_name(c).into(), ty));
             }
         }
         Ty::Struct(fields)
@@ -1523,7 +1533,7 @@ impl Vm {
                     Ty::Fixed(t, _) => (t.as_ref(), Some(p.index as usize)),
                     t => (t, None),
                 };
-                path.push(DefSeg::Field(fields[k].0.clone()));
+                path.push(DefSeg::Field(fields[k].0.to_string()));
                 path.extend(idx.map(DefSeg::Idx));
                 let cv = self.convert_default(pkg, &p.value, fty, path, pending, depth + 1);
                 path.truncate(path.len() - 1 - idx.is_some() as usize);
@@ -1550,7 +1560,7 @@ impl Vm {
         *r = save;
         let mut out = Vec::with_capacity(fields.len());
         for (n, t) in fields {
-            path.push(DefSeg::Field(n.clone()));
+            path.push(DefSeg::Field(n.to_string()));
             let v = self.read_elem(pkg, r, t, path, pending, depth + 1);
             path.pop();
             out.push((n.clone(), v?));
@@ -2378,7 +2388,59 @@ impl Vm {
         ty.cloned()
     }
 
+    /// What [`Vm::read`] returns for a variable with no member or index path.
+    #[inline]
+    fn read_plain(&self, v: &Value, ty: &Ty) -> Value {
+        match v {
+            Value::Void => ty.zero(),
+            Value::Object(Some(o)) if self.objects[*o].deleted => Value::Object(None),
+            v => v.clone(),
+        }
+    }
+
+    /// The slot of a local or instance variable whose inline cache hits (no member or index path).
+    #[inline]
+    fn plain_root(&self, e: &Expr, ctx: Ctx) -> Option<Plain> {
+        match e {
+            Expr::LocalVar(_, ic) | Expr::NativeParm(_, ic) => {
+                let fi = self.frame().fi.as_ref()?;
+                let (key, cached) = (local_ic_key(fi.field), ic.0.get());
+                (key != 0 && cached >> 16 == key).then(|| Plain::Local((cached & 0xFFFF) as usize - 1))
+            }
+            Expr::InstanceVar(_, ic) => {
+                let o = self.ctx_obj(ctx)?;
+                let (cached, class) = (ic.0.get(), self.objects[o].class as u64);
+                (cached >> 32 == class + 1).then(|| Plain::Inst(o, (cached & 0xFFFF_FFFF) as usize))
+            }
+            _ => None,
+        }
+    }
+
+    #[inline]
+    fn read_root(&self, r: &Plain) -> Value {
+        match *r {
+            Plain::Local(i) => {
+                let f = self.frame();
+                self.read_plain(&f.locals[i], &f.fi.as_ref().expect("a plain local has its function").locals[i].2)
+            }
+            Plain::Inst(o, s) => self.read_plain(&self.objects[o].slots[s], &self.classes[self.objects[o].class].slots[s].ty),
+        }
+    }
+
+    #[inline]
+    fn write_root(&mut self, r: &Plain, val: Value) {
+        match *r {
+            Plain::Local(i) => self.frames.last_mut().expect("no active frame").locals[i] = val,
+            Plain::Inst(o, s) => self.objects[o].slots[s] = val,
+        }
+    }
+
     fn eval(&mut self, e: &Expr, ctx: Ctx) -> Result<Value> {
+        // The commonest expressions, a local or instance variable whose inline cache hits, are read
+        // straight from their slot: no `Place` (with its path vector) is built and dropped.
+        if let Some(root) = self.plain_root(e, ctx) {
+            return Ok(self.read_root(&root));
+        }
         match e {
             Expr::LocalVar(..)
             | Expr::NativeParm(..)

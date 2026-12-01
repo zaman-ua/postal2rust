@@ -366,7 +366,7 @@ impl Cx<'_> {
             let mut r = Reader::new(raw);
             if let Ok(props) = upkg::read_properties(&mut r, self.map) {
                 if r.remaining() == 0 && props.0.iter().all(|p| fields.iter().any(|(n, _)| n.eq_ignore_ascii_case(&p.name))) {
-                    let mut out: Vec<(String, Value)> = fields.iter().map(|(n, t)| (n.clone(), t.zero())).collect();
+                    let mut out: Vec<(uscript::vm::FieldName, Value)> = fields.iter().map(|(n, t)| (n.clone(), t.zero())).collect();
                     for p in &props.0 {
                         let k = out.iter().position(|(n, _)| n.eq_ignore_ascii_case(&p.name))?;
                         let ft = fields[k].1.clone();
@@ -426,7 +426,7 @@ impl Cx<'_> {
                 let tagged = if depth > 0 { upkg::read_properties(r, self.map).ok() } else { None };
                 if let Some(props) = tagged {
                     if props.0.iter().all(|p| fs.iter().any(|(n, _)| n.eq_ignore_ascii_case(&p.name))) {
-                        let mut out: Vec<(String, Value)> = fs.iter().map(|(n, t)| (n.clone(), t.zero())).collect();
+                        let mut out: Vec<(uscript::vm::FieldName, Value)> = fs.iter().map(|(n, t)| (n.clone(), t.zero())).collect();
                         let mut ok = true;
                         for p in &props.0 {
                             let k = out.iter().position(|(n, _)| n.eq_ignore_ascii_case(&p.name)).unwrap();

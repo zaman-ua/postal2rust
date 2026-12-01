@@ -256,6 +256,13 @@ Cost: copying the visible indices each frame (~2 MB at 180k triangles). Board: `
 | line sweeps: plane + edge prefilter (`sweep_core`, bit-identical on 200k random cases incl. near-edge lines) | `trace_bench`, 40k sight-like lines on suburbs-3 | 8.1-8.3 -> 6.5-7.0 us per trace (-17%), same checksum |
 | terrain traces: band of cells (section 8) | windowed bench, `ai` hook | 0.40 -> 0.20 ms |
 
+Interpreter (same bench, callgrind; state hash unchanged, save round-trip output identical to before):
+- variables with a hitting inline cache are read straight from their slot, no `Place` built (tick -2.4%, UI frame -7.4%);
+- struct member names are `Rc<str>` (`FieldName`): reading a struct value copied every name `String` (4.3 M string
+  allocations per 300 ticks, mostly colour structs in the HUD): UI frame a further -3.5%.
+  Together: tick 1387.5 M -> 1352.3 M (-2.5%), UI frame 731.2 M -> 653.6 M (-10.6%).
+- Tried and dropped: the same fast path for assignments and ++/-- (+2..4%: it bloats the hot `eval_value`).
+
 Tried and dropped: splitting `Vm::place` into a small hot function and a cold one (+-0.3%, PGO already lays code out);
 parallel per-actor animation on the PC (slower, kept behind `P2GAME_ANIM_THREADS`).
 

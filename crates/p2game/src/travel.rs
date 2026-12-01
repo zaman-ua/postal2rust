@@ -101,7 +101,7 @@ fn encode(v: &Value, ids: &[ObjId]) -> Value {
 
 fn decode(v: &Value, ids: &[Option<ObjId>]) -> Value {
     match v {
-        Value::Struct(f) if f.len() == 1 && f[0].0 == REF_TAG => Value::Object(ids.get(f[0].1.as_int() as usize).copied().flatten()),
+        Value::Struct(f) if f.len() == 1 && &*f[0].0 == REF_TAG => Value::Object(ids.get(f[0].1.as_int() as usize).copied().flatten()),
         Value::Array(a) => Value::Array(a.iter().map(|x| decode(x, ids)).collect()),
         Value::Struct(f) => Value::Struct(f.iter().map(|(k, x)| (k.clone(), decode(x, ids))).collect()),
         other => other.clone(),
