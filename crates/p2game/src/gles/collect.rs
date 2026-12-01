@@ -189,6 +189,13 @@ fn shading(mat: &Material, mesh: &Mesh) -> (Blend, f32, Light, [f32; 4]) {
     (blend, cutoff, light, srgb(base.base_color))
 }
 
+/// Rigid dynamic meshes whose bounding sphere covers less than this much of the half screen height are
+/// skipped: `P2GAME_MIN_PX` pixels of radius at 480 lines (default 2, 0 = draw everything).
+fn min_screen_radius() -> f32 {
+    static R: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
+    *R.get_or_init(|| std::env::var("P2GAME_MIN_PX").ok().and_then(|s| s.parse::<f32>().ok()).unwrap_or(2.0) / 240.0)
+}
+
 impl SceneMeshes<'_, '_> {
     /// Adds every visible mesh entity outside the baked world to the passes of the cameras that see
     /// it, uploading what they need.
@@ -223,6 +230,8 @@ impl SceneMeshes<'_, '_> {
                 let dist = (center - cam.pos).length();
                 if range.is_some_and(|r| dist > r.end_margin.end)
                     || radius.is_some_and(|r| !cam.view.sees_at_distance(center, r, dist))
+                    // Rigid props a couple of pixels across are not worth a draw call.
+                    || (skin.is_none() && radius.is_some_and(|r| cam.view.screen_radius(r, dist) < min_screen_radius()))
                 {
                     return None;
                 }

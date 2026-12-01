@@ -84,6 +84,44 @@ pub struct Options {
     pub skip_exports: std::collections::HashSet<usize>,
 }
 
+/// Default triangle budget of [`merge_small_chunks`]; `P2GLES_MERGE_TRIS=0` turns merging off.
+const MERGE_TRIS: usize = 400;
+
+/// Merges neighbouring chunks of the same material while their union stays small: a cell holds a
+/// sliver of most materials (two thirds of the chunks of suburbs-3 have under 200 triangles and
+/// carry 15% of them), and every draw call costs the CPU about as much as a few thousand
+/// triangles do. Cells are grouped 2x2, then 4x4, 8x8 and 16x16. Blended chunks are left alone:
+/// they are sorted by their centre.
+fn merge_small_chunks(mut cur: HashMap<(Key, i32, i32), Chunk>, budget: usize) -> HashMap<(Key, i32, i32), Chunk> {
+    if budget == 0 {
+        return cur;
+    }
+    for f in [2, 4, 8, 16] {
+        let mut groups: HashMap<(Key, i32, i32), Vec<(Key, i32, i32)>> = HashMap::new();
+        for k in cur.keys().filter(|k| k.0.pass != Pass::Blended) {
+            groups.entry((k.0, k.1.div_euclid(f), k.2.div_euclid(f))).or_default().push(*k);
+        }
+        for (_, mut members) in groups {
+            if members.len() < 2 || members.iter().map(|m| cur[m].idx.len() / 3).sum::<usize>() > budget {
+                continue;
+            }
+            members.sort_by_key(|m| (m.1, m.2));
+            let first = members[0];
+            let mut base = cur.remove(&first).unwrap();
+            for m in &members[1..] {
+                let c = cur.remove(m).unwrap();
+                let off = base.verts.len() as u32;
+                base.verts.extend(c.verts);
+                base.idx.extend(c.idx.iter().map(|i| i + off));
+                base.lo = base.lo.min(c.lo);
+                base.hi = base.hi.max(c.hi);
+            }
+            cur.insert(first, base);
+        }
+    }
+    cur
+}
+
 struct Baker {
     chunks: HashMap<(Key, i32, i32), Chunk>,
     cell: f32,
@@ -358,7 +396,9 @@ impl Renderer {
             }
 
             // ------------- finalise buffers -------------
-            let mut keys: Vec<_> = baker.chunks.into_iter().collect();
+            let budget = std::env::var("P2GLES_MERGE_TRIS").ok().and_then(|v| v.parse().ok()).unwrap_or(MERGE_TRIS);
+            let chunks = merge_small_chunks(baker.chunks, budget);
+            let mut keys: Vec<_> = chunks.into_iter().collect();
             keys.sort_by_key(|((k, cx, cz), _)| (k.pass as u8, k.order, k.tex, k.lm, k.alpha_map, k.blend, k.two_sided, k.mode, *cx, *cz));
             let mut verts: Vec<V> = Vec::new();
             let mut idx: Vec<u32> = Vec::new();
@@ -374,6 +414,17 @@ impl Renderer {
                 idx.extend(ch.idx.iter().map(|i| i + base));
                 total_tris += ch.idx.len() as u64 / 3;
                 draws.push(Draw { key, first, count: ch.idx.len() as i32, vmin: base, vmax: base + ch.verts.len() as u32 - 1, lo: ch.lo, hi: ch.hi, centre: (ch.lo + ch.hi) * 0.5 });
+            }
+            if std::env::var_os("P2GLES_HIST").is_some() {
+                let mut h = [0usize; 6];
+                let mut t = [0u64; 6];
+                for d in &draws {
+                    let tris = d.count as u64 / 3;
+                    let b = [50, 200, 800, 3000, 12000].iter().filter(|&&e| tris >= e).count();
+                    h[b] += 1;
+                    t[b] += tris;
+                }
+                println!("hist: draw records by triangles <50 {}({}t)  <200 {}({}t)  <800 {}({}t)  <3000 {}({}t)  <12000 {}({}t)  more {}({}t)", h[0], t[0], h[1], t[1], h[2], t[2], h[3], t[3], h[4], t[4], h[5], t[5]);
             }
             let mut order: [Vec<usize>; 4] = Default::default();
             for (i, d) in draws.iter().enumerate() {
@@ -764,5 +815,48 @@ mod tests {
             // Texture coordinates follow the positions.
             assert!(out.iter().flatten().all(|q| (q.uv[0] - q.pos[0]).abs() < 1e-3 && (q.uv[1] - q.pos[2]).abs() < 1e-3));
         }
+    }
+}
+
+#[cfg(test)]
+mod merge_tests {
+    use super::*;
+
+    fn key(tex: u32, pass: Pass) -> Key {
+        Key { tex, lm: NONE, alpha_map: NONE, blend: 0, two_sided: false, mode: 0, pass, order: 0 }
+    }
+
+    fn chunk(tris: usize, at: f32) -> Chunk {
+        let v = V { pos: [at, 0.0, 0.0], uv: [0.0; 2], uv2: [0.0; 2], col: [0; 4] };
+        Chunk { verts: vec![v; 3], idx: (0..tris * 3).map(|i| (i % 3) as u32).collect(), lo: Vec3::new(at, 0.0, 0.0), hi: Vec3::new(at, 0.0, 0.0) }
+    }
+
+    #[test]
+    fn small_neighbours_of_one_material_merge() {
+        let mut m = HashMap::new();
+        m.insert((key(1, Pass::Opaque), 0, 0), chunk(10, 0.0));
+        m.insert((key(1, Pass::Opaque), 1, 0), chunk(20, 50.0));
+        m.insert((key(2, Pass::Opaque), 1, 0), chunk(5, 50.0)); // another material stays apart
+        m.insert((key(1, Pass::Blended), 0, 0), chunk(5, 0.0)); // blended is never merged
+        m.insert((key(1, Pass::Blended), 1, 0), chunk(5, 50.0));
+        let out = merge_small_chunks(m, 400);
+        assert_eq!(out.len(), 4);
+        let merged = &out[&(key(1, Pass::Opaque), 0, 0)];
+        assert_eq!(merged.idx.len() / 3, 30);
+        assert_eq!(merged.verts.len(), 6);
+        assert!(merged.idx.iter().all(|&i| (i as usize) < merged.verts.len()));
+        assert_eq!((merged.lo.x, merged.hi.x), (0.0, 50.0));
+    }
+
+    #[test]
+    fn big_groups_and_a_zero_budget_stay_split() {
+        let mut m = HashMap::new();
+        m.insert((key(1, Pass::Opaque), 0, 0), chunk(300, 0.0));
+        m.insert((key(1, Pass::Opaque), 1, 0), chunk(300, 50.0));
+        assert_eq!(merge_small_chunks(m, 400).len(), 2);
+        let mut m = HashMap::new();
+        m.insert((key(1, Pass::Opaque), 0, 0), chunk(1, 0.0));
+        m.insert((key(1, Pass::Opaque), 1, 0), chunk(1, 50.0));
+        assert_eq!(merge_small_chunks(m, 0).len(), 2);
     }
 }
