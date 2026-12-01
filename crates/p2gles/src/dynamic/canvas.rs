@@ -75,6 +75,10 @@ impl Dynamic {
         let (w, h) = (size.0 as f32, size.1 as f32);
         let vp = Mat4::orthographic_rh_gl(-w * 0.5, w * 0.5, -h * 0.5, h * 0.5, -1000.0, 1000.0);
         let c = &self.canvas;
+        // The uniform locations are looked up once per frame, and a uniform or texture is only set when it
+        // differs from the previous batch's (HUD and menu batches mostly share most of them): on the board
+        // every upload costs the driver far more than the comparison.
+        let (l_tint, l_slot, l_xu, l_xv, l_kinds, l_ops, l_params) = (c.loc["uTint"].as_ref(), c.loc["uSlotColor[0]"].as_ref(), c.loc["uXu[0]"].as_ref(), c.loc["uXv[0]"].as_ref(), c.loc["uKinds"].as_ref(), c.loc["uOps"].as_ref(), c.loc["uParams"].as_ref());
         unsafe {
             gl.disable(glow::DEPTH_TEST);
             gl.disable(glow::CULL_FACE);
@@ -82,36 +86,73 @@ impl Dynamic {
             gl.use_program(Some(c.p));
             gl.uniform_matrix_4_f32_slice(c.loc["uVP"].as_ref(), false, &vp.to_cols_array());
             let mut cur_vao = None;
+            let mut cur_blend: Option<CanvasBlend> = None;
+            let mut cur_tex: [Option<Option<u64>>; 3] = [None; 3];
+            let (mut tint, mut slot, mut xu, mut xv): (Option<[f32; 4]>, Option<[[f32; 4]; 3]>, Option<[[f32; 4]; 3]>, Option<[[f32; 4]; 3]>) = (None, None, None, None);
+            let (mut kinds, mut ops, mut params): (Option<[i32; 3]>, Option<[i32; 4]>, Option<[f32; 2]>) = (None, None, None);
+            let flat = |a: &[[f32; 4]; 3]| -> [f32; 12] {
+                let mut o = [0.0; 12];
+                for (i, v) in a.iter().enumerate() {
+                    o[i * 4..i * 4 + 4].copy_from_slice(v);
+                }
+                o
+            };
             for d in draws {
                 let Some(m) = self.meshes.get(&d.mesh) else { continue };
-                match d.blend {
-                    CanvasBlend::Opaque => gl.disable(glow::BLEND),
-                    b => {
-                        gl.enable(glow::BLEND);
-                        let (s, t) = match b {
-                            CanvasBlend::Alpha => (glow::SRC_ALPHA, glow::ONE_MINUS_SRC_ALPHA),
-                            CanvasBlend::Translucent => (glow::ONE, glow::ONE_MINUS_SRC_COLOR),
-                            CanvasBlend::Modulate => (glow::DST_COLOR, glow::SRC_COLOR),
-                            CanvasBlend::AlphaModulate => (glow::ONE, glow::ONE_MINUS_SRC_ALPHA),
-                            CanvasBlend::Darken => (glow::ZERO, glow::ONE_MINUS_SRC_COLOR),
-                            CanvasBlend::Brighten => (glow::ONE, glow::ONE),
-                            _ => (glow::ZERO, glow::ONE),
-                        };
-                        gl.blend_func(s, t);
+                if cur_blend != Some(d.blend) {
+                    cur_blend = Some(d.blend);
+                    match d.blend {
+                        CanvasBlend::Opaque => gl.disable(glow::BLEND),
+                        b => {
+                            gl.enable(glow::BLEND);
+                            let (s, t) = match b {
+                                CanvasBlend::Alpha => (glow::SRC_ALPHA, glow::ONE_MINUS_SRC_ALPHA),
+                                CanvasBlend::Translucent => (glow::ONE, glow::ONE_MINUS_SRC_COLOR),
+                                CanvasBlend::Modulate => (glow::DST_COLOR, glow::SRC_COLOR),
+                                CanvasBlend::AlphaModulate => (glow::ONE, glow::ONE_MINUS_SRC_ALPHA),
+                                CanvasBlend::Darken => (glow::ZERO, glow::ONE_MINUS_SRC_COLOR),
+                                CanvasBlend::Brighten => (glow::ONE, glow::ONE),
+                                _ => (glow::ZERO, glow::ONE),
+                            };
+                            gl.blend_func(s, t);
+                        }
                     }
                 }
                 for (unit, tex) in d.tex.iter().enumerate() {
-                    gl.active_texture(glow::TEXTURE0 + unit as u32);
-                    gl.bind_texture(glow::TEXTURE_2D, Some(tex.and_then(|t| self.textures.get(&t).copied()).unwrap_or(self.white)));
+                    if cur_tex[unit] != Some(*tex) {
+                        cur_tex[unit] = Some(*tex);
+                        gl.active_texture(glow::TEXTURE0 + unit as u32);
+                        gl.bind_texture(glow::TEXTURE_2D, Some(tex.and_then(|t| self.textures.get(&t).copied()).unwrap_or(self.white)));
+                    }
                 }
-                gl.uniform_4_f32_slice(c.loc["uTint"].as_ref(), &d.tint);
-                let flat = |a: &[[f32; 4]; 3]| -> Vec<f32> { a.iter().flatten().copied().collect() };
-                gl.uniform_4_f32_slice(c.loc["uSlotColor[0]"].as_ref(), &flat(&d.slot_color));
-                gl.uniform_4_f32_slice(c.loc["uXu[0]"].as_ref(), &flat(&d.xu));
-                gl.uniform_4_f32_slice(c.loc["uXv[0]"].as_ref(), &flat(&d.xv));
-                gl.uniform_3_i32_slice(c.loc["uKinds"].as_ref(), &d.kinds);
-                gl.uniform_4_i32_slice(c.loc["uOps"].as_ref(), &d.ops);
-                gl.uniform_4_f32(c.loc["uParams"].as_ref(), d.modulate, d.alpha_test, 0.0, 0.0);
+                if tint != Some(d.tint) {
+                    tint = Some(d.tint);
+                    gl.uniform_4_f32_slice(l_tint, &d.tint);
+                }
+                if slot != Some(d.slot_color) {
+                    slot = Some(d.slot_color);
+                    gl.uniform_4_f32_slice(l_slot, &flat(&d.slot_color));
+                }
+                if xu != Some(d.xu) {
+                    xu = Some(d.xu);
+                    gl.uniform_4_f32_slice(l_xu, &flat(&d.xu));
+                }
+                if xv != Some(d.xv) {
+                    xv = Some(d.xv);
+                    gl.uniform_4_f32_slice(l_xv, &flat(&d.xv));
+                }
+                if kinds != Some(d.kinds) {
+                    kinds = Some(d.kinds);
+                    gl.uniform_3_i32_slice(l_kinds, &d.kinds);
+                }
+                if ops != Some(d.ops) {
+                    ops = Some(d.ops);
+                    gl.uniform_4_i32_slice(l_ops, &d.ops);
+                }
+                if params != Some([d.modulate, d.alpha_test]) {
+                    params = Some([d.modulate, d.alpha_test]);
+                    gl.uniform_4_f32(l_params, d.modulate, d.alpha_test, 0.0, 0.0);
+                }
                 if cur_vao != Some(d.mesh) {
                     gl.bind_vertex_array(Some(m.vao));
                     cur_vao = Some(d.mesh);

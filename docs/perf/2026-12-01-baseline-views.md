@@ -266,6 +266,14 @@ Interpreter (same bench, callgrind; state hash unchanged, save round-trip output
 Tried and dropped: splitting `Vm::place` into a small hot function and a cold one (+-0.3%, PGO already lays code out);
 parallel per-actor animation on the PC (slower, kept behind `P2GAME_ANIM_THREADS`).
 
+## 12. HUD / menu batches: state caching in `render_canvas`
+
+Each canvas batch uploaded seven uniforms (three through temporary `Vec`s, all through string-keyed `HashMap` lookups) and
+rebound three textures, whether or not they had changed; the GL thread's HUD phase was ~2 ms for 8 draws (section 4), and
+menus have hundreds of batches. Locations are now resolved once per frame and uniforms, textures and blend state are set
+only when they differ from the previous batch. Windowed game on the PC: the HUD is pixel-identical apart from the animated
+heart icon (which differs between runs of the same binary as well). Board effect to be measured (`P2GAME_GLES_PHASES=1`, `hud`).
+
 ## How to reproduce
 
 `P2GAME_CAM_LOG=N` prints `CAM@frame: x,y,z,yaw,pitch` every N script frames (the pose of the
