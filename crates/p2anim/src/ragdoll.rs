@@ -435,6 +435,10 @@ pub struct Ragdoll {
     /// Seconds the doll has stayed under the sleep speed without a break.
     pub still: f32,
     contacts: Vec<Contact>,
+    /// Spheres (in body order) the first contact pass of this substep found touching something: the later passes
+    /// only ask the world about these (a sphere in the clear stays clear after a joint correction of a fraction of a
+    /// unit, and the next substep asks again).
+    touched: Vec<bool>,
 }
 
 /// Physics substep (s). XPBD is stable with one or two iterations at a small substep.
@@ -617,7 +621,7 @@ impl Ragdoll {
                 }
             }
         }
-        Self { bodies, owner, death_world: world, mesh_to_world, gravity: Vec3::new(0.0, 0.0, -1300.0), damping: 0.1, iterations: 2, friction: 0.8, time: 0.0, age: 0.0, speed: 0.0, speed_avg: 1000.0, still: 0.0, contacts: Vec::new() }
+        Self { bodies, owner, death_world: world, mesh_to_world, gravity: Vec3::new(0.0, 0.0, -1300.0), damping: 0.1, iterations: 2, friction: 0.8, time: 0.0, age: 0.0, speed: 0.0, speed_avg: 1000.0, still: 0.0, contacts: Vec::new(), touched: Vec::new() }
     }
 
     /// World position of the bone origin of the body owning `bone`, for probes.
@@ -700,7 +704,8 @@ impl Ragdoll {
         if self.bodies.is_empty() || dt <= 0.0 {
             return;
         }
-        let steps = ((dt / SUBSTEP).ceil() as usize).clamp(1, 16);
+        // At 30 fps that is 8 substeps; a slower frame keeps 8 (a longer substep) instead of paying more while already late.
+        let steps = ((dt / SUBSTEP).ceil() as usize).clamp(1, 8);
         let h = dt / steps as f32;
         // Karma-style settling: a slow doll gets strong damping so residual motion dies out
         // (Karma also damps and auto-disables slow bodies).
@@ -854,8 +859,18 @@ impl Ragdoll {
     }
 
     fn solve_contacts(&mut self, world: &mut dyn RagdollWorld, first: bool) {
+        let mut k = 0;
         for bi in 0..self.bodies.len() {
             for si in 0..self.bodies[bi].spheres.len() {
+                let idx = k;
+                k += 1;
+                if first {
+                    if self.touched.len() <= idx {
+                        self.touched.resize(idx + 1, true);
+                    }
+                } else if !self.touched.get(idx).copied().unwrap_or(true) {
+                    continue;
+                }
                 let b = &self.bodies[bi];
                 let (s, r) = b.spheres[si];
                 let rs = b.q * s;
@@ -880,6 +895,9 @@ impl Ragdoll {
                             hit = Some((n, d));
                         }
                     }
+                }
+                if first {
+                    self.touched[idx] = hit.is_some();
                 }
                 let Some((n, d)) = hit else { continue };
                 let d = d.min(MAX_PUSH);
