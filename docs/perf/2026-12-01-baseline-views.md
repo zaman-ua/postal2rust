@@ -174,6 +174,28 @@ board log), 1595 script statements and 12 canvas items per frame, 2.5 M instruct
 `Library::package`, `CanvasContext::font`, SipHash) ~1–2% in total. No cheap win left in the host
 side; only a faster VM or fewer script statements would move it.
 
+## 8. The windowed game on the PC (main-thread test bed) and what it found
+
+`tools/pc-windowed-ab.sh` (+ `tools/docker-host/`): the x86-64 windowed build runs in Docker under Xvfb
+with Mesa software GL. The GPU is slow software rendering, so only the main thread is meaningful; the
+scene is the board's (suburbs-3 spawn, 286 draws / 106k tris). Main thread per frame on the PC:
+game 2.2 ms (script 0.65, anim 0.7, physics 0.35, ai 0.4), systems: ui_frame 0.68, post_update 0.44,
+pre_update 0.23, dyn_meshes 0.23, pose_rigs 0.08: ~4.0 ms, ~6x less than on the A55 (26 ms) with the
+same shape. `perf` works in a `--privileged` container (frame pointers kept). On-CPU profile of the main
+thread: `game.tick` 50% (`tick_anims` 34% including the frame hooks: ai 9.7%, physics 8.5%,
+`update_attachments` 5.6%), `ui_frame` 15.7%, `dyn_meshes` 5.8%, `draw_frame` 3.9%, `pose_rigs` 2.1%;
+by crate uscript 26%, p2collide 10.7%, bevy_ecs 6%, hashing 0.4%, getenv 0.3%, Bevy transform
+(`mark_dirty_trees`) 1.8%. Bevy itself is a small part of the main thread on this scene.
+
+Found and fixed:
+- Terrain traces walked every grid cell of the box around the sweep (`Heightfield::for_tris` on the
+  sweep's AABB). The AI's occlusion checks (camera to every visible pawn, windowed only, so invisible to
+  `tick_bench`) are long diagonal lines: `for_tris_along` visits only the band of cells along the sweep, in
+  the same order (randomized test against the old walk). `ai` hook 0.38–0.43 -> 0.20–0.21 ms,
+  main thread 4.0–4.1 -> 3.86–3.88 ms (-5%), game state hash unchanged.
+- Parallel per-actor animation work (`P2GAME_ANIM_THREADS=n`, hash-identical): slower on the PC
+  (anim 0.70 -> 0.86 ms with 3 workers; hand-over cost), so off by default; a config in the board A/B.
+
 ## How to reproduce
 
 `P2GAME_CAM_LOG=N` prints `CAM@frame: x,y,z,yaw,pitch` every N script frames (the pose of the
