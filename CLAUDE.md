@@ -32,7 +32,9 @@ Rust-хост для оригинального UnrealScript POSTAL 2 (VM, св�
 
 ```
 docker run --rm -v $PWD:/w debian:trixie /w/build-p2rust-fp.sh          # release, --features arm-board, ~3 мин
-docker run --rm -e P2_PROFILE=dist -v $PWD:/w debian:trixie /w/build-p2rust-fp.sh   # fat LTO, ~15 мин, для финальных цифр и поставки
+docker run --rm -e P2_PROFILE=dist -v $PWD:/w debian:trixie /w/build-p2rust-fp.sh   # fat LTO, ~12 мин (+1.5 мин apt), для финальных цифр и поставки
+# быстрее на ~1.5 мин: образ p2-arm-builder уже содержит apt-пакеты (один раз: docker build -t p2-arm-builder arm-builder-image из ../)
+docker run --rm -e P2_PROFILE=dist -v $PWD:/w p2-arm-builder /w/build-p2rust-fast.sh
 docker run --rm -e P2_PROFILE=dist -e P2_FEATURES= -v $PWD:/w debian:trixie /w/build-p2rust-fp-feat.sh  # без arm-board (baseline по плану)
 ```
 
