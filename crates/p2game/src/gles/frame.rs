@@ -110,7 +110,7 @@ pub(super) fn draw_frame(
         return;
     }
     let mut passes: Vec<Pass> = cams.iter().map(|_| Pass::default()).collect();
-    scene.collect_meshes(&cams, gles, &meshes, &images, &mut passes);
+    scene.collect_meshes(&cams, gles, &meshes, &images, &mut passes, window.physical_height() as f32);
     scene.collect_particles(&cams, gles, &meshes, &images, &mut passes);
     let canvas = if super::hud_direct() { gles.direct_hud(&mut hud.canvas.0, &hud.assets.db) } else { hud.collect(gles, &meshes, &images) };
     let lighting = cameras.lighting();

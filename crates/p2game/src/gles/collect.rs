@@ -189,17 +189,18 @@ fn shading(mat: &Material, mesh: &Mesh) -> (Blend, f32, Light, [f32; 4]) {
     (blend, cutoff, light, srgb(base.base_color))
 }
 
-/// Rigid dynamic meshes whose bounding sphere covers less than this much of the half screen height are
-/// skipped: `P2GAME_MIN_PX` pixels of radius at 480 lines (default 2, 0 = draw everything).
-fn min_screen_radius() -> f32 {
-    static R: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
-    *R.get_or_init(|| std::env::var("P2GAME_MIN_PX").ok().and_then(|s| s.parse::<f32>().ok()).unwrap_or(2.0) / 240.0)
+/// Rigid dynamic meshes whose bounding sphere covers less than `P2GAME_MIN_PX` pixels of radius (default 2,
+/// 0 = draw everything) are skipped; as a fraction of the half screen height that is `px * 2 / view_h`.
+fn min_screen_radius(view_h: f32) -> f32 {
+    static PX: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
+    *PX.get_or_init(|| std::env::var("P2GAME_MIN_PX").ok().and_then(|s| s.parse::<f32>().ok()).unwrap_or(2.0)) * 2.0 / view_h.max(1.0)
 }
 
 impl SceneMeshes<'_, '_> {
     /// Adds every visible mesh entity outside the baked world to the passes of the cameras that see
     /// it, uploading what they need.
-    pub fn collect_meshes(&self, cams: &[Cam], gles: &mut Gles, meshes: &Assets<Mesh>, images: &Assets<Image>, passes: &mut [Pass]) {
+    pub fn collect_meshes(&self, cams: &[Cam], gles: &mut Gles, meshes: &Assets<Mesh>, images: &Assets<Image>, passes: &mut [Pass], view_h: f32) {
+        let min_radius = min_screen_radius(view_h);
         let mut skeletons = Skeletons::new();
         let default_layer = RenderLayers::default();
         for (mesh3d, transform, visible, layers, skin, standard, baked_material, aabb, no_culling, range) in &self.entities {
@@ -231,7 +232,7 @@ impl SceneMeshes<'_, '_> {
                 if range.is_some_and(|r| dist > r.end_margin.end)
                     || radius.is_some_and(|r| !cam.view.sees_at_distance(center, r, dist))
                     // Rigid props a couple of pixels across are not worth a draw call.
-                    || (skin.is_none() && radius.is_some_and(|r| cam.view.screen_radius(r, dist) < min_screen_radius()))
+                    || (skin.is_none() && radius.is_some_and(|r| cam.view.screen_radius(r, dist) < min_radius))
                 {
                     return None;
                 }

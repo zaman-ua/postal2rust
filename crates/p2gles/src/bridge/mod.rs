@@ -295,6 +295,9 @@ impl Backend {
             frame.hud.clear();
         }
         let mut drawn = self.draw_cameras(&mut frame.cameras);
+        if let Some(c) = &mut self.census {
+            c.frame_done();
+        }
         // `render_canvas` adds to the counters of the last pass.
         let before = self.dynamic.draws;
         let t = Instant::now();
@@ -379,7 +382,6 @@ impl Backend {
                 for k in 0..4 {
                     c.kinds[k] += self.dynamic.kinds[k] as u64;
                 }
-                c.frame_done();
             }
             let (d1, t1) = (self.dynamic.draws as u64, self.dynamic.tris);
             self.finish_phase(1, t, d1, t1);

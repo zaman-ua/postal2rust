@@ -37,7 +37,6 @@ mod debug;
 #[cfg(feature = "legacy-bevy")]
 mod devmenu;
 #[cfg(feature = "legacy-bevy")]
-#[cfg(feature = "legacy-bevy")]
 mod progress;
 #[cfg(feature = "legacy-bevy")]
 mod tour;
@@ -232,7 +231,7 @@ fn main() {
     }
     #[cfg(not(feature = "legacy-bevy"))]
     {
-        eprintln!("built without the `window` feature; use --headless, --scan, --boot-all or --config");
+        eprintln!("built without the `legacy-bevy` (windowed) feature; use --headless, --scan, --boot-all or --config");
         std::process::exit(2);
     }
 }

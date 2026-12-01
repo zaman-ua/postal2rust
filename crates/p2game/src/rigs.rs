@@ -360,10 +360,10 @@ pub fn pose_rigs(host: &GameHost, vm: &Vm, views: Option<&[View]>, rigs: &Query<
                 r.lod.store(want as u8, std::sync::atomic::Ordering::Relaxed);
                 for (i, &s) in r.sections.iter().enumerate() {
                     let Ok(mut m) = meshes.get_mut(s) else { continue };
-                    let handle = if want == 0 { Some(&r.asset.parts[i].0) } else { r.asset.lods[want - 1][i].as_ref() };
-                    // A part without faces at this level keeps the finer mesh.
-                    if let Some(h) = handle {
-                        m.0 = h.clone();
+                    // The wanted level, or the nearest finer one that has faces for this part.
+                    let handle = (1..=want).rev().find_map(|k| r.asset.lods[k - 1][i].as_ref()).unwrap_or(&r.asset.parts[i].0);
+                    if m.0 != *handle {
+                        m.0 = handle.clone();
                     }
                 }
             }

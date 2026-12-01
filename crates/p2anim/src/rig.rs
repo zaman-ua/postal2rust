@@ -55,7 +55,7 @@ pub struct RigAsset {
     pub parts: Vec<(Handle<Mesh>, Handle<StandardMaterial>)>,
     pub inv_bind: Handle<SkinnedMeshInverseBindposes>,
     /// Coarser levels of detail: `lods[k][part]` is the mesh of LOD `k + 1` for `parts[part]`
-    /// (`None`: that level has no faces for the part).
+    /// (`None`: that level has no faces for the part; a level with no faces at all is all `None`).
     pub lods: Vec<Vec<Option<Handle<Mesh>>>>,
 }
 
@@ -439,7 +439,6 @@ impl RigCache {
             .lods
             .iter()
             .skip(1)
-            .filter(|l| !l.faces.is_empty())
             .map(|l| {
                 let mut built: HashMap<usize, Mesh> = lod_meshes(l).into_iter().collect();
                 part_mats.iter().map(|m| built.remove(m).map(|mesh| assets.meshes.add(mesh))).collect()

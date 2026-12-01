@@ -8,6 +8,6 @@ ssh $H 'cd /home/zaman/games/postal2rust; chmod +x tick_bench-arm* hud_bench-arm
 export POSTAL2_DIR=/home/zaman/games/postal2 P2_BENCH_WARMUP=300 P2_BENCH_URL="?Game=GameTypes.GameSinglePlayer?SetDay=1"
 for r in plain pgo pgo plain; do
   s=""; [ $r = pgo ] && s="-pgo"
-  echo -n "$r tick: "; ./tick_bench-arm$s suburbs-3 600 2>&1 | grep -E "^tick|state hash" | sed "s/.*mean \([0-9.]*\) ms.*/mean \1 ms/; s/(5686.*//" | tr "\n" " "; echo
+  echo -n "$r tick: "; ./tick_bench-arm$s suburbs-3 600 2>&1 | grep -E "^tick|state hash" | sed "s/.*mean \([0-9.]*\) ms.*/mean \1 ms/; s/ *(.*//" | tr "\n" " "; echo
   echo -n "$r hud:  "; ./hud_bench-arm$s suburbs-3 300 2>&1 | grep "ui frame" | sed "s/.*mean \([0-9.]*\) ms.*/mean \1 ms/"
 done' 2>&1 | grep -v '^#'
