@@ -779,7 +779,7 @@ fn tick_script(time: Res<Time>, keys: Res<ButtonInput<KeyCode>>, ui: Res<crate::
     // The engine sends TravelPostAccept at login, before the level's first tick; our window
     // front end sends it from its first frame. Hold the world until then, so level-start script
     // (AW intro cinematics unpossessing the player) runs after the day-start setup (#54).
-    if !crate::frontend::travel_accepted(sim.game.level_serial, sim.game.player_controller) {
+    if !p2game::frontend::travel_accepted(sim.game.level_serial, sim.game.player_controller) {
         return;
     }
     // Clamp long frames (asset upload stalls) the way the engine caps its tick delta.

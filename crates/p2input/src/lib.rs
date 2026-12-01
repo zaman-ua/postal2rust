@@ -21,5 +21,5 @@ pub mod keys;
 pub mod bevy_map;
 
 pub use bindings::{Alias, Bindings};
-pub use input::{Input, InputTarget};
+pub use input::{Input, InputEvent, InputTarget};
 pub use keys::{Action, Key};

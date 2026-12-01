@@ -10,9 +10,9 @@
 //! The day order and URLs come from the GameInfo (`Days[]`, `FinishedDayURL`,
 //! `StartNextDayURL`), so whatever the install routes to (weekend days included) is followed.
 
-use crate::frontend::{FrameInput, Frontend};
+use p2game::frontend::{FrameInput, Frontend};
 use p2game::boot::Game;
-use p2input::bevy_map::InputEvent;
+use p2input::InputEvent;
 use p2input::{Action, Key};
 use std::collections::BTreeMap;
 use std::fmt::Write as _;

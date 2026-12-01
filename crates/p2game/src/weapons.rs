@@ -118,7 +118,7 @@ impl Plugin for WeaponsPlugin {
 /// Runs a console/exec command for the local player the way the console does (controller,
 /// CheatManager, pawn, HUD, weapon, GameInfo, else a host console command).
 pub(crate) fn exec(vm: &mut uscript::vm::Vm, pc: ObjId, command: &str) -> bool {
-    crate::frontend::exec_command(vm, pc, command)
+    p2game::frontend::exec_command(vm, pc, command)
 }
 
 thread_local! {

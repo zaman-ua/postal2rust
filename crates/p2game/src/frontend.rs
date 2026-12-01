@@ -21,10 +21,9 @@
 
 use p2canvas::natives::{self, CanvasContext, MenuClasses, MenuHost};
 use p2canvas::shell::ShellNatives;
-use p2game::boot::Game;
-use p2game::host::GameHost;
-use p2input::bevy_map::InputEvent;
-use p2input::{Bindings, Input, InputTarget, Key};
+use crate::boot::Game;
+use crate::host::GameHost;
+use p2input::{Bindings, Input, InputEvent, InputTarget, Key};
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -46,7 +45,7 @@ thread_local! {
 /// The engine adds the controller's view shake to the first-person view (script only integrates
 /// it in `ViewShake`): `ShakeRot` on the rotation and `ShakeOffset` (view space: X forward,
 /// Y right, Z up) on the eye.
-pub(crate) fn apply_view_shake(vm: &Vm, pc: ObjId, rot: [i32; 3], eye: [f32; 3]) -> ([i32; 3], [f32; 3]) {
+pub fn apply_view_shake(vm: &Vm, pc: ObjId, rot: [i32; 3], eye: [f32; 3]) -> ([i32; 3], [f32; 3]) {
     let sr = vm.get_prop(pc, "ShakeRot").map(|v| v.as_rot()).unwrap_or_default();
     let so = vm.get_prop(pc, "ShakeOffset").map(|v| v.as_vec()).unwrap_or_default();
     let rot = [rot[0].wrapping_add(sr[0]), rot[1].wrapping_add(sr[1]), rot[2].wrapping_add(sr[2])];
@@ -71,7 +70,7 @@ impl Host for CanvasExt {
         // ClientTravel goes through the game host's travel request.
         if call.name.eq_ignore_ascii_case("ClientTravel") {
             // bItems: whether the player's inventory travels (travel.rs).
-            let cmd = p2game::travel::client_travel(args);
+            let cmd = crate::travel::client_travel(args);
             let h = vm.host();
             h.console_command(vm, call.this, &cmd);
             return Some(Ok(Value::Void));
@@ -104,7 +103,7 @@ impl Host for CanvasExt {
 /// True once the local player of this level got TravelPostAccept. The engine sends it at login,
 /// before the level's first tick; the world tick waits for it so start-of-level script that
 /// unpossesses the player (AW intro cinematics) does not run first (FIDELITY #54).
-pub(crate) fn travel_accepted(level_serial: u64, pc: Option<ObjId>) -> bool {
+pub fn travel_accepted(level_serial: u64, pc: Option<ObjId>) -> bool {
     pc.is_none_or(|pc| TRAVEL_ACCEPTED.with(|t| t.borrow().contains(&(level_serial as usize, pc))))
 }
 
@@ -117,7 +116,7 @@ fn level_hook(host: &GameHost, _vm: &mut Vm) {
 }
 
 /// One frame of input for [`Frontend::frame`].
-pub(crate) struct FrameInput<'a> {
+pub struct FrameInput<'a> {
     pub events: &'a [InputEvent],
     /// Characters typed this frame (console / edit boxes).
     pub typed: &'a [char],
@@ -129,7 +128,7 @@ pub(crate) struct FrameInput<'a> {
 }
 
 #[derive(Default, Debug, Clone, Copy)]
-pub(crate) struct FrameOutput {
+pub struct FrameOutput {
     /// A menu or screen owns input (the fly camera should stay still).
     pub captured: bool,
     /// In-game first-person look: the camera follows the player.
@@ -141,7 +140,7 @@ pub(crate) struct FrameOutput {
     pub menu_up: bool,
 }
 
-pub(crate) struct Frontend {
+pub struct Frontend {
     pub host: Option<MenuHost>,
     input: Rc<RefCell<Input>>,
     /// Offline platform state (achievements unlocked this session, travel queue).
@@ -161,7 +160,7 @@ pub(crate) struct Frontend {
 impl Frontend {
     /// Installs the canvas natives and the extension host for the running game (and every later
     /// level). Call once, after the first level is booted.
-    pub(crate) fn install(game: &mut Game, game_root: &std::path::Path, width: i32, height: i32, drive_player: bool) -> Frontend {
+    pub fn install(game: &mut Game, game_root: &std::path::Path, width: i32, height: i32, drive_player: bool) -> Frontend {
         let lib = game.host.lib.clone();
         let mut ctx = CanvasContext::new(lib, width, height);
         let db = ctx.db.clone();
@@ -185,7 +184,7 @@ impl Frontend {
         natives::register(&mut game.world.vm);
         SHELL.with(|s| *s.borrow_mut() = Some(shell.clone()));
         MATERIALS.with(|m| *m.borrow_mut() = Some(db));
-        p2game::host::register_level_hook(level_hook);
+        crate::host::register_level_hook(level_hook);
         level_hook(&game.host, &mut game.world.vm);
         Frontend { host: None, input, shell, level_key: 0, frames: 0, drive_player, menu_shown: false, map_scripts_menu: None }
     }
@@ -204,12 +203,12 @@ impl Frontend {
     }
 
     /// The shell root window (`ShellRootWindow`), if the interaction graph exists.
-    pub(crate) fn root(&self) -> Option<ObjId> {
+    pub fn root(&self) -> Option<ObjId> {
         self.host.as_ref().and_then(|h| h.base_menu)
     }
 
     /// One frame: see the module docs.
-    pub(crate) fn frame(&mut self, game: &mut Game, inp: FrameInput) -> FrameOutput {
+    pub fn frame(&mut self, game: &mut Game, inp: FrameInput) -> FrameOutput {
         let mut out = FrameOutput::default();
         let dt = inp.dt;
         let pc = game.player_controller;
@@ -440,7 +439,7 @@ impl Frontend {
                     if n == 10 || (n > 0 && n % 120 == 0) {
                         let p = pawn.unwrap();
                         let l = vm.actor_loc(p);
-                        let under = p2game::physics::current().and_then(|h| {
+                        let under = crate::physics::current().and_then(|h| {
                             let mut w = h.world.borrow_mut();
                             let id = h.bridge.borrow().phys(p);
                             let hit = w.trace(glam::Vec3::from(l), glam::Vec3::from(l) - glam::Vec3::Z * 120.0, glam::Vec3::new(20.0, 20.0, 1.0), true, id)?;
@@ -455,7 +454,7 @@ impl Frontend {
                     if let (Some(p), Some(z0)) = (pawn, JUMPED.with(|j| j.take())) {
                         let l = vm.actor_loc(p);
                         if phys == Some(1) && (l[2] - z0).abs() < 2.0 {
-                            let info = p2game::physics::current().map(|h| {
+                            let info = crate::physics::current().map(|h| {
                                 let id = h.bridge.borrow().phys(p);
                                 let mut w = h.world.borrow_mut();
                                 let (r, ht) = id.and_then(|i| w.get(i).map(|a| (a.collision_radius, a.collision_height))).unwrap_or((25.0, 69.0));
@@ -505,7 +504,7 @@ impl Frontend {
                     );
                 }
                 if std::env::var_os("P2GAME_ROT_TRACE").is_some() && self.frames % 30 == 0 {
-                    let in_phys = p2game::physics::current().map(|h| h.bridge.borrow().phys(pc).is_some());
+                    let in_phys = crate::physics::current().map(|h| h.bridge.borrow().phys(pc).is_some());
                     println!("ROT@{} before {:?} after {:?} aTurn {:?} pc in physics {in_phys:?} phys {:?}", self.frames, r0, vm.get_prop(pc, "Rotation"), vm.get_prop(pc, "aTurn"), vm.get_prop(pc, "Physics"));
                 }
             }
@@ -526,7 +525,7 @@ impl Frontend {
                     // The view location (CalcFirstPersonView: Pawn.EyePosition), same as the
                     // world camera, so the weapon's CalcDrawOffset bob is relative to it.
                     let e = vm.get_prop(p, "EyeHeight").or_else(|| vm.get_prop(p, "BaseEyeHeight")).map(|v| v.as_float()).unwrap_or(0.0);
-                    crate::ui::eye_position(vm, p, l, e)
+                    eye_position(vm, p, l, e)
                 })
                 .unwrap_or(loc);
             let (rot, eye) = crate::frontend::apply_view_shake(vm, pc, rot, eye);
@@ -659,7 +658,7 @@ fn exec_target_exists(vm: &mut Vm, pc: ObjId, f: &str) -> bool {
 
 /// Runs an exec command the way the engine's console does: an exec function on the
 /// PlayerController, its CheatManager, pawn/weapon/HUD/GameInfo, or a host console command.
-pub(crate) fn exec_command(vm: &mut Vm, pc: ObjId, command: &str) -> bool {
+pub fn exec_command(vm: &mut Vm, pc: ObjId, command: &str) -> bool {
     let mut it = command.splitn(2, char::is_whitespace);
     let Some(f) = it.next().filter(|f| !f.is_empty()) else { return false };
     let rest = it.next().unwrap_or("");
@@ -698,7 +697,7 @@ fn ensure_cheat_manager(vm: &mut Vm, pc: ObjId) {
 }
 
 /// True if a P2Screen (load/map/news screen) is running on the viewport.
-pub(crate) fn any_screen_running(vm: &Vm, mh: &MenuHost) -> bool {
+pub fn any_screen_running(vm: &Vm, mh: &MenuHost) -> bool {
     let Some(Value::Array(locals)) = vm.get_prop(mh.player, "LocalInteractions").cloned() else { return false };
     locals.iter().filter_map(|v| v.as_obj()).any(|o| {
         vm.class_is_a(vm.objects[o].class, "P2Screen") && vm.get_prop(o, "bActive").is_some_and(|v| v.as_bool()) && vm.get_prop(o, "bVisible").is_some_and(|v| v.as_bool())
@@ -733,6 +732,13 @@ thread_local! {
 }
 
 /// Canvas items `myHUD.PostRender` produced in the last frame.
-pub(crate) fn last_hud_items() -> usize {
+pub fn last_hud_items() -> usize {
     HUD_ITEMS.with(|h| h.get())
+}
+
+/// `Pawn.EyePosition` added to the pawn location: `EyeHeight * Z + WalkBob`. The script's
+/// `CheckBob` keeps `WalkBob` at zero while the View Bob game option (`P2Player.bWeaponBob`) is off.
+pub fn eye_position(vm: &uscript::vm::Vm, pawn: ObjId, l: [f32; 3], eye: f32) -> [f32; 3] {
+    let b = vm.get_prop(pawn, "WalkBob").map(|v| v.as_vec()).unwrap_or_default();
+    [l[0] + b[0], l[1] + b[1], l[2] + eye + b[2]]
 }

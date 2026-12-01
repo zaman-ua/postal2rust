@@ -232,7 +232,7 @@ fn pilot(
     // `exec CMD`: test setup through the console exec chain (summon, cheats), not player input.
     if let Some(cmd) = p.steps.get(p.step).and_then(|s| s.strip_prefix("exec ")).map(str::to_string) {
         if let Some(pc) = sim.game.player_controller {
-            let ok = crate::frontend::exec_command(&mut sim.game.world.vm, pc, &cmd);
+            let ok = p2game::frontend::exec_command(&mut sim.game.world.vm, pc, &cmd);
             println!("PILOT@{f} exec {cmd} -> {ok}");
         }
         p.step += 1;

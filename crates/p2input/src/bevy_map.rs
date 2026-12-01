@@ -148,14 +148,7 @@ pub fn key_from_gamepad(b: GamepadButton) -> Option<Key> {
     Key::joy(n)
 }
 
-/// One UE2 input event produced from Bevy input this frame.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct InputEvent {
-    pub key: Key,
-    pub action: Action,
-    /// Axis movement (mouse pixels, stick value) for `IST_Axis`, else 0.
-    pub delta: f32,
-}
+pub use crate::input::InputEvent;
 
 /// Collects this frame's UE2 events from Bevy's button inputs and mouse motion: presses and
 /// releases for keys, mouse buttons and gamepad buttons, `IST_Axis` for mouse X/Y (Y inverted:

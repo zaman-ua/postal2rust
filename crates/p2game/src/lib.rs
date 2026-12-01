@@ -13,6 +13,7 @@ pub mod cinema;
 pub mod clock;
 pub mod config;
 pub mod demo;
+pub mod frontend;
 #[cfg(feature = "legacy-bevy")]
 pub mod fx_glue;
 pub mod gibs;

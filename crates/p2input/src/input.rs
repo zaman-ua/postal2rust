@@ -421,3 +421,12 @@ mod tests {
         assert!(i.console_query("Fire").is_none());
     }
 }
+
+/// One UE2 input event produced by a frontend (Bevy, winit, a test driver) in a frame.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct InputEvent {
+    pub key: crate::Key,
+    pub action: crate::Action,
+    /// Axis movement (mouse pixels, stick value) for `IST_Axis`, else 0.
+    pub delta: f32,
+}

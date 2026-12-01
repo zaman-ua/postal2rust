@@ -37,7 +37,6 @@ mod debug;
 #[cfg(feature = "legacy-bevy")]
 mod devmenu;
 #[cfg(feature = "legacy-bevy")]
-mod frontend;
 #[cfg(feature = "legacy-bevy")]
 mod progress;
 #[cfg(feature = "legacy-bevy")]

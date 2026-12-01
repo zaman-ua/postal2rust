@@ -2,14 +2,14 @@
 //! the original script through the Canvas natives, and player input through p2input.
 //!
 //! The engine side (interaction graph, key routing, PlayerTick, HUD/menu render passes) is the
-//! Bevy-free [`crate::frontend::Frontend`], shared with `--smoke`. This module adapts it to Bevy:
+//! Bevy-free [`p2game::frontend::Frontend`], shared with `--smoke`. This module adapts it to Bevy:
 //! keyboard/mouse become UE2 input events, the canvas items it produced go to p2canvas's overlay
 //! renderer, and the OS cursor follows script mouse warps.
 //!
 //! While a menu or screen wants the mouse, the OS cursor drives the UWindow cursor and
 //! [`UiInput::captured`] is set so the fly camera stays still.
 
-use crate::frontend::{FrameInput, Frontend};
+use p2game::frontend::{FrameInput, Frontend, eye_position};
 use crate::window::Sim;
 use bevy::input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll};
 use bevy::prelude::*;
@@ -204,19 +204,12 @@ pub(crate) fn follow_player(mut sim: NonSendMut<Sim>, ui: Res<UiInput>, mut cams
     let eye = vm.get_prop(pawn, "EyeHeight").or_else(|| vm.get_prop(pawn, "BaseEyeHeight")).map(|v| v.as_float()).unwrap_or(0.0);
     let r = vm.get_prop(pc, "Rotation").map(|v| v.as_rot()).unwrap_or_default();
     let Ok(mut tf) = cams.single_mut() else { return };
-    let (r, e3) = crate::frontend::apply_view_shake(vm, pc, r, eye_position(vm, pawn, l, eye));
+    let (r, e3) = p2game::frontend::apply_view_shake(vm, pc, r, eye_position(vm, pawn, l, eye));
     if std::env::var_os("P2GAME_VIEW_TRACE").is_some() {
         println!("VIEW eye {:.1} {:.1} {:.1} eyeheight {eye:.1} walkbob {:?} crouch {:?}/{:?}", e3[0], e3[1], e3[2], vm.get_prop(pawn, "WalkBob").map(|v| v.as_vec()), vm.get_prop(pawn, "bWantsToCrouch").map(|v| v.as_bool()), vm.get_prop(pawn, "bIsCrouched").map(|v| v.as_bool()));
     }
     tf.translation = p2view::scene::to_bevy(e3);
     tf.look_to(unreal_forward(r), Vec3::Y);
-}
-
-/// `Pawn.EyePosition` added to the pawn location: `EyeHeight * Z + WalkBob`. The script's
-/// `CheckBob` keeps `WalkBob` at zero while the View Bob game option (`P2Player.bWeaponBob`) is off.
-pub(crate) fn eye_position(vm: &uscript::vm::Vm, pawn: ObjId, l: [f32; 3], eye: f32) -> [f32; 3] {
-    let b = vm.get_prop(pawn, "WalkBob").map(|v| v.as_vec()).unwrap_or_default();
-    [l[0] + b[0], l[1] + b[1], l[2] + eye + b[2]]
 }
 
 /// Unreal yaw turns from +X towards +Y; pitch up is positive. In Bevy space (Y up, Unreal Y

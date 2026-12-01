@@ -1444,7 +1444,7 @@ fn run(vm: &mut Vm, pc: ObjId, c: &str, st: &mut DevState) {
         vm.set_prop(g, "bAllowCManager", Value::Bool(true));
         vm.set_prop(g, "bWarnedCheater", Value::Bool(true));
     }
-    let ok = crate::frontend::exec_command(vm, pc, c);
+    let ok = p2game::frontend::exec_command(vm, pc, c);
     st.toast(if ok { format!("> {c}") } else { format!("> {c} (console)") });
 }
 

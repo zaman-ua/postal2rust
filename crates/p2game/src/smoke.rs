@@ -22,9 +22,9 @@
 //!
 //! The same [`SmokeDriver`] can feed the windowed mode (stage screenshots).
 
-use crate::frontend::{FrameInput, Frontend};
+use p2game::frontend::{FrameInput, Frontend};
 use p2game::boot::Game;
-use p2input::bevy_map::InputEvent;
+use p2input::InputEvent;
 use p2input::{Action, Key};
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -297,7 +297,7 @@ impl SmokeDriver {
                 }
             }
             Stage::Day => {
-                let hud = crate::frontend::last_hud_items();
+                let hud = p2game::frontend::last_hud_items();
                 if pawn.is_some() && hud > 0 && self.frames_in_stage >= 30 {
                     let vm = &game.world.vm;
                     let p = pawn.unwrap();
@@ -338,7 +338,7 @@ impl SmokeDriver {
                     self.portal_from = Some(game.level.map.name.clone());
                     self.note(format!("open {target} from {}", game.level.map.name));
                     if let Some(pc) = game.player_controller {
-                        crate::frontend::exec_command(&mut game.world.vm, pc, &format!("open {target}"));
+                        p2game::frontend::exec_command(&mut game.world.vm, pc, &format!("open {target}"));
                     }
                 } else if traveled {
                     let vm = &game.world.vm;
