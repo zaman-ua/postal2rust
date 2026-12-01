@@ -1078,6 +1078,7 @@ fn pose_rigs(
     mut tfs: ParamSet<(Query<&mut Transform, Without<crate::rigs::VmRig>>, Query<(&Transform, &Projection, &Camera, Option<&bevy::camera::visibility::RenderLayers>, Option<&DistanceFog>), With<Camera3d>>)>,
     mut vis: Query<&mut Visibility, Without<crate::rigs::VmRig>>,
     mut poses: Query<&mut crate::rigs::JointPose>,
+    mut meshes: Query<&mut Mesh3d, Without<crate::rigs::VmRig>>,
     windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
 ) {
     let _t = SysTimer::new("pose_rigs");
@@ -1100,7 +1101,7 @@ fn pose_rigs(
             })
             .collect()
     });
-    crate::rigs::pose_rigs(&sim.game.host, &sim.game.world.vm, views.as_deref().filter(|v| !v.is_empty()), &rigs, &mut tfs.p0(), &mut poses, &mut vis);
+    crate::rigs::pose_rigs(&sim.game.host, &sim.game.world.vm, views.as_deref().filter(|v| !v.is_empty()), &rigs, &mut tfs.p0(), &mut poses, &mut vis, &mut meshes);
 }
 
 thread_local! {

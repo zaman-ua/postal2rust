@@ -54,6 +54,9 @@ pub struct RigAsset {
     pub data: Arc<RigData>,
     pub parts: Vec<(Handle<Mesh>, Handle<StandardMaterial>)>,
     pub inv_bind: Handle<SkinnedMeshInverseBindposes>,
+    /// Coarser levels of detail: `lods[k][part]` is the mesh of LOD `k + 1` for `parts[part]`
+    /// (`None`: that level has no faces for the part).
+    pub lods: Vec<Vec<Option<Handle<Mesh>>>>,
 }
 
 impl RigAsset {
@@ -201,6 +204,88 @@ pub fn skin_alpha_mode(lib: &Library, mat: &Obj) -> AlphaMode {
     }
 }
 
+/// The skinned meshes of one level of detail, one per material that has faces: (material, mesh).
+fn lod_meshes(lod: &upkg::skeletal::LodModel) -> Vec<(usize, Mesh)> {
+    // Per-point top-4 influences.
+    let mut infl: Vec<Vec<(f32, u16)>> = vec![Vec::new(); lod.points.len()];
+    for i in &lod.influences {
+        infl[i.point as usize].push((i.weight, i.bone));
+    }
+    let (joint_idx, joint_w): (Vec<[u16; 4]>, Vec<[f32; 4]>) = infl
+        .iter_mut()
+        .map(|v| {
+            v.sort_by(|a, b| b.0.total_cmp(&a.0));
+            v.truncate(4);
+            let sum: f32 = v.iter().map(|x| x.0).sum::<f32>().max(1e-6);
+            let mut idx = [0u16; 4];
+            let mut w = [0f32; 4];
+            for (k, &(wt, b)) in v.iter().enumerate() {
+                idx[k] = b;
+                w[k] = wt / sum;
+            }
+            if v.is_empty() {
+                w[0] = 1.0;
+            }
+            (idx, w)
+        })
+        .unzip();
+
+    let pos: Vec<Vec3> = lod.points.iter().map(|&p| to_bevy(p)).collect();
+    let centroid = pos.iter().copied().sum::<Vec3>() / pos.len().max(1) as f32;
+    // The Y/Z swap mirrors the mesh, so pick the winding that makes faces point outward.
+    let mut outward = 0.0;
+    for f in &lod.faces {
+        let [a, b, cc] = f.wedges.map(|w| pos[lod.wedges[w as usize].point as usize]);
+        outward += (b - a).cross(cc - a).dot((a + b + cc) / 3.0 - centroid);
+    }
+    let flip = outward < 0.0;
+    let tri = |f: &upkg::skeletal::Face| if flip { [f.wedges[0], f.wedges[2], f.wedges[1]] } else { f.wedges };
+    let mut pnorm = vec![Vec3::ZERO; pos.len()];
+    for f in &lod.faces {
+        let [a, b, cc] = tri(f).map(|w| lod.wedges[w as usize].point as usize);
+        let n = (pos[b] - pos[a]).cross(pos[cc] - pos[a]);
+        for p in [a, b, cc] {
+            pnorm[p] += n;
+        }
+    }
+
+    let nmat = lod.faces.iter().map(|f| f.material as usize + 1).max().unwrap_or(1);
+    let mut out = Vec::new();
+    for mat in 0..nmat {
+        let faces: Vec<&upkg::skeletal::Face> = lod.faces.iter().filter(|f| f.material as usize == mat).collect();
+        if faces.is_empty() {
+            continue;
+        }
+        let mut remap = vec![u32::MAX; lod.wedges.len()];
+        let (mut p, mut n, mut uv, mut ji, mut jw, mut idx) = (vec![], vec![], vec![], vec![], vec![], vec![]);
+        for f in &faces {
+            for w in tri(f) {
+                let w = w as usize;
+                if remap[w] == u32::MAX {
+                    remap[w] = p.len() as u32;
+                    let we = lod.wedges[w];
+                    let pt = we.point as usize;
+                    p.push(pos[pt].to_array());
+                    n.push(pnorm[pt].normalize_or_zero().to_array());
+                    uv.push(we.uv);
+                    ji.push(joint_idx[pt]);
+                    jw.push(joint_w[pt]);
+                }
+                idx.push(remap[w]);
+            }
+        }
+        let bevy_mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD)
+            .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, p)
+            .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, n)
+            .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uv)
+            .with_inserted_attribute(Mesh::ATTRIBUTE_JOINT_INDEX, VertexAttributeValues::Uint16x4(ji))
+            .with_inserted_attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT, jw)
+            .with_inserted_indices(Indices::U32(idx));
+        out.push((mat, bevy_mesh));
+    }
+    out
+}
+
 pub struct RigAssets<'a> {
     pub meshes: &'a mut Assets<Mesh>,
     pub materials: &'a mut Assets<StandardMaterial>,
@@ -328,82 +413,9 @@ impl RigCache {
         let inv_bind = assets.bindposes.add(SkinnedMeshInverseBindposes::from(inv));
 
         let mesh = &data.mesh;
-        let lod = &mesh.lods[0];
-        // Per-point top-4 influences.
-        let mut infl: Vec<Vec<(f32, u16)>> = vec![Vec::new(); lod.points.len()];
-        for i in &lod.influences {
-            infl[i.point as usize].push((i.weight, i.bone));
-        }
-        let (joint_idx, joint_w): (Vec<[u16; 4]>, Vec<[f32; 4]>) = infl
-            .iter_mut()
-            .map(|v| {
-                v.sort_by(|a, b| b.0.total_cmp(&a.0));
-                v.truncate(4);
-                let sum: f32 = v.iter().map(|x| x.0).sum::<f32>().max(1e-6);
-                let mut idx = [0u16; 4];
-                let mut w = [0f32; 4];
-                for (k, &(wt, b)) in v.iter().enumerate() {
-                    idx[k] = b;
-                    w[k] = wt / sum;
-                }
-                if v.is_empty() {
-                    w[0] = 1.0;
-                }
-                (idx, w)
-            })
-            .unzip();
-
-        let pos: Vec<Vec3> = lod.points.iter().map(|&p| to_bevy(p)).collect();
-        let centroid = pos.iter().copied().sum::<Vec3>() / pos.len().max(1) as f32;
-        // The Y/Z swap mirrors the mesh, so pick the winding that makes faces point outward.
-        let mut outward = 0.0;
-        for f in &lod.faces {
-            let [a, b, cc] = f.wedges.map(|w| pos[lod.wedges[w as usize].point as usize]);
-            outward += (b - a).cross(cc - a).dot((a + b + cc) / 3.0 - centroid);
-        }
-        let flip = outward < 0.0;
-        let tri = |f: &upkg::skeletal::Face| if flip { [f.wedges[0], f.wedges[2], f.wedges[1]] } else { f.wedges };
-        let mut pnorm = vec![Vec3::ZERO; pos.len()];
-        for f in &lod.faces {
-            let [a, b, cc] = tri(f).map(|w| lod.wedges[w as usize].point as usize);
-            let n = (pos[b] - pos[a]).cross(pos[cc] - pos[a]);
-            for p in [a, b, cc] {
-                pnorm[p] += n;
-            }
-        }
-
-        let nmat = lod.faces.iter().map(|f| f.material as usize + 1).max().unwrap_or(1);
         let mut parts = Vec::new();
-        for mat in 0..nmat {
-            let faces: Vec<&upkg::skeletal::Face> = lod.faces.iter().filter(|f| f.material as usize == mat).collect();
-            if faces.is_empty() {
-                continue;
-            }
-            let mut remap = vec![u32::MAX; lod.wedges.len()];
-            let (mut p, mut n, mut uv, mut ji, mut jw, mut idx) = (vec![], vec![], vec![], vec![], vec![], vec![]);
-            for f in &faces {
-                for w in tri(f) {
-                    let w = w as usize;
-                    if remap[w] == u32::MAX {
-                        remap[w] = p.len() as u32;
-                        let we = lod.wedges[w];
-                        let pt = we.point as usize;
-                        p.push(pos[pt].to_array());
-                        n.push(pnorm[pt].normalize_or_zero().to_array());
-                        uv.push(we.uv);
-                        ji.push(joint_idx[pt]);
-                        jw.push(joint_w[pt]);
-                    }
-                    idx.push(remap[w]);
-                }
-            }
-            let bevy_mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD)
-                .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, p)
-                .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, n)
-                .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uv)
-                .with_inserted_attribute(Mesh::ATTRIBUTE_JOINT_INDEX, VertexAttributeValues::Uint16x4(ji))
-                .with_inserted_attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT, jw)
-                .with_inserted_indices(Indices::U32(idx));
+        let mut part_mats = Vec::new();
+        for (mat, bevy_mesh) in lod_meshes(&mesh.lods[0]) {
             // Material: explicit skin, else the mesh's own Skins property, else its texture list.
             let mat_obj = skins.get(mat).cloned().flatten().or_else(|| {
                 let r = mesh.props.object_at("Skins", mat as u32).filter(|o| *o != ObjRef::Null).or_else(|| mesh.textures.get(mat).copied())?;
@@ -420,8 +432,20 @@ impl RigCache {
                 ..default()
             });
             parts.push((assets.meshes.add(bevy_mesh), material));
+            part_mats.push(mat);
         }
-        Some(RigAsset { data: Arc::new(data), parts, inv_bind })
+        // Coarser levels share the parts' materials.
+        let lods = mesh
+            .lods
+            .iter()
+            .skip(1)
+            .filter(|l| !l.faces.is_empty())
+            .map(|l| {
+                let mut built: HashMap<usize, Mesh> = lod_meshes(l).into_iter().collect();
+                part_mats.iter().map(|m| built.remove(m).map(|mesh| assets.meshes.add(mesh))).collect()
+            })
+            .collect();
+        Some(RigAsset { data: Arc::new(data), parts, inv_bind, lods })
     }
 
     /// Spawns joints and skinned sections for a rig and creates its animation instance with every

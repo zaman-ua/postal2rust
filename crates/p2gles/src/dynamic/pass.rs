@@ -190,6 +190,21 @@ impl JointTexture {
 }
 
 impl Dynamic {
+    /// Diagnostics (`P2GAME_GLES_CENSUS`): (mesh key, skinned, distance to `cam`, triangles) per draw.
+    pub fn census(&self, draws: &[Draw], cam: Vec3) -> Vec<(u64, bool, f32, u64)> {
+        draws
+            .iter()
+            .filter_map(|d| {
+                let m = self.meshes.get(&d.mesh)?;
+                let pos = match &d.joints {
+                    Some(j) => j.first().map(|j| j.w_axis.truncate()).unwrap_or(Vec3::ZERO),
+                    None => d.model.w_axis.truncate(),
+                };
+                Some((d.mesh, d.joints.is_some(), (pos - cam).length(), m.count as u64 / 3))
+            })
+            .collect()
+    }
+
     /// Draws `draws` (opaque and alpha-tested first, blended far to near, overlays last). The caller
     /// has cleared and set the viewport; depth state is set here.
     pub fn render(&mut self, gl: &glow::Context, vp: Mat4, cam: Vec3, env: &Env, draws: &mut [Draw]) {

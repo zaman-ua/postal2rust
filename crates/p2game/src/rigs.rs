@@ -28,6 +28,35 @@ pub struct VmRig {
     pub actor: ObjId,
     pub joints: Vec<Entity>,
     pub sections: Vec<Entity>,
+    /// Where the coarser meshes of [`pose_rigs`]' level-of-detail switch come from.
+    pub asset: std::sync::Arc<p2anim::rig::RigAsset>,
+    /// Level of detail the sections currently show (0 = full).
+    pub lod: std::sync::atomic::AtomicU8,
+}
+
+/// Distances (metres, DrawScale 1) beyond which a rig draws its LOD 1, 2, 3 mesh. The meshes ship
+/// four levels (about 2200, 1550, 780 and 215 faces for a pedestrian) and the full one is far more
+/// than a few pixels need. `P2GAME_LOD_SCALE` multiplies them (0 = always the full mesh).
+fn lod_distances() -> &'static [f32; 3] {
+    static D: std::sync::OnceLock<[f32; 3]> = std::sync::OnceLock::new();
+    D.get_or_init(|| {
+        let k: f32 = std::env::var("P2GAME_LOD_SCALE").ok().and_then(|s| s.parse().ok()).unwrap_or(1.0);
+        let k = if k <= 0.0 { f32::INFINITY } else { k };
+        [12.0 * k, 25.0 * k, 45.0 * k]
+    })
+}
+
+/// The level for a rig `dist` metres away that shows `current`: 10% hysteresis against flicker.
+fn pick_lod(dist: f32, current: usize, levels: usize) -> usize {
+    let d = lod_distances();
+    let mut lod = 0;
+    for (k, &edge) in d.iter().enumerate().take(levels.saturating_sub(1)) {
+        let edge = if current > k { edge * 0.9 } else { edge * 1.1 };
+        if dist > edge {
+            lod = k + 1;
+        }
+    }
+    lod
 }
 
 /// With p2gles, the world matrices of a skeleton's joints, kept on its first joint: p2gles reads
@@ -220,7 +249,7 @@ pub fn spawn_new_rigs(
         };
         let (joints, sections) = rig.spawn_entities(commands);
         detach_joints(commands, &joints);
-        let e = commands.spawn((VmRig { actor: a, joints, sections }, Transform::IDENTITY, Visibility::default())).id();
+        let e = commands.spawn((VmRig { actor: a, joints, sections, asset: rig.clone(), lod: std::sync::atomic::AtomicU8::new(0) }, Transform::IDENTITY, Visibility::default())).id();
         if trace {
             let l = vm.actor_loc(a);
             let owner = vm.get_prop(a, "Owner").and_then(|v| v.as_obj()).map(|o| vm.classes[vm.objects[o].class].name.clone()).unwrap_or_default();
@@ -291,7 +320,7 @@ fn evaluate_poses(anims: &mut FastMap<ObjId, ActorAnim>, actors: &HashSet<ObjId>
 /// Poses rigs from their actors' animation instances and placement. With `views`, only the rigs one
 /// of those cameras could draw: the others are hidden and cost neither a pose nor their joint
 /// transforms (the script side reads bones through the instance, which computes them on demand).
-pub fn pose_rigs(host: &GameHost, vm: &Vm, views: Option<&[View]>, rigs: &Query<&VmRig>, tfs: &mut Query<&mut Transform, Without<VmRig>>, poses: &mut Query<&mut JointPose>, vis: &mut Query<&mut Visibility, Without<VmRig>>) {
+pub fn pose_rigs(host: &GameHost, vm: &Vm, views: Option<&[View]>, rigs: &Query<&VmRig>, tfs: &mut Query<&mut Transform, Without<VmRig>>, poses: &mut Query<&mut JointPose>, vis: &mut Query<&mut Visibility, Without<VmRig>>, meshes: &mut Query<&mut Mesh3d, Without<VmRig>>) {
     let c = c_mat();
     let ci = c.inverse();
     let mut anims = host.anims.borrow_mut();
@@ -320,6 +349,24 @@ pub fn pose_rigs(host: &GameHost, vm: &Vm, views: Option<&[View]>, rigs: &Query<
         }
         if hidden {
             continue;
+        }
+        if let Some(views) = views.filter(|_| !r.asset.lods.is_empty()) {
+            let scale = vm.field(r.actor, prop!("DrawScale")).map(|v| v.as_float()).filter(|s| *s > 0.0).unwrap_or(1.0);
+            let at = p2view::scene::to_bevy(vm.actor_loc(r.actor));
+            let dist = views.iter().map(|v| (v.pos - at).length()).fold(f32::INFINITY, f32::min) / scale;
+            let current = r.lod.load(std::sync::atomic::Ordering::Relaxed) as usize;
+            let want = pick_lod(dist, current, r.asset.lods.len() + 1);
+            if want != current {
+                r.lod.store(want as u8, std::sync::atomic::Ordering::Relaxed);
+                for (i, &s) in r.sections.iter().enumerate() {
+                    let Ok(mut m) = meshes.get_mut(s) else { continue };
+                    let handle = if want == 0 { Some(&r.asset.parts[i].0) } else { r.asset.lods[want - 1][i].as_ref() };
+                    // A part without faces at this level keeps the finer mesh.
+                    if let Some(h) = handle {
+                        m.0 = h.clone();
+                    }
+                }
+            }
         }
         let Some(x) = anims.get_mut(&r.actor) else {
             // `P2GAME_RIG_TRACE=1`: a visible rig whose actor has no anim instance keeps its

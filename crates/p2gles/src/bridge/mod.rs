@@ -25,7 +25,7 @@ use glutin::surface::{Surface, SurfaceAttributesBuilder, SwapInterval, WindowSur
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 use glam::{Mat4, Vec3};
 use p2scene::scene::{PixelFormat, SceneData};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::num::NonZeroU32;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread::JoinHandle;
@@ -148,6 +148,51 @@ pub struct Backend {
     phases: Option<Phases>,
     /// `P2GAME_GLES_SKIP=world,dyn,skin,particles,hud`: leaves parts of the frame out (diagnostic only).
     skip: Vec<String>,
+    /// `P2GAME_GLES_CENSUS=1`: what the dynamic meshes are made of (diagnostic only).
+    census: Option<Census>,
+}
+
+/// Dynamic triangles by distance band and skinning, plus the heaviest meshes, over 5 s.
+struct Census {
+    since: Instant,
+    frames: u32,
+    /// [skinned][band] -> (draws, tris)
+    bands: [[(u64, u64); 5]; 2],
+    meshes: HashMap<u64, (u64, u64, bool)>,
+}
+
+impl Census {
+    fn new() -> Census {
+        Census { since: Instant::now(), frames: 0, bands: [[(0, 0); 5]; 2], meshes: HashMap::new() }
+    }
+    fn add(&mut self, rows: &[(u64, bool, f32, u64)]) {
+        for &(mesh, skinned, dist, tris) in rows {
+            // The world is in metres (52.5 Unreal units each): bands 0-5, 5-15, 15-30, 30-60, 60+.
+            let b = [5.0, 15.0, 30.0, 60.0].iter().filter(|&&e| dist >= e).count();
+            let c = &mut self.bands[skinned as usize][b];
+            c.0 += 1;
+            c.1 += tris;
+            let e = self.meshes.entry(mesh).or_insert((0, 0, skinned));
+            e.0 += 1;
+            e.1 += tris;
+        }
+    }
+    fn frame_done(&mut self) {
+        self.frames += 1;
+        if self.since.elapsed().as_secs() < 5 {
+            return;
+        }
+        let f = self.frames.max(1) as f64;
+        for (name, k) in [("rigid", 0), ("skinned", 1)] {
+            let list: Vec<String> = self.bands[k].iter().zip(["<5m", "5-15m", "15-30m", "30-60m", ">60m"]).map(|(c, n)| format!("{n}: {:.1}d {:.1}kt", c.0 as f64 / f, c.1 as f64 / f / 1000.0)).collect();
+            println!("gles-census {name}: {}", list.join("  "));
+        }
+        let mut top: Vec<_> = self.meshes.iter().collect();
+        top.sort_by_key(|(_, v)| std::cmp::Reverse(v.1));
+        let list: Vec<String> = top.iter().take(8).map(|(k, v)| format!("{:x}{} {:.1}d {:.1}kt", **k & 0xffffff, if v.2 { "s" } else { "r" }, v.0 as f64 / f, v.1 as f64 / f / 1000.0)).collect();
+        println!("gles-census top: {}", list.join("  "));
+        *self = Census::new();
+    }
 }
 
 /// Accumulated per-phase GPU+driver time (ms) and counts since the last report.
@@ -196,7 +241,7 @@ impl Backend {
         }
         let gl = load_gl(&s.display);
         let dynamic = Dynamic::new(&gl);
-        Ok(Backend { gl, ctx, surface: s.surface, display: s.display, renderer: None, dynamic, scaled: ScaledTarget::from_env(), size: s.size, skip: std::env::var("P2GAME_GLES_SKIP").unwrap_or_default().split(',').map(str::to_string).filter(|x| !x.is_empty()).collect(), phases: std::env::var_os("P2GAME_GLES_PHASES").map(|_| Phases::new()) })
+        Ok(Backend { gl, ctx, surface: s.surface, display: s.display, renderer: None, dynamic, scaled: ScaledTarget::from_env(), size: s.size, skip: std::env::var("P2GAME_GLES_SKIP").unwrap_or_default().split(',').map(str::to_string).filter(|x| !x.is_empty()).collect(), census: std::env::var_os("P2GAME_GLES_CENSUS").map(|_| Census::new()), phases: std::env::var_os("P2GAME_GLES_PHASES").map(|_| Phases::new()) })
     }
 
     fn execute(&mut self, cmd: Cmd) -> Option<Done> {
@@ -321,6 +366,11 @@ impl Backend {
                 drawn.tris += world.stats.tris;
                 let (d, tr) = (world.stats.draws as u64, world.stats.tris);
                 self.finish_phase(0, t, d, tr);
+            }
+            if let Some(c) = &mut self.census {
+                let rows = self.dynamic.census(&cam.meshes, cam.pos);
+                c.add(&rows);
+                c.frame_done();
             }
             let t = Instant::now();
             self.dynamic.render(&self.gl, cam.view_proj, cam.pos, &cam.env, &mut cam.meshes);

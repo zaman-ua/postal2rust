@@ -105,6 +105,32 @@ Where to cut (ordered by expected gain, none implemented yet): fewer triangles f
 particles/HUD blending (half-res or fewer overdraw layers).
 Question to answer first: which meshes make up the 119k dynamic triangles (census by mesh name).
 
+## 5. Who makes the dynamic triangles, and skeletal LOD (`P2GAME_GLES_CENSUS`, `P2GAME_LOD_SCALE`)
+
+Census of the dynamic draws in the +180° view (values are per camera pass, about half of the
+per-frame numbers; shares are right): skinned characters farther than 60 m are ~60% of the dynamic
+triangles (about 1.6k triangles each), 30–60 m another ~14%. Rigid dynamic objects beyond 60 m are
+numerous (~175 draws) but cheap in triangles (~13k).
+
+The character meshes ship four LODs (pedestrian: 2286 / 1580 / 782 / 217 faces); the game always
+built LOD 0. Now `p2anim::rig` also builds the coarser levels and `rigs.rs::pose_rigs` swaps a rig's
+`Mesh3d` by distance (12 / 25 / 45 m, 10% hysteresis, DrawScale-aware; `P2GAME_LOD_SCALE=k` scales the
+distances, `0` = off).
+
+| +180° view, 60 s | LOD off | LOD on |
+|---|---|---|
+| draws / triangles | 855 / 240.5k | 861 / 171.8k (−29% tris) |
+| frame p50 (ms) | 41.6–42.8 | 39.7–41.6 |
+| GL draw+swap | 38.9–39.2 | 37.9 |
+
+A 29% cut in triangles buys only ~1.3 ms (3%). **The GL thread's time follows the number of draw calls
+(~0.03–0.05 ms per draw on this driver/CPU), not the triangles**: spawn 290 draws → 14 ms, +90° 769 → 32 ms,
++180° 855 → 39 ms, +270° 120 → 6.7 ms, and the skip tests above (−370 dynamic draws = −13 ms,
+−460 world draws = −12 ms). Panfrost's per-draw CPU cost on an A55 (uniform/state validation) is the
+suspect, so the lever is fewer draws: batch characters' sections, instance or merge rigid props,
+cull far/small dynamic objects, merge world chunks. LOD stays (it is free, saves triangles/memory
+bandwidth) but is not the answer by itself.
+
 ## How to reproduce
 
 `P2GAME_CAM_LOG=N` prints `CAM@frame: x,y,z,yaw,pitch` every N script frames (the pose of the
