@@ -524,17 +524,52 @@ impl Vm {
             self.level = None;
         }
         let refs = self.object_slots();
+        // One compact flag per object instead of a look at each referenced `Object` (a random access into a large array).
+        let deleted: Vec<bool> = self.objects.iter().map(|o| o.deleted).collect();
+        if self.cleanup_cache.len() < self.objects.len() {
+            self.cleanup_cache.resize_with(self.objects.len(), || (0, Vec::new()));
+        }
         for &a in &self.actors {
-            let c = self.objects[a].class;
-            let Some(slots) = refs.get(c) else { continue };
-            for &s in slots {
-                if let Value::Object(Some(o)) = self.objects[a].slots[s] {
-                    if self.objects[o].deleted {
-                        self.objects[a].slots[s] = Value::Object(None);
+            let obj = &mut self.objects[a];
+            let (seen, known) = &mut self.cleanup_cache[a];
+            // The generation changes whenever any slot may have been written, and is unique per slot storage: if it is
+            // the one scanned last time, the references found then are still the references now (generation 0 never
+            // matches, so a fresh entry is always scanned).
+            if *seen == obj.slots.generation() && *seen != 0 {
+                if !known.iter().any(|&(_, o)| deleted[o]) {
+                    continue;
+                }
+            } else {
+                known.clear();
+                let Some(slots) = refs.get(obj.class) else {
+                    *seen = obj.slots.generation();
+                    continue;
+                };
+                for &s in slots {
+                    if let Value::Object(Some(o)) = obj.slots[s] {
+                        known.push((s as u32, o));
                     }
                 }
             }
+            // Clear the references to destroyed objects (writing bumps the generation: record the new one).
+            let mut k = 0;
+            while k < known.len() {
+                let (s, o) = known[k];
+                if deleted[o] {
+                    obj.slots[s as usize] = Value::Object(None);
+                    known.swap_remove(k);
+                } else {
+                    k += 1;
+                }
+            }
+            *seen = obj.slots.generation();
         }
+    }
+
+    /// Benchmark hook: makes the next [`Vm::cleanup_destroyed`] do its full pass.
+    #[doc(hidden)]
+    pub fn force_cleanup_pending(&mut self) {
+        self.destroyed_pending = true;
     }
 
     /// Per class: indices of object-typed slots (cached; extended as classes load).

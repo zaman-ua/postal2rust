@@ -840,6 +840,10 @@ pub struct Vm {
     pub level: Option<ObjId>,
     actor_class: Option<Option<ClassId>>,
     pub(crate) destroyed_pending: bool,
+    /// Per object: the slot storage generation last scanned by `cleanup_destroyed` and the (slot, object) references
+    /// found in it, so an actor whose slots did not change since costs one compare plus a look at its few references
+    /// instead of a walk over its whole slot array.
+    pub(crate) cleanup_cache: Vec<(u64, Vec<(u32, ObjId)>)>,
     /// While set, `Destroy` also removes `bStatic` actors (not `bNoDelete` ones). The host sets it
     /// around `P2GameInfoSingle.PrepActorsByGroup`, which destroys the map's static meshes that
     /// belong to other days or holidays at level start, as the original engine allows.
@@ -910,6 +914,7 @@ impl Vm {
             level: None,
             actor_class: None,
             destroyed_pending: false,
+            cleanup_cache: Vec::new(),
             allow_static_destroy: false,
             localized: HashMap::new(),
             nav: Default::default(),
