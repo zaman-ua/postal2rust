@@ -28,45 +28,45 @@ static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 mod launch;
 mod sampler;
-#[cfg(feature = "window")]
+#[cfg(feature = "legacy-bevy")]
 mod cinema_view;
-#[cfg(feature = "window")]
+#[cfg(feature = "legacy-bevy")]
 mod cursor;
-#[cfg(feature = "window")]
+#[cfg(feature = "legacy-bevy")]
 mod debug;
-#[cfg(feature = "window")]
+#[cfg(feature = "legacy-bevy")]
 mod devmenu;
-#[cfg(feature = "window")]
+#[cfg(feature = "legacy-bevy")]
 mod frontend;
-#[cfg(feature = "window")]
+#[cfg(feature = "legacy-bevy")]
 mod progress;
-#[cfg(feature = "window")]
+#[cfg(feature = "legacy-bevy")]
 mod tour;
-#[cfg(feature = "window")]
+#[cfg(feature = "legacy-bevy")]
 mod realinput;
-#[cfg(feature = "window")]
+#[cfg(feature = "legacy-bevy")]
 mod pilot;
-#[cfg(feature = "window")]
+#[cfg(feature = "legacy-bevy")]
 mod rigs;
-#[cfg(feature = "window")]
+#[cfg(feature = "legacy-bevy")]
 mod dynmesh;
-#[cfg(feature = "window")]
+#[cfg(feature = "legacy-bevy")]
 mod smoke;
-#[cfg(feature = "window")]
+#[cfg(feature = "legacy-bevy")]
 mod ui;
-#[cfg(feature = "window")]
+#[cfg(feature = "legacy-bevy")]
 mod settings;
-#[cfg(feature = "window")]
+#[cfg(feature = "legacy-bevy")]
 mod splash;
-#[cfg(feature = "window")]
+#[cfg(feature = "legacy-bevy")]
 mod weapons;
-#[cfg(feature = "window")]
+#[cfg(feature = "legacy-bevy")]
 mod gles;
-#[cfg(feature = "window")]
+#[cfg(feature = "legacy-bevy")]
 mod window;
-#[cfg(feature = "window")]
+#[cfg(feature = "legacy-bevy")]
 mod window_memory;
-#[cfg(feature = "window")]
+#[cfg(feature = "legacy-bevy")]
 mod zone_fog;
 
 pub struct Args {
@@ -139,18 +139,18 @@ fn main() {
         // Scripted runs (tests, screenshots, perf captures: any P2GAME_SHOTS/EXIT/EXEC/REAL/
         // EXIT_SECS, `--profile-secs`, `--screenshot`) and `P2GAME_MUTE=1` are always muted too; the
         // audio engine still runs, so sound traces keep working. Only interactive play is audible.
-        #[cfg(feature = "window")]
+        #[cfg(feature = "legacy-bevy")]
         let scripted = ["P2GAME_MUTE", "P2GAME_SHOTS", "P2GAME_EXIT", "P2GAME_EXIT_SECS", "P2GAME_EXEC", "P2GAME_REAL", "P2GAME_DEMO_GOTO"]
             .iter()
             .any(|k| std::env::var(k).is_ok_and(|v| !v.trim().is_empty()))
             || has(&a, "--profile-secs")
             || has(&a, "--screenshot");
-        #[cfg(feature = "window")]
+        #[cfg(feature = "legacy-bevy")]
         let windowed = !scripted && !["--config", "--scan", "--boot-all", "--headless", "--smoke", "--progress", "--mute"].iter().any(|f| has(&a, f));
-        #[cfg(not(feature = "window"))]
+        #[cfg(not(feature = "legacy-bevy"))]
         let windowed = false;
         if windowed {
-            #[cfg(feature = "window")]
+            #[cfg(feature = "legacy-bevy")]
             p2game::audio::install_with_device(args.root.clone());
         } else {
             p2game::audio::install(args.root.clone(), None);
@@ -169,7 +169,7 @@ fn main() {
     p2game::subtitles::install();
     // LevelInfo wall clock (Year/Month/Day/Hour/Minute...): save slot timestamps read it.
     p2game::clock::install();
-    #[cfg(feature = "window")]
+    #[cfg(feature = "legacy-bevy")]
     p2game::fx_glue::install(&args.root);
     let cfg = BootConfig::load(&system).unwrap_or_else(|e| {
         eprintln!("cannot read ini files in {}: {e}", system.display());
@@ -191,7 +191,7 @@ fn main() {
         headless(cfg, &args);
         return;
     }
-    #[cfg(feature = "window")]
+    #[cfg(feature = "legacy-bevy")]
     if has(&a, "--progress") {
         let max = flag(&a, "--max-frames").and_then(|s| s.parse().ok()).unwrap_or(30 * 60 * 30);
         let last_day = flag(&a, "--last-day").and_then(|s| s.parse().ok());
@@ -209,7 +209,7 @@ fn main() {
         game.drain_log(false);
         std::process::exit(progress::run(game, &args.root, &args.out, max, last_day));
     }
-    #[cfg(feature = "window")]
+    #[cfg(feature = "legacy-bevy")]
     if has(&a, "--smoke") && !has(&a, "--windowed") {
         let intro = flag(&a, "--intro-secs").and_then(|s| s.parse().ok()).unwrap_or(120.0);
         let max = flag(&a, "--max-frames").and_then(|s| s.parse().ok()).unwrap_or(30 * 300);
@@ -227,11 +227,11 @@ fn main() {
         game.drain_log(false);
         std::process::exit(smoke::run(game, &args.root, &args.out, intro, max));
     }
-    #[cfg(feature = "window")]
+    #[cfg(feature = "legacy-bevy")]
     {
         window::run(cfg, args);
     }
-    #[cfg(not(feature = "window"))]
+    #[cfg(not(feature = "legacy-bevy"))]
     {
         eprintln!("built without the `window` feature; use --headless, --scan, --boot-all or --config");
         std::process::exit(2);
@@ -246,7 +246,7 @@ pub fn open_map(world: &World, name: &str) -> Option<Arc<Package>> {
 }
 
 /// Names of every map in the install (for `--tour`), sorted.
-#[cfg(feature = "window")]
+#[cfg(feature = "legacy-bevy")]
 pub(crate) fn map_list() -> Vec<String> {
     let root = p2game::game_root(None);
     let Ok(cfg) = BootConfig::load(&upkg::ci::join(root, "System")) else { return Vec::new() };
