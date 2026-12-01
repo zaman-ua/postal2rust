@@ -160,6 +160,20 @@ records 1310 (67%) have under 200 triangles and carry 15% of the triangles.
 Board check (when it is back): `tools/board-views-ab.sh <binary>` runs the four views for base /
 merge / minpx / lod / all / merge1500 and prints p50 per window and draws/tris.
 
+## 7. The `ui_frame` bucket on the PC: `hud_bench`
+
+`Frontend` (the script UI: HUD `PostRender`, interactions, input) now lives in the `p2game` library
+(Bevy-free), so `examples/hud_bench.rs` runs it headless on top of the world tick:
+`POSTAL2_DIR=<POSTAL2Editor> cargo +stable run --release -p p2game --no-default-features --example hud_bench -- suburbs-3 300`
+(callgrind: `--toggle-collect=hud_bench::bench_ui`, warm-up frames are not collected).
+
+suburbs-3, spawn: **0.43 ms per UI frame on x86 = ~4 ms on the A55** (the `ui_frame` 4.4–4.8 ms of the
+board log), 1595 script statements and 12 canvas items per frame, 2.5 M instructions per frame
+(1566 per statement), identical on every run. It is pure VM interpretation: `place` 13%, `eval_value` 11%,
+`read` 10%, `eval` 7%, `invoke_fi` 4%, allocator 3%; string-keyed canvas lookups (`MaterialDb::find/size`,
+`Library::package`, `CanvasContext::font`, SipHash) ~1–2% in total. No cheap win left in the host
+side; only a faster VM or fewer script statements would move it.
+
 ## How to reproduce
 
 `P2GAME_CAM_LOG=N` prints `CAM@frame: x,y,z,yaw,pitch` every N script frames (the pose of the
