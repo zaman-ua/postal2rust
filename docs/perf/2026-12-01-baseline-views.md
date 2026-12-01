@@ -71,6 +71,40 @@ heavy views are **not limited by fragment work**; the GL thread's time scales wi
 Next step to localise it: per-draw-class GL timing (static cells, dynamic meshes/skinned actors,
 canvas, fx) in the GL thread, and a run with dynamic meshes disabled in the +180° view.
 
+## 4. What the GL thread spends it on (`P2GAME_GLES_SKIP`, `P2GAME_GLES_PHASES`)
+
+Diagnostic switches in `p2gles/src/bridge/mod.rs`: `P2GAME_GLES_SKIP=world,dyn,skin,particles,hud`
+leaves that part out of the frame (`skin`: draws skinned meshes as rigid, wrong picture, right cost);
+`P2GAME_GLES_PHASES=1` does a `glFinish` after every phase and prints per-phase time every 5 s
+(it serialises the GPU and adds tile flushes, so use it for proportions only).
+Run: spawn view from script frame 100, +180° view from frame 600, 60 s, p50 of the 5 s windows:
+
+| skipped | spawn view | +180° view | draws | tris | GL draw+swap (+180°) |
+|---|---|---|---|---|---|
+| nothing | 26.3–26.7 | 42.2 | 864 | 249k | 40.1 |
+| world | 25.1–26.0 | 30.0 | 402 | 122k | 26.3 |
+| dyn meshes | 25.6–26.3 | 29.5 | 492 | 125k | 16.9 |
+| skin | 26.2–26.8 | 43.3 | 841 | 244k | 40.8 |
+| particles | 26.1–27.1 | 38.7 | 839 | 248k | 38.3 |
+| hud | 25.7–26.5 | 40.2 | 850 | 244k | 38.5 |
+
+- World and dynamic meshes cost about the same (~12 ms each) at about the same triangle count
+  (123k and 119k): roughly **0.1 ms per 1000 triangles** for both, and the whole frame follows
+  triangles (104k tris → GL 14 ms, 253k → 41 ms). With the earlier result (a quarter of the pixels:
+  no change) the GL thread is limited by **vertex/triangle throughput**, not by fragments.
+- Skinning itself is free (the shader's 4-joint blend is not the cost): the price is in the
+  triangle count, not in how a vertex is computed. Matrix upload per draw is not it either.
+- Particles: 25 draws and 1.1k triangles cost 3.5 ms (blended, large, fill-bound).
+  HUD: 8 draws cost 2 ms (blended full-screen quads, fill-bound). Both are candidates for cheap wins.
+- The `phases` run agrees: dyn meshes 12 ms at the spawn view with only 48 draws / 14k triangles
+  of dynamic meshes there, but 24–31 ms in the other views.
+
+Where to cut (ordered by expected gain, none implemented yet): fewer triangles for dynamic meshes
+(NPCs/props far away or small on screen: mesh LOD), better world culling for the 535 world draws /
+150k triangles in the +90°/+180° views (zones/portals/PVS, per-cell frustum + distance), cheaper
+particles/HUD blending (half-res or fewer overdraw layers).
+Question to answer first: which meshes make up the 119k dynamic triangles (census by mesh name).
+
 ## How to reproduce
 
 `P2GAME_CAM_LOG=N` prints `CAM@frame: x,y,z,yaw,pitch` every N script frames (the pose of the

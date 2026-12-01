@@ -144,6 +144,41 @@ pub struct Backend {
     /// Lower-resolution 3D (`P2GAME_GLES_SCALE`).
     scaled: Option<ScaledTarget>,
     size: (u32, u32),
+    /// `P2GAME_GLES_PHASES=1`: glFinish after every phase and a per-phase report (diagnostic only).
+    phases: Option<Phases>,
+    /// `P2GAME_GLES_SKIP=world,dyn,skin,particles,hud`: leaves parts of the frame out (diagnostic only).
+    skip: Vec<String>,
+}
+
+/// Accumulated per-phase GPU+driver time (ms) and counts since the last report.
+struct Phases {
+    since: Instant,
+    frames: u32,
+    ms: [f64; 6],
+    n: [(u64, u64); 6],
+}
+
+const PHASE_NAMES: [&str; 6] = ["world", "dyn meshes", "particles", "hud", "grade", "swap"];
+
+impl Phases {
+    fn new() -> Phases {
+        Phases { since: Instant::now(), frames: 0, ms: [0.0; 6], n: [(0, 0); 6] }
+    }
+    fn add(&mut self, i: usize, ms: f64, draws: u64, tris: u64) {
+        self.ms[i] += ms;
+        self.n[i].0 += draws;
+        self.n[i].1 += tris;
+    }
+    fn frame_done(&mut self) {
+        self.frames += 1;
+        if self.since.elapsed().as_secs() < 5 {
+            return;
+        }
+        let f = self.frames.max(1) as f64;
+        let list: Vec<String> = (0..6).map(|i| format!("{} {:.2} ms ({} d, {}k t)", PHASE_NAMES[i], self.ms[i] / f, self.n[i].0 as f64 / f, self.n[i].1 as f64 / f / 1000.0)).collect();
+        println!("gles-phases: {}", list.join("  "));
+        *self = Phases::new();
+    }
 }
 
 fn load_gl(display: &Display) -> glow::Context {
@@ -161,7 +196,7 @@ impl Backend {
         }
         let gl = load_gl(&s.display);
         let dynamic = Dynamic::new(&gl);
-        Ok(Backend { gl, ctx, surface: s.surface, display: s.display, renderer: None, dynamic, scaled: ScaledTarget::from_env(), size: s.size })
+        Ok(Backend { gl, ctx, surface: s.surface, display: s.display, renderer: None, dynamic, scaled: ScaledTarget::from_env(), size: s.size, skip: std::env::var("P2GAME_GLES_SKIP").unwrap_or_default().split(',').map(str::to_string).filter(|x| !x.is_empty()).collect(), phases: std::env::var_os("P2GAME_GLES_PHASES").map(|_| Phases::new()) })
     }
 
     fn execute(&mut self, cmd: Cmd) -> Option<Done> {
@@ -209,16 +244,29 @@ impl Backend {
             self.surface.resize(&self.ctx, NonZeroU32::new(frame.size.0).unwrap(), NonZeroU32::new(frame.size.1).unwrap());
             self.size = frame.size;
         }
+        if self.skip.iter().any(|x| x == "hud") {
+            frame.hud.clear();
+        }
         let mut drawn = self.draw_cameras(&mut frame.cameras);
         // `render_canvas` adds to the counters of the last pass.
         let before = self.dynamic.draws;
+        let t = Instant::now();
         self.dynamic.render_canvas(&self.gl, frame.hud_size, &frame.hud);
         drawn.draws += self.dynamic.draws - before;
+        let hud_draws = (self.dynamic.draws - before) as u64;
+        self.finish_phase(3, t, hud_draws, 0);
+        let t = Instant::now();
         if let Some((offset, slope, inv_gamma)) = frame.grade {
             self.dynamic.render_grade(&self.gl, self.size, offset, slope, inv_gamma);
         }
+        self.finish_phase(4, t, 0, 0);
         let capture = frame.capture.then(|| self.read_frame());
+        let t = Instant::now();
         let _ = self.surface.swap_buffers(&self.ctx);
+        if let Some(p) = &mut self.phases {
+            p.add(5, t.elapsed().as_secs_f64() * 1000.0, 0, 0);
+            p.frame_done();
+        }
         Done { drawn, busy: start.elapsed(), capture }
     }
 
@@ -235,6 +283,20 @@ impl Backend {
             self.gl.viewport(0, 0, size.0 as i32, size.1 as i32);
         }
         for cam in cameras {
+            if !self.skip.is_empty() {
+                let has = |k: &str| self.skip.iter().any(|x| x == k);
+                if has("dyn") {
+                    cam.meshes.clear();
+                }
+                if has("skin") {
+                    for d in cam.meshes.iter_mut() {
+                        d.joints = None;
+                    }
+                }
+                if has("particles") {
+                    cam.particles.clear();
+                }
+            }
             unsafe {
                 self.gl.depth_mask(true);
                 // Chunks wholly beyond the fog are not drawn: what shows there must be fog colour.
@@ -247,17 +309,27 @@ impl Backend {
                     None => self.gl.clear(glow::DEPTH_BUFFER_BIT),
                 }
             }
-            if let Some(world) = self.renderer.as_mut().filter(|_| cam.world) {
+            let skip_world = self.skip.iter().any(|x| x == "world");
+            if let Some(world) = self.renderer.as_mut().filter(|_| cam.world && !skip_world) {
                 if let Some((start, end, color)) = cam.fog {
                     world.fog = (start, end);
                     world.fog_color = color;
                 }
+                let t = Instant::now();
                 world.render(cam.view_proj, cam.pos, size);
                 drawn.draws += world.stats.draws;
                 drawn.tris += world.stats.tris;
+                let (d, tr) = (world.stats.draws as u64, world.stats.tris);
+                self.finish_phase(0, t, d, tr);
             }
+            let t = Instant::now();
             self.dynamic.render(&self.gl, cam.view_proj, cam.pos, &cam.env, &mut cam.meshes);
+            let (d1, t1) = (self.dynamic.draws as u64, self.dynamic.tris);
+            self.finish_phase(1, t, d1, t1);
+            let t = Instant::now();
             self.dynamic.render_particles(&self.gl, cam.view_proj, cam.pos, &cam.env, &mut cam.particles);
+            let (d2, t2) = (self.dynamic.draws as u64, self.dynamic.tris);
+            self.finish_phase(2, t, d2.saturating_sub(d1), t2.saturating_sub(t1));
             drawn.draws += self.dynamic.draws;
             drawn.tris += self.dynamic.tris;
         }
@@ -265,6 +337,15 @@ impl Backend {
             target.finish(&self.gl, window);
         }
         drawn
+    }
+
+    /// With `P2GAME_GLES_PHASES`: waits for the GPU and books the time since `t` to phase `i`.
+    fn finish_phase(&mut self, i: usize, t: Instant, draws: u64, tris: u64) {
+        if self.phases.is_some() {
+            unsafe { self.gl.finish() };
+            let ms = t.elapsed().as_secs_f64() * 1000.0;
+            self.phases.as_mut().unwrap().add(i, ms, draws, tris);
+        }
     }
 
     fn read_frame(&self) -> (u32, u32, Vec<u8>) {
