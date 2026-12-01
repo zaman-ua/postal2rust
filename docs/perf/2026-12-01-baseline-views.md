@@ -247,6 +247,18 @@ stays per cell. Standalone `p2gles` on the real map (draws / triangles; pixel-id
 No extra triangles (unlike merging at bake time, which also lost culling), so `P2GLES_MERGE_TRIS` now defaults to 0.
 Cost: copying the visible indices each frame (~2 MB at 180k triangles). Board: `tools/board-views-ab.sh` (`base` vs `compact`).
 
+## 11. Smaller main-thread wins (all measured on the PC, game state hash unchanged)
+
+| change | measure | before -> after |
+|---|---|---|
+| `Value` 40 -> 32 bytes (boxed `DelegateTo`, size test) | callgrind, tick_bench / hud_bench | 1409.1 M -> 1387.7 M (-1.5%) / 749.4 M -> 731.6 M (-2.4%) |
+| dynmesh tracker on a fixed-seed fast hash | windowed bench, `dyn_meshes` | 0.24 -> 0.20 ms (-15%) |
+| line sweeps: plane + edge prefilter (`sweep_core`, bit-identical on 200k random cases incl. near-edge lines) | `trace_bench`, 40k sight-like lines on suburbs-3 | 8.1-8.3 -> 6.5-7.0 us per trace (-17%), same checksum |
+| terrain traces: band of cells (section 8) | windowed bench, `ai` hook | 0.40 -> 0.20 ms |
+
+Tried and dropped: splitting `Vm::place` into a small hot function and a cold one (+-0.3%, PGO already lays code out);
+parallel per-actor animation on the PC (slower, kept behind `P2GAME_ANIM_THREADS`).
+
 ## How to reproduce
 
 `P2GAME_CAM_LOG=N` prints `CAM@frame: x,y,z,yaw,pitch` every N script frames (the pose of the
