@@ -215,6 +215,20 @@ mismatch warnings for the hot crates), so the shipped build can use it without r
 a profile collected on the board itself (instrumented aarch64 binary) would match even better. Board check:
 `tools/board-pgo-ab.sh <dir>` (plain and PGO benches, A B B A) and the PGO dist game binary in `board-views-ab.sh`.
 
+PGO trained also on the windowed game (`tools/docker-host/pgo-win-gen.sh`: instrumented x86 windowed build, run under
+Xvfb through the four views for 90 s, merged with the bench profiles, `pgo-win-use.sh`). Main thread of the windowed
+game on the PC (`tools/pc-windowed-ab.sh`, A P P A, same source):
+
+| | plain (A1, A2) | PGO (P1, P2) |
+|---|---|---|
+| main-thread total | 3.91, 3.92 ms | 3.70, 3.37 ms (mean -10%) |
+| post_update / pre_update | 0.45 / 0.23 | 0.36 / 0.17 |
+| ui_frame / dyn_meshes | 0.70 / 0.24 | 0.63 / 0.20 |
+| anim / ai | 0.72 / 0.20 | 0.65 / 0.16 |
+
+The Bevy-side systems gain as much as the VM (-15..-20%), since their code and the frame collection are in the profile.
+The aarch64 dist game for the board: `tools/docker-host/build-p2rust-pgo-game.sh`.
+
 ## How to reproduce
 
 `P2GAME_CAM_LOG=N` prints `CAM@frame: x,y,z,yaw,pitch` every N script frames (the pose of the
