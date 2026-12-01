@@ -151,12 +151,47 @@ pub fn sweep_shape_tri(c: Vec3, shape: &Shape, d: Vec3, tri: &[Vec3; 3]) -> Opti
 }
 
 /// Same as [`sweep_shape_tri`] with the shape features precomputed (hot loop).
+#[inline]
 pub(crate) fn sweep_impl(c: Vec3, shape: &Shape, faces: &[Vec3], sedges: &[Vec3], d: Vec3, tri: &[Vec3; 3]) -> Option<TriHit> {
+    sweep_core(c, shape, faces, sedges, d, tri, true)
+}
+
+/// `prefilter` skips the 16+ separating axes for triangles whose plane the shape never reaches during
+/// the sweep (almost every candidate of a long line trace). The test only rejects what the full test
+/// would reject (conservative margin), so the results are bit-identical; `false` runs the full test.
+pub(crate) fn sweep_core(c: Vec3, shape: &Shape, faces: &[Vec3], sedges: &[Vec3], d: Vec3, tri: &[Vec3; 3], prefilter: bool) -> Option<TriHit> {
     let v = [tri[0] - c, tri[1] - c, tri[2] - c];
     let edges = [v[1] - v[0], v[2] - v[1], v[0] - v[2]];
     let n = edges[0].cross(edges[1]);
     if n.length_squared() < 1e-10 {
         return None;
+    }
+    if prefilter {
+        // Signed distances of the start and end centres from the triangle's plane, times |n|, against the
+        // shape's reach along the normal (also times |n|). Both beyond the reach on one side: no contact.
+        let p = v[0].dot(n);
+        let sn = d.dot(n);
+        let rn = shape.radius_along(n);
+        let reach = rn + 1e-3 * (p.abs() + sn.abs() + rn);
+        if (p > reach && p - sn > reach) || (p < -reach && p - sn < -reach) {
+            return None;
+        }
+        // A line (no extent): where it crosses the plane it must be inside the triangle. Rejects only
+        // when the crossing is outside an edge by more than 1e-3 of the triangle's scale, far beyond
+        // what the full test's rounding could accept.
+        if matches!(shape, Shape::Box(e) if *e == Vec3::ZERO) {
+            let (nn, dd) = (n.length_squared(), d.length_squared());
+            if sn * sn > 1e-12 * nn * dd {
+                let q = d * (p / sn);
+                for i in 0..3 {
+                    let (e, w) = (edges[i], q - v[i]);
+                    let cc = e.cross(w).dot(n);
+                    if cc < 0.0 && cc * cc > 1e-6 * nn * e.length_squared() * (w.length_squared() + e.length_squared()) {
+                        return None;
+                    }
+                }
+            }
+        }
     }
     let mut enter = f32::NEG_INFINITY;
     let mut exit = f32::INFINITY;
@@ -247,6 +282,47 @@ pub fn box_triangles(b: &Aabb) -> Vec<[Vec3; 3]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn rnd(s: &mut u64) -> f32 {
+        *s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        ((*s >> 40) as f32) / (1u64 << 24) as f32
+    }
+
+    /// The plane prefilter must not change any result: same hit or miss, bit for bit.
+    #[test]
+    fn prefilter_is_bit_identical() {
+        let mut seed = 99u64;
+        let (mut hits, mut skipped) = (0, 0);
+        for i in 0..200_000 {
+            let mut p = |s: &mut u64, k: f32| Vec3::new((rnd(s) - 0.5) * k, (rnd(s) - 0.5) * k, (rnd(s) - 0.5) * k);
+            let tri = [p(&mut seed, 400.0), p(&mut seed, 400.0), p(&mut seed, 400.0)];
+            let c = p(&mut seed, 300.0);
+            let d = if i % 3 == 0 { p(&mut seed, 20.0) } else { p(&mut seed, 600.0) };
+            let shape = match i % 4 {
+                0 => Shape::POINT,
+                1 => Shape::Box(Vec3::new(10.0 + rnd(&mut seed) * 30.0, 10.0 + rnd(&mut seed) * 30.0, 20.0 + rnd(&mut seed) * 40.0)),
+                2 => Shape::Cylinder { radius: 10.0 + rnd(&mut seed) * 30.0, half_height: 20.0 + rnd(&mut seed) * 40.0 },
+                _ => Shape::Box(Vec3::splat(0.01)),
+            };
+            // Every fifth case: a line through a point close to the triangle's edges (inside or just outside).
+            let (c, d, shape) = if i % 5 == 4 {
+                let (u, v) = (rnd(&mut seed) * 1.04 - 0.02, rnd(&mut seed) * 1.04 - 0.02);
+                let target = tri[0] + (tri[1] - tri[0]) * u + (tri[2] - tri[0]) * v;
+                let dir = p(&mut seed, 2.0).normalize_or_zero() * (10.0 + rnd(&mut seed) * 300.0);
+                (target - dir * (0.2 + rnd(&mut seed) * 0.8), dir * 2.0, Shape::POINT)
+            } else {
+                (c, d, shape)
+            };
+            let (faces, sedges) = shape.features();
+            let full = sweep_core(c, &shape, &faces, &sedges, d, &tri, false);
+            let fast = sweep_core(c, &shape, &faces, &sedges, d, &tri, true);
+            let key = |h: &Option<TriHit>| h.map(|h| (h.t.to_bits(), h.normal.to_array().map(f32::to_bits), h.start_solid, h.depth.to_bits()));
+            assert_eq!(key(&full), key(&fast), "differs for {shape:?} c {c} d {d} tri {tri:?}");
+            hits += full.is_some() as u32;
+            skipped += full.is_none() as u32;
+        }
+        assert!(hits > 1000 && skipped > 1000, "the test must cover both outcomes ({hits} hits, {skipped} misses)");
+    }
 
     fn floor() -> [Vec3; 3] {
         [Vec3::new(-100.0, -100.0, 0.0), Vec3::new(100.0, -100.0, 0.0), Vec3::new(0.0, 100.0, 0.0)]
