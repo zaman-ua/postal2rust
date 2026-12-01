@@ -13,6 +13,11 @@ use bevy::prelude::*;
 use p2anim::rig::{c_mat, make_image, to_bevy};
 use p2game::host::{actor_world, resolve_path};
 use std::collections::{HashMap, HashSet};
+
+/// Object ids are small dense integers: a fixed-seed fast hash instead of SipHash (these maps are
+/// probed for every candidate actor every frame; nothing depends on their iteration order).
+type FastSet<K> = HashSet<K, foldhash::fast::FixedState>;
+type FastMap<K, V> = HashMap<K, V, foldhash::fast::FixedState>;
 use upkg::library::{Library, Obj};
 use upkg::texture::read_texture;
 use uscript::prop;
@@ -131,7 +136,7 @@ struct DynActor {
 #[derive(Default)]
 pub struct DynMeshTracker {
     /// Level actors p2view did not draw but that have a static mesh (class-default StaticMesh).
-    level_extra: HashSet<ObjId>,
+    level_extra: FastSet<ObjId>,
     /// Static lighting for level_extra actors (built at level load).
     lighting: Option<std::sync::Arc<ActorLighting>>,
     /// Bake-ahead of the level pickups' vertex colours, started at level load on a worker (see
@@ -143,7 +148,7 @@ pub struct DynMeshTracker {
     ahead_coll: Option<std::sync::Arc<p2collide::World>>,
     /// Highest actor id handled at load (everything at or below it is a level actor or skipped).
     floor: Option<ObjId>,
-    actors: HashMap<ObjId, DynActor>,
+    actors: FastMap<ObjId, DynActor>,
     /// Per static mesh path: section meshes and materials (None if the mesh failed to load).
     cache: HashMap<String, Option<Vec<(Handle<Mesh>, Handle<StandardMaterial>)>>>,
     textures: HashMap<(usize, usize), Option<Handle<Image>>>,
@@ -515,7 +520,7 @@ pub fn update(
     let mut want: Vec<(ObjId, String)> = Vec::new();
     // Candidates that draw a static mesh this frame (the place pass below reuses it rather than
     // evaluating `static_mesh_path` a second time per actor; the VM does not change in between).
-    let mut drawn: HashSet<ObjId> = HashSet::with_capacity(tracker.actors.len() + 8);
+    let mut drawn: FastSet<ObjId> = FastSet::with_capacity_and_hasher(tracker.actors.len() + 8, Default::default());
     // Candidates are the runtime-spawned suffix and the level's extra mesh actors. Spawning
     // appends IDs allocated after the load floor, and removing destroyed actors keeps order.
     let first_runtime = floor.map_or(0, |f| vm.actors.partition_point(|&a| a <= f));
