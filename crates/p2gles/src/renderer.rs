@@ -90,46 +90,6 @@ pub struct Options {
     pub skip_exports: std::collections::HashSet<usize>,
 }
 
-/// Default triangle budget of [`merge_small_chunks`] (`P2GLES_MERGE_TRIS=n`). Off: with `compact` the
-/// visible chunks of a material are gathered per frame, which merges without losing the fine culling
-/// (suburbs-3 +180: 632 draws, 285 compacted, 286 with a budget of 400 on top).
-const MERGE_TRIS: usize = 0;
-
-/// Merges neighbouring chunks of the same material while their union stays small: a cell holds a
-/// sliver of most materials (two thirds of the chunks of suburbs-3 have under 200 triangles and
-/// carry 15% of them), and every draw call costs the CPU about as much as a few thousand
-/// triangles do. Cells are grouped 2x2, then 4x4, 8x8 and 16x16. Blended chunks are left alone:
-/// they are sorted by their centre.
-fn merge_small_chunks(mut cur: HashMap<(Key, i32, i32), Chunk>, budget: usize) -> HashMap<(Key, i32, i32), Chunk> {
-    if budget == 0 {
-        return cur;
-    }
-    for f in [2, 4, 8, 16] {
-        let mut groups: HashMap<(Key, i32, i32), Vec<(Key, i32, i32)>> = HashMap::new();
-        for k in cur.keys().filter(|k| k.0.pass != Pass::Blended) {
-            groups.entry((k.0, k.1.div_euclid(f), k.2.div_euclid(f))).or_default().push(*k);
-        }
-        for (_, mut members) in groups {
-            if members.len() < 2 || members.iter().map(|m| cur[m].idx.len() / 3).sum::<usize>() > budget {
-                continue;
-            }
-            members.sort_by_key(|m| (m.1, m.2));
-            let first = members[0];
-            let mut base = cur.remove(&first).unwrap();
-            for m in &members[1..] {
-                let c = cur.remove(m).unwrap();
-                let off = base.verts.len() as u32;
-                base.verts.extend(c.verts);
-                base.idx.extend(c.idx.iter().map(|i| i + off));
-                base.lo = base.lo.min(c.lo);
-                base.hi = base.hi.max(c.hi);
-            }
-            cur.insert(first, base);
-        }
-    }
-    cur
-}
-
 struct Baker {
     chunks: HashMap<(Key, i32, i32), Chunk>,
     cell: f32,
@@ -411,9 +371,7 @@ impl Renderer {
             }
 
             // ------------- finalise buffers -------------
-            let budget = std::env::var("P2GLES_MERGE_TRIS").ok().and_then(|v| v.parse().ok()).unwrap_or(MERGE_TRIS);
-            let chunks = merge_small_chunks(baker.chunks, budget);
-            let mut keys: Vec<_> = chunks.into_iter().collect();
+            let mut keys: Vec<_> = baker.chunks.into_iter().collect();
             keys.sort_by_key(|((k, cx, cz), _)| (k.pass as u8, k.order, k.tex, k.lm, k.alpha_map, k.blend, k.two_sided, k.mode, *cx, *cz));
             let mut verts: Vec<V> = Vec::new();
             let mut idx: Vec<u32> = Vec::new();
@@ -600,6 +558,7 @@ impl Renderer {
                 None
             };
             let mut items: Vec<Item> = Vec::new();
+            let mut vis: Vec<usize> = Vec::new();
             for (pi, order) in self.order.iter().enumerate() {
                 if self.skip_passes[pi] {
                     continue;
@@ -617,7 +576,8 @@ impl Renderer {
                 if blended {
                     items.extend(list.iter().map(|&di| Item::One(di)));
                 } else {
-                    let vis: Vec<usize> = list.iter().copied().filter(|&di| visible(&self.draws[di], no_cull)).collect();
+                    vis.clear();
+                    vis.extend(list.iter().copied().filter(|&di| visible(&self.draws[di], no_cull)));
                     stream.clear();
                     let mut i = 0;
                     while i < vis.len() {
@@ -721,8 +681,11 @@ impl Renderer {
                                 gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(b));
                                 gl.draw_elements(glow::TRIANGLES, d.count, glow::UNSIGNED_INT, 0);
                             } else if let Some(draw_range) = draw_range {
+                                // The shared buffer may have been replaced by a gathered draw's.
+                                gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, self.shared_ibo);
                                 draw_range(glow::TRIANGLES, d.vmin, d.vmax, d.count, glow::UNSIGNED_INT, (d.first as usize * 4) as *const std::ffi::c_void);
                             } else {
+                                gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, self.shared_ibo);
                                 gl.draw_elements(glow::TRIANGLES, d.count, glow::UNSIGNED_INT, d.first * 4);
                             }
                             stats.tris += d.count as u64 / 3;
@@ -886,48 +849,5 @@ mod tests {
             // Texture coordinates follow the positions.
             assert!(out.iter().flatten().all(|q| (q.uv[0] - q.pos[0]).abs() < 1e-3 && (q.uv[1] - q.pos[2]).abs() < 1e-3));
         }
-    }
-}
-
-#[cfg(test)]
-mod merge_tests {
-    use super::*;
-
-    fn key(tex: u32, pass: Pass) -> Key {
-        Key { tex, lm: NONE, alpha_map: NONE, blend: 0, two_sided: false, mode: 0, pass, order: 0 }
-    }
-
-    fn chunk(tris: usize, at: f32) -> Chunk {
-        let v = V { pos: [at, 0.0, 0.0], uv: [0.0; 2], uv2: [0.0; 2], col: [0; 4] };
-        Chunk { verts: vec![v; 3], idx: (0..tris * 3).map(|i| (i % 3) as u32).collect(), lo: Vec3::new(at, 0.0, 0.0), hi: Vec3::new(at, 0.0, 0.0) }
-    }
-
-    #[test]
-    fn small_neighbours_of_one_material_merge() {
-        let mut m = HashMap::new();
-        m.insert((key(1, Pass::Opaque), 0, 0), chunk(10, 0.0));
-        m.insert((key(1, Pass::Opaque), 1, 0), chunk(20, 50.0));
-        m.insert((key(2, Pass::Opaque), 1, 0), chunk(5, 50.0)); // another material stays apart
-        m.insert((key(1, Pass::Blended), 0, 0), chunk(5, 0.0)); // blended is never merged
-        m.insert((key(1, Pass::Blended), 1, 0), chunk(5, 50.0));
-        let out = merge_small_chunks(m, 400);
-        assert_eq!(out.len(), 4);
-        let merged = &out[&(key(1, Pass::Opaque), 0, 0)];
-        assert_eq!(merged.idx.len() / 3, 30);
-        assert_eq!(merged.verts.len(), 6);
-        assert!(merged.idx.iter().all(|&i| (i as usize) < merged.verts.len()));
-        assert_eq!((merged.lo.x, merged.hi.x), (0.0, 50.0));
-    }
-
-    #[test]
-    fn big_groups_and_a_zero_budget_stay_split() {
-        let mut m = HashMap::new();
-        m.insert((key(1, Pass::Opaque), 0, 0), chunk(300, 0.0));
-        m.insert((key(1, Pass::Opaque), 1, 0), chunk(300, 50.0));
-        assert_eq!(merge_small_chunks(m, 400).len(), 2);
-        let mut m = HashMap::new();
-        m.insert((key(1, Pass::Opaque), 0, 0), chunk(1, 0.0));
-        m.insert((key(1, Pass::Opaque), 1, 0), chunk(1, 50.0));
-        assert_eq!(merge_small_chunks(m, 0).len(), 2);
     }
 }

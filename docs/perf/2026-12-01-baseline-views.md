@@ -244,7 +244,7 @@ stays per cell. Standalone `p2gles` on the real map (draws / triangles; pixel-id
 | +180° | 632 / 153k | **285** / 153k | 511 / 161k |
 | +270° | 81 / 32k | **45** / 32k | 101 / 38k |
 
-No extra triangles (unlike merging at bake time, which also lost culling), so `P2GLES_MERGE_TRIS` now defaults to 0.
+No extra triangles (unlike merging at bake time, which also lost culling): the bake-time merge of section 6 was removed.
 Cost: copying the visible indices each frame (~2 MB at 180k triangles). Board: `tools/board-views-ab.sh` (`base` vs `compact`).
 
 ## 11. Smaller main-thread wins (all measured on the PC, game state hash unchanged)
