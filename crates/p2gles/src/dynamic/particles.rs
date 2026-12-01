@@ -38,28 +38,52 @@ impl Dynamic {
             gl.disable(glow::CULL_FACE);
             gl.enable(glow::DEPTH_TEST);
             gl.active_texture(glow::TEXTURE0);
+            // State is set only when it differs from the previous batch's (see `render_canvas`).
+            let l_params = c.loc["uParams"].as_ref();
+            let mut cur_style: Option<u8> = None;
+            let mut cur_ztest: Option<bool> = None;
+            let mut cur_mask: Option<bool> = None;
+            let mut cur_tex: Option<Option<u64>> = None;
+            let mut params: Option<[f32; 4]> = None;
             for d in draws.iter() {
                 let Some(m) = self.meshes.get(&d.mesh) else { continue };
-                match d.style {
-                    0 => gl.disable(glow::BLEND),
-                    s => {
-                        gl.enable(glow::BLEND);
-                        let (a, b) = match s {
-                            1 => (glow::SRC_ALPHA, glow::ONE_MINUS_SRC_ALPHA),
-                            2 => (glow::DST_COLOR, glow::SRC_COLOR),
-                            3 => (glow::ONE, glow::ONE),
-                            4 => (glow::ONE, glow::ONE_MINUS_SRC_ALPHA),
-                            5 => (glow::ZERO, glow::ONE_MINUS_SRC_COLOR),
-                            _ => (glow::ONE, glow::ONE_MINUS_SRC_COLOR),
-                        };
-                        gl.blend_func(a, b);
+                if cur_style != Some(d.style) {
+                    cur_style = Some(d.style);
+                    match d.style {
+                        0 => gl.disable(glow::BLEND),
+                        s => {
+                            gl.enable(glow::BLEND);
+                            let (a, b) = match s {
+                                1 => (glow::SRC_ALPHA, glow::ONE_MINUS_SRC_ALPHA),
+                                2 => (glow::DST_COLOR, glow::SRC_COLOR),
+                                3 => (glow::ONE, glow::ONE),
+                                4 => (glow::ONE, glow::ONE_MINUS_SRC_ALPHA),
+                                5 => (glow::ZERO, glow::ONE_MINUS_SRC_COLOR),
+                                _ => (glow::ONE, glow::ONE_MINUS_SRC_COLOR),
+                            };
+                            gl.blend_func(a, b);
+                        }
                     }
                 }
-                gl.depth_func(if d.z_test { glow::LEQUAL } else { glow::ALWAYS });
-                gl.depth_mask(d.z_write || d.style == 0);
+                if cur_ztest != Some(d.z_test) {
+                    cur_ztest = Some(d.z_test);
+                    gl.depth_func(if d.z_test { glow::LEQUAL } else { glow::ALWAYS });
+                }
+                let mask = d.z_write || d.style == 0;
+                if cur_mask != Some(mask) {
+                    cur_mask = Some(mask);
+                    gl.depth_mask(mask);
+                }
                 let tex = d.tex.and_then(|t| self.textures.get(&t).copied());
-                gl.bind_texture(glow::TEXTURE_2D, Some(tex.unwrap_or(self.white)));
-                gl.uniform_4_f32(c.loc["uParams"].as_ref(), d.alpha_ref, d.alpha_test as i32 as f32, d.style as f32, tex.is_some() as i32 as f32);
+                if cur_tex != Some(d.tex) {
+                    cur_tex = Some(d.tex);
+                    gl.bind_texture(glow::TEXTURE_2D, Some(tex.unwrap_or(self.white)));
+                }
+                let p = [d.alpha_ref, d.alpha_test as i32 as f32, d.style as f32, tex.is_some() as i32 as f32];
+                if params != Some(p) {
+                    params = Some(p);
+                    gl.uniform_4_f32(l_params, p[0], p[1], p[2], p[3]);
+                }
                 gl.bind_vertex_array(Some(m.vao));
                 gl.draw_elements(glow::TRIANGLES, m.count, glow::UNSIGNED_INT, 0);
                 self.draws += 1;
