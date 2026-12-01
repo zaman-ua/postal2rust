@@ -1240,7 +1240,7 @@ pub(crate) fn cam_rot(yaw: f32, pitch: f32) -> Quat {
 /// `P2GAME_CAM_AT="F:x,y,z,yaw,pitch;..."` (Unreal units, yaw/pitch in Unreal angle units): from
 /// script frame F on, the 3D camera is pinned there. Visual A/B tests take screenshots from the
 /// same viewpoints regardless of where the player walked.
-fn cam_override(sim: NonSend<Sim>, mut cams: Query<&mut Transform, (With<Camera3d>, Without<outdoor::SkyCamera>)>, mut steps: Local<Option<Vec<(u64, [f32; 5])>>>) {
+fn cam_override(sim: NonSend<Sim>, mut cams: Query<&mut Transform, (With<Camera3d>, Without<outdoor::SkyCamera>)>, mut steps: Local<Option<Vec<(u64, [f32; 5])>>>, mut log_every: Local<Option<Option<u64>>>) {
     let steps = steps.get_or_insert_with(|| {
         std::env::var("P2GAME_CAM_AT")
             .unwrap_or_default()
@@ -1253,6 +1253,16 @@ fn cam_override(sim: NonSend<Sim>, mut cams: Query<&mut Transform, (With<Camera3
             })
             .collect()
     });
+    // `P2GAME_CAM_LOG=N`: every N script frames print the camera pose in `P2GAME_CAM_AT` format
+    // (to pick viewpoints for benchmarks).
+    if let Some(n) = *log_every.get_or_insert_with(|| std::env::var("P2GAME_CAM_LOG").ok().and_then(|s| s.parse::<u64>().ok()).filter(|&n| n > 0)) {
+        if sim.frames % n == 0 {
+            if let Some(tf) = cams.iter().next() {
+                let (p, f) = (tf.translation * scene::UU_PER_M, tf.forward());
+                println!("CAM@{}: {:.0},{:.0},{:.0},{:.0},{:.0}", sim.frames, p.x, p.z, p.y, f.z.atan2(f.x).rem_euclid(std::f32::consts::TAU) / ROT, f.y.asin() / ROT);
+            }
+        }
+    }
     let Some((_, v)) = steps.iter().rev().find(|(f, _)| sim.frames >= *f) else { return };
     let pos = scene::to_bevy([v[0], v[1], v[2]]);
     let (yaw, pitch) = (v[3] * ROT, v[4] * ROT);

@@ -31,7 +31,7 @@ Bevy здесь не является физическим движком. `p2ga
 
 ## 3. Этап 0 — воспроизводимая база производительности
 
-- [ ] Снять baseline именно на целевой плате: две карты suburbs-3 и estates, фиксированное положение камеры, одинаковое разрешение 800x480, одинаковые настройки и маршрут воспроизведения; отдельные замеры неподвижной сцены, движения, насыщенной динамической сцены, HUD/menu, перехода карты.
+- [ ] (частично: suburbs-3, 4 ракурса, см. docs/perf/2026-12-01-baseline-views.md; важно: ракурс «спиной к старту» упирается в GL-поток, 43 мс, а не в главный) Снять baseline именно на целевой плате: две карты suburbs-3 и estates, фиксированное положение камеры, одинаковое разрешение 800x480, одинаковые настройки и маршрут воспроизведения; отдельные замеры неподвижной сцены, движения, насыщенной динамической сцены, HUD/menu, перехода карты.
 - [ ] Собрать `P2_FEATURES="" P2_PROFILE=dist tools/docker/build.sh arm p2game`. Запустить с `P2GAME_GLES=1`. arm-board нужен для legacy Bevy renderer, не GLES; его исключение само по себе не удаляет Bevy.
 - [ ] Зафиксировать release/dist, target-cpu (сейчас cortex-a55), Mesa, governor, температуру, vsync, длительность прогрева и измерения. Сравнивать только одинаковые настройки.
 - [ ] Записать p50/p95/p99 wall frame time, CPU time, VM/physics/animation, ECS collect, GL draw+swap, main-thread wait, draw calls, RSS/PSS, время загрузки, размер binary. Использовать текущие логи window.rs и gles/frame.rs; добавить недостающие counters без постоянных аллокаций.
@@ -52,7 +52,7 @@ Bevy здесь не является физическим движком. `p2ga
 - [x] p2fx: разделить load/sim/geom/vm/decal/collide и Bevy plugin/render_vm; заменить оставшиеся Bevy math types на glam либо собственные типы, сохранить core semantics. (Сделано: Bevy-часть lib.rs -> plugin.rs, render_vm и FxCollision Resource под feature `bevy`; core на glam.)
 - [x] Проверить p2sound и p2movie default-features: p2view сейчас может транзитивно включать Bevy через p2sound. Оставить audio device feature независимым. (p2game уже берёт оба с default-features = false; Bevy через p2sound тянет только p2view.)
 - [ ] p2game: выделить features native-gles и legacy-bevy (старый window сохранить как совместимый alias на время миграции), dev-tools отдельно. native-gles включает GL, window/input, audio, canvas/fx core; legacy включает Bevy adapters. Не включать оба backend через default-features в ARM сборке.
-- [ ] Сохранить headless mode и примеры, проверить cargo tree -p p2game --no-default-features -e normal,features. По завершении headless graph не должен содержать Bevy.
+- [x] Сохранить headless mode и примеры, проверить cargo tree -p p2game --no-default-features -e normal,features. По завершении headless graph не должен содержать Bevy. (Проверено: `cargo +stable tree -p p2game --no-default-features -e normal,build` — ни bevy/wgpu/naga/winit/p2view/p2gles; `cargo +stable check` проходит. Nightly 1.85 не собирает rodio 0.22 — нужен stable.)
 
 Критерий: core crates собираются без полного Bevy, legacy frontend работает. Чистый headless запускает тесты VM, collision, physics и animation. Не удалять patches/ до проверки legacy.
 
