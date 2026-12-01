@@ -210,6 +210,7 @@ impl Dynamic {
     pub fn render(&mut self, gl: &glow::Context, vp: Mat4, cam: Vec3, env: &Env, draws: &mut [Draw]) {
         self.draws = 0;
         self.tris = 0;
+        self.kinds = [0; 4];
         let rank = |d: &Draw| -> u8 {
             (d.overlay as u8) * 4
                 + match d.blend {
@@ -404,6 +405,7 @@ impl Dynamic {
                     gl.draw_elements(glow::TRIANGLES, m.count, glow::UNSIGNED_INT, 0);
                 }
                 self.draws += 1;
+                self.kinds[if d.joints.is_some() { 0 } else if !matches!(d.blend, Blend::Opaque | Blend::Mask) { 1 } else if run > 1 { 2 } else { 3 }] += 1;
                 self.tris += (m.count as u64 / 3) * run as u64;
             }
             gl.front_face(glow::CCW);

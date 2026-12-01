@@ -51,6 +51,8 @@ pub struct Dynamic {
     aniso: bool,
     pub draws: u32,
     pub tris: u64,
+    /// Draw calls of the last `render` by kind: skinned, blended rigid, instanced runs, single rigid.
+    pub kinds: [u32; 4],
 }
 
 impl Dynamic {
@@ -68,7 +70,7 @@ impl Dynamic {
         let canvas = CanvasProg::new(gl, CANVAS_VS, CANVAS_FS, &["uVP", "uTint", "uSlotColor[0]", "uXu[0]", "uXv[0]", "uKinds", "uOps", "uParams", "uTex0", "uTex1", "uTex2"]);
         let part = CanvasProg::new(gl, PART_VS, PART_FS, &["uVP", "uCam", "uParams", "uFog", "uFogColor", "uTex"]);
         let inst_vbo = unsafe { gl.create_buffer().unwrap() };
-        Dynamic { progs, canvas, part, grade: None, meshes: Default::default(), textures: Default::default(), white, inst_vbo, joint_texture: None, aniso, draws: 0, tris: 0 }
+        Dynamic { progs, canvas, part, grade: None, meshes: Default::default(), textures: Default::default(), white, inst_vbo, joint_texture: None, aniso, draws: 0, tris: 0, kinds: [0; 4] }
     }
 
     pub fn has_mesh(&self, id: u64) -> bool {

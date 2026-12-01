@@ -63,6 +63,12 @@ struct Chunk {
 pub type DrawRangeElementsFn = unsafe extern "system" fn(u32, u32, u32, i32, u32, *const std::ffi::c_void);
 pub static DRAW_RANGE_ELEMENTS: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
 
+/// One draw call of the baked world: a chunk, or the visible chunks of one material gathered.
+enum Item {
+    One(usize),
+    Many { key: Key, first: i32, count: i32, vmin: u32, vmax: u32 },
+}
+
 struct Draw {
     key: Key,
     first: i32, // first index
@@ -84,8 +90,10 @@ pub struct Options {
     pub skip_exports: std::collections::HashSet<usize>,
 }
 
-/// Default triangle budget of [`merge_small_chunks`]; `P2GLES_MERGE_TRIS=0` turns merging off.
-const MERGE_TRIS: usize = 400;
+/// Default triangle budget of [`merge_small_chunks`] (`P2GLES_MERGE_TRIS=n`). Off: with `compact` the
+/// visible chunks of a material are gathered per frame, which merges without losing the fine culling
+/// (suburbs-3 +180: 632 draws, 285 compacted, 286 with a budget of 400 on top).
+const MERGE_TRIS: usize = 0;
 
 /// Merges neighbouring chunks of the same material while their union stays small: a cell holds a
 /// sliver of most materials (two thirds of the chunks of suburbs-3 have under 200 triangles and
@@ -155,6 +163,13 @@ pub struct Renderer {
     vbo: glow::Buffer,
     shared_ibo: Option<glow::Buffer>,
     draws: Vec<Draw>,
+    /// The baked world's indices on the CPU, to gather the visible chunks of one material into a
+    /// single draw call (`compact`).
+    idx_cpu: Vec<u32>,
+    stream_ibo: glow::Buffer,
+    stream: Vec<u32>,
+    /// Visible chunks of a material are drawn as one call (`P2GLES_COMPACT=0` draws them one by one).
+    compact: bool,
     /// One index buffer per draw record (`P2GLES_ONE_IBO=1`: one shared buffer). Panfrost caches
     /// index min/max per buffer in a small cache; with one shared buffer for ~240 draws the cache
     /// thrashed and the driver rescanned the index ranges on the CPU every frame (~88% of a frame).
@@ -513,7 +528,9 @@ impl Renderer {
             let skip = std::env::var("P2GLES_SKIP").unwrap_or_default();
             let skip_passes = ["opaque", "masked", "splat", "blend"].map(|pass| skip.contains(pass));
             let one_program = std::env::var_os("P2GLES_ONE_PROG").is_some();
-            Renderer { gl, progs, vao, vbo, shared_ibo, draws, ibos, order, visible_blended: Vec::new(), textures, lightmaps, alphas, white, fog, fog_color, no_cull: opts.no_cull, stats: Stats::default(), us, total_tris, clear: true, skip_passes, one_program }
+            let compact = std::env::var("P2GLES_COMPACT").map_or(true, |v| v != "0");
+            let stream_ibo = gl.create_buffer().unwrap();
+            Renderer { gl, progs, vao, vbo, shared_ibo, draws, idx_cpu: idx, stream_ibo, stream: Vec::new(), compact, ibos, order, visible_blended: Vec::new(), textures, lightmaps, alphas, white, fog, fog_color, no_cull: opts.no_cull, stats: Stats::default(), us, total_tris, clear: true, skip_passes, one_program }
         }
     }
 
@@ -541,6 +558,7 @@ impl Renderer {
             true
         };
         let mut stats = Stats::default();
+        let mut stream = std::mem::take(&mut self.stream);
         unsafe {
             gl.viewport(0, 0, size.0 as i32, size.1 as i32);
             gl.depth_mask(true);
@@ -581,6 +599,7 @@ impl Renderer {
             } else {
                 None
             };
+            let mut items: Vec<Item> = Vec::new();
             for (pi, order) in self.order.iter().enumerate() {
                 if self.skip_passes[pi] {
                     continue;
@@ -591,12 +610,49 @@ impl Renderer {
                 let u = &self.us[ui];
                 gl.use_program(Some(self.progs[ui]));
                 let mut cur_state: Option<Key> = None;
-                for &di in list {
-                    let d = &self.draws[di];
-                    if !blended && !visible(d, no_cull) {
-                        continue;
+                // What to draw: single chunks, or the visible chunks of one material gathered into
+                // one index range (a material is spread over many map cells; a draw call costs the
+                // CPU about as much as a couple of thousand triangles).
+                items.clear();
+                if blended {
+                    items.extend(list.iter().map(|&di| Item::One(di)));
+                } else {
+                    let vis: Vec<usize> = list.iter().copied().filter(|&di| visible(&self.draws[di], no_cull)).collect();
+                    stream.clear();
+                    let mut i = 0;
+                    while i < vis.len() {
+                        let key = self.draws[vis[i]].key;
+                        let mut j = i + 1;
+                        if self.compact {
+                            while j < vis.len() && self.draws[vis[j]].key == key {
+                                j += 1;
+                            }
+                        }
+                        if j - i == 1 {
+                            items.push(Item::One(vis[i]));
+                        } else {
+                            let first = stream.len() as i32;
+                            let (mut vmin, mut vmax) = (u32::MAX, 0);
+                            for &di in &vis[i..j] {
+                                let d = &self.draws[di];
+                                stream.extend_from_slice(&self.idx_cpu[d.first as usize..(d.first + d.count) as usize]);
+                                vmin = vmin.min(d.vmin);
+                                vmax = vmax.max(d.vmax);
+                            }
+                            items.push(Item::Many { key, first, count: stream.len() as i32 - first, vmin, vmax });
+                        }
+                        i = j;
                     }
-                    let k = d.key;
+                    if !stream.is_empty() {
+                        gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(self.stream_ibo));
+                        gl.buffer_data_u8_slice(glow::ELEMENT_ARRAY_BUFFER, std::slice::from_raw_parts(stream.as_ptr() as *const u8, stream.len() * 4), glow::STREAM_DRAW);
+                    }
+                }
+                for item in &items {
+                    let k = match item {
+                        Item::One(di) => self.draws[*di].key,
+                        Item::Many { key, .. } => *key,
+                    };
                     // Render state.
                     if cur_state.map(|s| (s.pass, s.blend, s.two_sided)) != Some((k.pass, k.blend, k.two_sided)) {
                         if k.two_sided {
@@ -658,20 +714,34 @@ impl Renderer {
                         gl.active_texture(glow::TEXTURE0);
                         cur_alpha = k.alpha_map;
                     }
-                    if let Some(b) = self.ibos[di] {
-                        gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(b));
-                        gl.draw_elements(glow::TRIANGLES, d.count, glow::UNSIGNED_INT, 0);
-                    } else if let Some(draw_range) = draw_range {
-                        draw_range(glow::TRIANGLES, d.vmin, d.vmax, d.count, glow::UNSIGNED_INT, (d.first as usize * 4) as *const std::ffi::c_void);
-                    } else {
-                        gl.draw_elements(glow::TRIANGLES, d.count, glow::UNSIGNED_INT, d.first * 4);
+                    match item {
+                        Item::One(di) => {
+                            let d = &self.draws[*di];
+                            if let Some(b) = self.ibos[*di] {
+                                gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(b));
+                                gl.draw_elements(glow::TRIANGLES, d.count, glow::UNSIGNED_INT, 0);
+                            } else if let Some(draw_range) = draw_range {
+                                draw_range(glow::TRIANGLES, d.vmin, d.vmax, d.count, glow::UNSIGNED_INT, (d.first as usize * 4) as *const std::ffi::c_void);
+                            } else {
+                                gl.draw_elements(glow::TRIANGLES, d.count, glow::UNSIGNED_INT, d.first * 4);
+                            }
+                            stats.tris += d.count as u64 / 3;
+                        }
+                        Item::Many { first, count, vmin, vmax, .. } => {
+                            gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(self.stream_ibo));
+                            match DRAW_RANGE_ELEMENTS.get().map(|&f| std::mem::transmute::<usize, DrawRangeElementsFn>(f)) {
+                                Some(draw_range) => draw_range(glow::TRIANGLES, *vmin, *vmax, *count, glow::UNSIGNED_INT, (*first as usize * 4) as *const std::ffi::c_void),
+                                None => gl.draw_elements(glow::TRIANGLES, *count, glow::UNSIGNED_INT, *first * 4),
+                            }
+                            stats.tris += *count as u64 / 3;
+                        }
                     }
                     stats.draws += 1;
-                    stats.tris += d.count as u64 / 3;
                 }
             }
         }
         self.stats = stats;
+        self.stream = stream;
     }
 
     /// Releases the level's GL objects while their context is current.
@@ -680,6 +750,7 @@ impl Renderer {
         unsafe {
             gl.delete_vertex_array(self.vao);
             gl.delete_buffer(self.vbo);
+            gl.delete_buffer(self.stream_ibo);
             for ibo in self.ibos.into_iter().flatten().chain(self.shared_ibo) {
                 gl.delete_buffer(ibo);
             }

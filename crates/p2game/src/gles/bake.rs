@@ -83,6 +83,28 @@ pub(crate) fn bake_world(mut commands: Commands, mut sim: NonSendMut<Sim>, pendi
     let flag = |o: ObjId, name: &str| vm.get_prop(o, name).is_some_and(|v| v.as_bool());
     let keep = |export: usize| !level.movers.contains(&export) && level.by_export.get(&export).is_some_and(|&o| !vm.objects[o].deleted && flag(o, "bStatic") && !flag(o, "bHidden"));
     let skip: HashSet<usize> = level.data.instances.iter().map(|i| i.export).filter(|&e| !keep(e)).collect();
+    if std::env::var_os("P2GAME_BAKE_REPORT").is_some() {
+        // Why each static mesh stays a dynamic entity: (class, mover, deleted, bStatic, bHidden) -> count.
+        let mut why: std::collections::BTreeMap<String, usize> = Default::default();
+        for i in level.data.instances.iter().filter(|i| skip.contains(&i.export)) {
+            let o = level.by_export.get(&i.export).copied();
+            let class = o.map(|o| vm.classes[vm.objects[o].class].name.clone()).unwrap_or_else(|| "?".into());
+            let reason = match o {
+                _ if level.movers.contains(&i.export) => "mover",
+                None => "no actor",
+                Some(o) if vm.objects[o].deleted => "deleted",
+                Some(o) if flag(o, "bHidden") => "hidden",
+                Some(_) => "not bStatic",
+            };
+            *why.entry(format!("{reason:11} {class}")).or_default() += 1;
+        }
+        let mut rows: Vec<_> = why.into_iter().collect();
+        rows.sort_by_key(|r| std::cmp::Reverse(r.1));
+        println!("bake report: {} instances stay dynamic", skip.len());
+        for (k, n) in rows.iter().take(25) {
+            println!("  {n:4} {k}");
+        }
+    }
     let mut stay_baked = HashSet::new();
     let mut dynamic = 0;
     for (export, entities) in &level.actors {

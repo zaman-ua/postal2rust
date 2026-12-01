@@ -159,11 +159,12 @@ struct Census {
     /// [skinned][band] -> (draws, tris)
     bands: [[(u64, u64); 5]; 2],
     meshes: HashMap<u64, (u64, u64, bool)>,
+    kinds: [u64; 4],
 }
 
 impl Census {
     fn new() -> Census {
-        Census { since: Instant::now(), frames: 0, bands: [[(0, 0); 5]; 2], meshes: HashMap::new() }
+        Census { since: Instant::now(), frames: 0, bands: [[(0, 0); 5]; 2], meshes: HashMap::new(), kinds: [0; 4] }
     }
     fn add(&mut self, rows: &[(u64, bool, f32, u64)]) {
         for &(mesh, skinned, dist, tris) in rows {
@@ -187,6 +188,7 @@ impl Census {
             let list: Vec<String> = self.bands[k].iter().zip(["<5m", "5-15m", "15-30m", "30-60m", ">60m"]).map(|(c, n)| format!("{n}: {:.1}d {:.1}kt", c.0 as f64 / f, c.1 as f64 / f / 1000.0)).collect();
             println!("gles-census {name}: {}", list.join("  "));
         }
+        println!("gles-census draw kinds per frame: skinned {:.1}  blended rigid {:.1}  instanced runs {:.1}  single rigid {:.1}", self.kinds[0] as f64 / f, self.kinds[1] as f64 / f, self.kinds[2] as f64 / f, self.kinds[3] as f64 / f);
         let mut top: Vec<_> = self.meshes.iter().collect();
         top.sort_by_key(|(_, v)| std::cmp::Reverse(v.1));
         let list: Vec<String> = top.iter().take(8).map(|(k, v)| format!("{:x}{} {:.1}d {:.1}kt", **k & 0xffffff, if v.2 { "s" } else { "r" }, v.0 as f64 / f, v.1 as f64 / f / 1000.0)).collect();
@@ -370,10 +372,15 @@ impl Backend {
             if let Some(c) = &mut self.census {
                 let rows = self.dynamic.census(&cam.meshes, cam.pos);
                 c.add(&rows);
-                c.frame_done();
             }
             let t = Instant::now();
             self.dynamic.render(&self.gl, cam.view_proj, cam.pos, &cam.env, &mut cam.meshes);
+            if let Some(c) = &mut self.census {
+                for k in 0..4 {
+                    c.kinds[k] += self.dynamic.kinds[k] as u64;
+                }
+                c.frame_done();
+            }
             let (d1, t1) = (self.dynamic.draws as u64, self.dynamic.tris);
             self.finish_phase(1, t, d1, t1);
             let t = Instant::now();

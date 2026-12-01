@@ -229,6 +229,24 @@ game on the PC (`tools/pc-windowed-ab.sh`, A P P A, same source):
 The Bevy-side systems gain as much as the VM (-15..-20%), since their code and the frame collection are in the profile.
 The aarch64 dist game for the board: `tools/docker-host/build-p2rust-pgo-game.sh`.
 
+## 10. Per-frame compaction of the world's draw calls (`P2GLES_COMPACT`, default on)
+
+At +180° the game draws 561 calls: ~100 dynamic and ~460 from the baked world (after `P2GAME_MIN_PX` removed about 180
+tiny props, 864 -> 561). The world's calls are one per (material x map cell); `Renderer::render` now gathers the visible
+chunks of one material into one index range per frame (copy into a streamed index buffer, `glDrawRangeElements` with the
+union vertex range so the driver does not scan), so a material costs one call however many cells show it, and the culling
+stays per cell. Standalone `p2gles` on the real map (draws / triangles; pixel-identical to the old path in all four views):
+
+| view | per chunk (before) | compacted | merge budget 400 (old idea) |
+|---|---|---|---|
+| spawn | 240 / 97k | **105** / 97k | 250 / 107k |
+| +90° | 645 / 177k | **211** / 177k | 463 / 181k |
+| +180° | 632 / 153k | **285** / 153k | 511 / 161k |
+| +270° | 81 / 32k | **45** / 32k | 101 / 38k |
+
+No extra triangles (unlike merging at bake time, which also lost culling), so `P2GLES_MERGE_TRIS` now defaults to 0.
+Cost: copying the visible indices each frame (~2 MB at 180k triangles). Board: `tools/board-views-ab.sh` (`base` vs `compact`).
+
 ## How to reproduce
 
 `P2GAME_CAM_LOG=N` prints `CAM@frame: x,y,z,yaw,pitch` every N script frames (the pose of the
