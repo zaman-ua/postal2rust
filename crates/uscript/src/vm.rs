@@ -84,7 +84,8 @@ pub enum Value {
     /// An unbound delegate (calls go to the delegate's own declared body).
     Delegate,
     /// A delegate bound to a function on an object.
-    DelegateTo { obj: Option<ObjId>, func: String },
+    /// Boxed: it is the one variant that would make every `Value` 40 bytes instead of 32.
+    DelegateTo(Box<(Option<ObjId>, String)>),
 }
 
 impl Value {
@@ -194,7 +195,7 @@ impl Value {
             Value::Resource(p) => p.clone(),
             Value::Vector([x, y, z]) => format!("{x:.2},{y:.2},{z:.2}"),
             Value::Rotator([p, y, r]) => format!("{p},{y},{r}"),
-            Value::Struct(_) | Value::Array(_) | Value::Delegate | Value::DelegateTo { .. } => String::new(),
+            Value::Struct(_) | Value::Array(_) | Value::Delegate | Value::DelegateTo(_) => String::new(),
         }
     }
 
@@ -2592,7 +2593,7 @@ impl Vm {
             }
             Expr::DelegateProperty(n) => {
                 let name = self.pkgs[pkg].pkg.name(*n as usize).to_string();
-                if name.eq_ignore_ascii_case("None") { Value::Delegate } else { Value::DelegateTo { obj: self.ctx_obj(ctx), func: name } }
+                if name.eq_ignore_ascii_case("None") { Value::Delegate } else { Value::DelegateTo(Box::new((self.ctx_obj(ctx), name))) }
             }
             Expr::DelegateFunction { prop, name, args } => {
                 let fname = self.pkgs[pkg].pkg.name(*name as usize).to_string();
@@ -2605,7 +2606,11 @@ impl Vm {
                     _ => None,
                 };
                 let (t_obj, t_class, t_name) = match bound {
-                    Some(Value::DelegateTo { obj: Some(o), func }) if !self.objects[o].deleted => (Some(o), Some(self.objects[o].class), func),
+                    Some(Value::DelegateTo(d)) if d.0.is_some_and(|o| !self.objects[o].deleted) => {
+                        let (o, func) = *d;
+                        let o = o.unwrap();
+                        (Some(o), Some(self.objects[o].class), func)
+                    }
                     _ => (this, class, fname),
                 };
                 let Some(tc) = t_class else { return Ok(Value::Void) };
@@ -2958,4 +2963,13 @@ pub(crate) fn parse_int(s: &str) -> i32 {
     let s = s.trim();
     let end = s.char_indices().find(|&(i, c)| !(c.is_ascii_digit() || (i == 0 && (c == '-' || c == '+')))).map(|(i, _)| i).unwrap_or(s.len());
     s[..end].parse().unwrap_or(0)
+}
+
+#[cfg(test)]
+mod size_tests {
+    #[test]
+    fn value_stays_small() {
+        // Every script slot, argument and return value is one; the size is copied on every read.
+        assert!(std::mem::size_of::<super::Value>() <= 32, "Value grew to {} bytes", std::mem::size_of::<super::Value>());
+    }
 }

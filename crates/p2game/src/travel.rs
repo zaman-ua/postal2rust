@@ -94,7 +94,7 @@ fn encode(v: &Value, ids: &[ObjId]) -> Value {
         },
         Value::Array(a) => Value::Array(a.iter().map(|x| encode(x, ids)).collect()),
         Value::Struct(f) => Value::Struct(f.iter().map(|(k, x)| (k.clone(), encode(x, ids))).collect()),
-        Value::DelegateTo { .. } => Value::Delegate,
+        Value::DelegateTo(_) => Value::Delegate,
         other => other.clone(),
     }
 }

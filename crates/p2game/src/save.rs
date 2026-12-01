@@ -231,7 +231,7 @@ fn collect_refs(v: &Value, out: &mut Vec<ObjId>) {
         Value::Object(Some(o)) => out.push(*o),
         Value::Struct(f) => f.iter().for_each(|(_, v)| collect_refs(v, out)),
         Value::Array(a) => a.iter().for_each(|v| collect_refs(v, out)),
-        Value::DelegateTo { obj: Some(o), .. } => out.push(*o),
+        Value::DelegateTo(d) => out.extend(d.0),
         _ => {}
     }
 }
