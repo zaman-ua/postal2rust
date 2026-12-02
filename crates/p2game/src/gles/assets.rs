@@ -76,11 +76,6 @@ pub(super) fn track_assets(g: Option<NonSendMut<Gles>>, mut meshes: MessageReade
 }
 
 impl Gles {
-    /// True if the image already has a current GPU copy (nothing to send).
-    pub(super) fn image_ready(&self, id: AssetId<Image>) -> bool {
-        self.assets.textures.current(aid(id))
-    }
-
     /// Makes sure the mesh is on the GPU; false if it cannot be drawn.
     pub(super) fn upload_mesh(&mut self, id: AssetId<Mesh>, mesh: &Mesh) -> bool {
         let key = aid(id);
