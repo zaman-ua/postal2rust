@@ -1371,12 +1371,15 @@ fn report(
         let now_t = std::time::Instant::now();
         let cpu_now = thread_cpu_ms();
         let (wall_ms, cpu_ms) = PREV.with(|p| p.replace(Some((now_t, cpu_now)))).map_or((0.0, 0.0), |(t, c)| ((now_t - t).as_secs_f64() * 1000.0, cpu_now - c));
-        if fr.interactive && limit > 0.0 && dt > limit {
+        // Triggered by the wall clock between two checks, not by Bevy's `time.delta`: the delta spans First to First, while the
+        // phase and system counters below span check to check (half a frame apart), so a slow frame's cost showed up one
+        // frame late and the line read "slow frame, normal phases".
+        if fr.interactive && limit > 0.0 && wall_ms > limit as f64 {
             let sum: f64 = lap.iter().map(|p| p.1).sum();
             let list = lap.iter().filter(|p| p.1 >= 0.5).map(|(n, ms)| format!("{n} {ms:.1}")).collect::<Vec<_>>().join("  ");
             let sys = SYS_LAP.with(|t| std::mem::take(&mut *t.borrow_mut()));
             let sys_list = sys.iter().filter(|p| p.1 >= 3.0).map(|(n, ms)| format!("{n} {ms:.0}")).collect::<Vec<_>>().join("  ");
-            println!("hitch: frame {} took {dt:.0} ms (wall {wall_ms:.0}, thread cpu {cpu_ms:.0}), game phases {sum:.1} ms [{list}]  systems [{sys_list}]", sim.frames);
+            println!("hitch: frame {} wall {wall_ms:.0} ms (thread cpu {cpu_ms:.0}, bevy dt {dt:.0}), game phases {sum:.1} ms [{list}]  systems [{sys_list}]", sim.frames);
         } else {
             SYS_LAP.with(|t| t.borrow_mut().clear());
         }
