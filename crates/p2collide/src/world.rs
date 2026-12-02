@@ -392,15 +392,30 @@ impl World {
         let ext = shape.extent();
         let (faces, sedges) = shape.features();
         let mut best: Option<Hit> = None;
-        let consider = |tri: &[Vec3; 3], src: Source, mat: u32, best: &mut Option<Hit>| {
-            if let Some(h) = sweep_impl(start, shape, &faces, &sedges, d, tri) {
+        // Index of the triangle `best` came from (terrain cells: `u32::MAX`, after every world triangle).
+        let mut best_idx = u32::MAX;
+        let consider = |idx: u32, tri: &[Vec3; 3], src: Source, mat: u32, best: &mut Option<Hit>, best_idx: &mut u32| {
+            if let Some(h) = sweep_impl(start, shape, &faces, &sedges, d, tri, best.as_ref().map_or(f32::INFINITY, |b| b.t)) {
+                // The nearest contact; at the same time a start-solid one wins (the deeper first), and then the lower triangle index,
+                // so that the answer does not depend on the order the tree reports triangles in.
                 let better = match best {
                     None => true,
-                    Some(b) => h.t < b.t || (h.t == b.t && h.start_solid && (!b.start_solid || h.depth > b.depth)),
+                    Some(b) => {
+                        h.t < b.t
+                            || (h.t == b.t
+                                && if h.start_solid != b.start_solid {
+                                    h.start_solid
+                                } else if h.start_solid && h.depth != b.depth {
+                                    h.depth > b.depth
+                                } else {
+                                    idx < *best_idx
+                                })
+                    }
                 };
                 if better {
                     let material = (mat != NO_MATERIAL).then_some(mat);
                     *best = Some(Hit { t: h.t, location: start + d * h.t, normal: h.normal, start_solid: h.start_solid, depth: h.depth, source: src, material });
+                    *best_idx = idx;
                 }
             }
         };
@@ -413,13 +428,13 @@ impl World {
                     Source::Terrain(_) => flags.terrain,
                 };
                 if wanted {
-                    consider(&self.tris[i as usize], src, self.tri_mat.get(i as usize).copied().unwrap_or(NO_MATERIAL), &mut best);
+                    consider(i, &self.tris[i as usize], src, self.tri_mat.get(i as usize).copied().unwrap_or(NO_MATERIAL), &mut best, &mut best_idx);
                 }
             });
         }
         if flags.terrain {
             for (k, hf) in self.terrains.iter().enumerate() {
-                hf.for_tris_along(start, d, ext + Vec3::splat(0.01), |t| consider(&t, Source::Terrain(k as u16), NO_MATERIAL, &mut best));
+                hf.for_tris_along(start, d, ext + Vec3::splat(0.01), |t| consider(u32::MAX, &t, Source::Terrain(k as u16), NO_MATERIAL, &mut best, &mut best_idx));
             }
         }
         // Terrain: the material is the layer with the most weight under the hit point.

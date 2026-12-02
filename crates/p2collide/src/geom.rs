@@ -206,19 +206,24 @@ pub fn sweep_box_tri(c: Vec3, e: Vec3, d: Vec3, tri: &[Vec3; 3]) -> Option<TriHi
 /// Sweeps `shape` (centred at `c`) by `d` against triangle `tri`.
 pub fn sweep_shape_tri(c: Vec3, shape: &Shape, d: Vec3, tri: &[Vec3; 3]) -> Option<TriHit> {
     let (faces, sedges) = shape.features();
-    sweep_impl(c, shape, &faces, &sedges, d, tri)
+    sweep_impl(c, shape, &faces, &sedges, d, tri, f32::INFINITY)
 }
 
 /// Same as [`sweep_shape_tri`] with the shape features precomputed (hot loop).
+///
+/// `limit` is the contact time of the best hit found so far in the same trace (`INFINITY` for none): a triangle whose contact time
+/// would be later than it cannot become the nearest, so the test stops at the first axis that already puts the entry beyond `limit`
+/// (and then answers `None`). The nearest hit of a trace is the same, bit for bit; only triangles behind it are skipped sooner.
 #[inline]
-pub(crate) fn sweep_impl(c: Vec3, shape: &Shape, faces: &[Vec3], sedges: &[Vec3], d: Vec3, tri: &[Vec3; 3]) -> Option<TriHit> {
-    sweep_core(c, shape, faces, sedges, d, tri, true)
+pub(crate) fn sweep_impl(c: Vec3, shape: &Shape, faces: &[Vec3], sedges: &[Vec3], d: Vec3, tri: &[Vec3; 3], limit: f32) -> Option<TriHit> {
+    sweep_core(c, shape, faces, sedges, d, tri, true, limit)
 }
 
 /// `prefilter` skips the 16+ separating axes for triangles whose plane the shape never reaches during
 /// the sweep (almost every candidate of a long line trace). The test only rejects what the full test
 /// would reject (conservative margin), so the results are bit-identical; `false` runs the full test.
-pub(crate) fn sweep_core(c: Vec3, shape: &Shape, faces: &[Vec3], sedges: &[Vec3], d: Vec3, tri: &[Vec3; 3], prefilter: bool) -> Option<TriHit> {
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn sweep_core(c: Vec3, shape: &Shape, faces: &[Vec3], sedges: &[Vec3], d: Vec3, tri: &[Vec3; 3], prefilter: bool, limit: f32) -> Option<TriHit> {
     let v = [tri[0] - c, tri[1] - c, tri[2] - c];
     let edges = [v[1] - v[0], v[2] - v[1], v[0] - v[2]];
     let n = edges[0].cross(edges[1]);
@@ -299,7 +304,8 @@ pub(crate) fn sweep_core(c: Vec3, shape: &Shape, faces: &[Vec3], sedges: &[Vec3]
             enter_n = if s > 0.0 { -a } else { a };
         }
         exit = exit.min(tx);
-        enter <= exit && enter <= 1.0 && exit >= 0.0
+        // `enter` only grows along the axes: beyond `limit` now means beyond it at the end (and then `t = enter > limit >= 0`).
+        enter <= exit && enter <= 1.0 && exit >= 0.0 && enter <= limit
     };
 
     if !axis(n) {
@@ -380,12 +386,18 @@ mod tests {
                 (c, d, shape)
             };
             let (faces, sedges) = shape.features();
-            let full = sweep_core(c, &shape, &faces, &sedges, d, &tri, false);
-            let fast = sweep_core(c, &shape, &faces, &sedges, d, &tri, true);
+            let full = sweep_core(c, &shape, &faces, &sedges, d, &tri, false, f32::INFINITY);
+            let fast = sweep_core(c, &shape, &faces, &sedges, d, &tri, true, f32::INFINITY);
             let key = |h: &Option<TriHit>| h.map(|h| (h.t.to_bits(), h.normal.to_array().map(f32::to_bits), h.start_solid, h.depth.to_bits()));
             assert_eq!(key(&full), key(&fast), "differs for {shape:?} c {c} d {d} tri {tri:?}");
             hits += full.is_some() as u32;
             skipped += full.is_none() as u32;
+            // With a `limit` (the time of a nearer hit already found): the same hit when it is not later than the limit, none when it is.
+            for limit in [0.0, 0.1, 0.5, 0.99, 1.0, f32::INFINITY] {
+                let lim = sweep_core(c, &shape, &faces, &sedges, d, &tri, true, limit);
+                let want = full.filter(|h| h.t <= limit);
+                assert_eq!(key(&lim), key(&want), "limit {limit} differs for {shape:?} c {c} d {d} tri {tri:?}");
+            }
         }
         assert!(hits > 1000 && skipped > 1000, "the test must cover both outcomes ({hits} hits, {skipped} misses)");
     }

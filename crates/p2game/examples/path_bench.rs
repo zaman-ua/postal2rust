@@ -1,5 +1,6 @@
-//! Cost of `Controller.FindPathToward` / `FindRandomDest` (the board's 10-50 ms script spikes in play are these).
-//! `P2_USER_DIR=.. P2_BENCH_LOAD=21 cargo run --release -p p2game --no-default-features --example path_bench -- [map] [calls]`
+//! Cost of `Controller.FindPathToward` / `FindRandomDest` / `FindPathTo(point)` (the board's 10-80 ms script spikes in play are these).
+//! `P2_USER_DIR=.. P2_BENCH_LOAD=21 [P2_PATH_POINTS=400] cargo run --release -p p2game --no-default-features --example path_bench -- [map] [calls]`
+//! The checksum of the point searches (found nodes and routes) must not change between builds.
 use p2game::boot::Game;
 use p2game::config::BootConfig;
 use p2game::game_root;
@@ -53,10 +54,44 @@ fn main() {
         let _ = vm.call(cls, Some(c), "FindRandomDest", vec![Value::Bool(true)]);
         tr.push(t.elapsed().as_secs_f64() * 1000.0);
     }
+    // Point goals off the network (what `LambController.SetActorTargetPoint` -> `FindPathTo` asks): random points 600-2200 uu from the pawn.
+    let mut rng = 0x9e3779b97f4a7c15u64;
+    let mut next = move || {
+        rng ^= rng << 13;
+        rng ^= rng >> 7;
+        rng ^= rng << 17;
+        (rng >> 11) as f32 / (1u64 << 53) as f32
+    };
+    let point_calls: usize = std::env::var("P2_PATH_POINTS").ok().and_then(|s| s.parse().ok()).unwrap_or(calls);
+    let (mut tq, mut nodes, mut tests, mut hits0, mut found) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), 0usize);
+    let mut sum = 0u64;
+    for i in 0..point_calls {
+        let c = ctrls[i % ctrls.len()];
+        let Some(pawn) = vm.get_prop(c, "Pawn").and_then(|v| v.as_obj()) else { continue };
+        let l = vm.actor_loc(pawn);
+        let (a, d) = (next() * std::f32::consts::TAU, 600.0 + next() * 1600.0);
+        let goal = [l[0] + a.cos() * d, l[1] + a.sin() * d, l[2]];
+        let (n0, r0, h0) = (vm.nav.stats.nodes_expanded, p2game::navfix::REACH_TESTS.with(|c| c.get()), p2game::navfix::reach_hits());
+        let t = Instant::now();
+        let r = vm.find_route(c, uscript::nav::Goal::Point(goal), true).ok().flatten();
+        tq.push(t.elapsed().as_secs_f64() * 1000.0);
+        nodes.push((vm.nav.stats.nodes_expanded - n0) as f64);
+        tests.push((p2game::navfix::REACH_TESTS.with(|c| c.get()) - r0) as f64);
+        hits0.push((p2game::navfix::reach_hits() - h0) as f64);
+        found += r.is_some() as usize;
+        sum = sum.wrapping_mul(31).wrapping_add(r.map_or(7, |o| o as u64));
+        if let Some(uscript::vm::Value::Array(rc)) = vm.get_prop(c, "RouteCache") {
+            for v in rc {
+                sum = sum.wrapping_mul(31).wrapping_add(v.as_obj().map_or(7, |o| o as u64));
+            }
+        }
+    }
     let st = |v: &mut Vec<f64>| {
         v.sort_by(f64::total_cmp);
         format!("p50 {:.3} p95 {:.3} max {:.3} ms (n {})", v[v.len() / 2], v[(v.len() as f64 * 0.95) as usize], v[v.len() - 1], v.len())
     };
     println!("FindPathToward(player): {}", st(&mut tp));
     println!("FindRandomDest:         {}", st(&mut tr));
+    println!("FindPathTo(point):      {}", st(&mut tq));
+    println!("  found {found}/{} checksum {sum}; nodes expanded {}; walk tests {}; memo hits {}", tq.len(), st(&mut nodes), st(&mut tests), st(&mut hits0));
 }
