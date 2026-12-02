@@ -57,3 +57,19 @@ user's save (many NPCs) shows -11% instructions per tick.
   hitches 10/6 vs 15/4, GL-wait hitches 4/3 vs 5/3, p50 31.6/30.7 vs 30.5/29.3 ms, slow uploads 79/76 vs 63/59: no gain (uploads are
   needed anyway, the early ones come all at once at the first view), reverted. Idea not tried: warm frames that bypass culling right
   after the scene is built (costs load time), or compressed/halved skins.
+
+## Script spikes found with `P2GAME_SPIKE_SCRIPT_MS=20` (board, pilot walk, new game)
+
+The detector prints, for each frame whose script phase exceeds N ms, the functions and natives that cost the most:
+
+| frame | script ms | what |
+|---|---|---|
+| 12 (load) | 180-194 | level-start NPC init: `InitFall.DecideNextState` x50, `GotoStateSave` x92 |
+| 24 | **471-495** | `FPSGameInfo.PlayMusicAttenuateExt` -> native `PlayMusicAttenuate`: decoding a 5 MB Ogg on the game thread (fixed: the map's songs are decoded on a worker while the level loads; the first PlayMusic waits for it) |
+| 245-503, every ~30 frames | 20-58 | `LambController.SetActorTarget` -> `FindPathToward` x2-3, 10-20 ms per call; 73% of a call is `reachable` -> `walk_along` -> `nav_sweep` -> `World::trace` |
+| 159, 189 | 21 | `BystanderController.ZombiePerimeterCheck` 10 ms (`foreach VisibleCollidingActors(P2Pawn, 2000)`, one line-of-sight trace per pawn) |
+| 67 | 21-25 | player footsteps: `UpdateSurfaceType`, `PlayFootstep`, `DrawFootprint`, first `PlaySound` of a surface |
+
+PC `path_bench` (save 21, 200 calls): `FindPathToward` p50 0.645 / p95 5.9 / max 29 ms, `FindRandomDest` p50 0.457. After the changes
+(no per-node property name lookups or allocations in the search, shape features built once, a cheap upper bound before the exact
+`radius_along` in the SAT prefilter, per-frame memo of walk tests): p50 0.215 / p95 1.1 / max 10.9 and 0.143 ms. State hash unchanged.
