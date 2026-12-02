@@ -42,7 +42,6 @@ board_bevy_render = { package = "bevy_render", version = "0.19", default-feature
 p2gles = { path = "../p2gles", optional = true }
 foldhash = "0.2"
 # Independent per-actor animation work (host.rs tick_anims / update_attachments).
-rayon = "1"
 raw-window-handle = { version = "0.6", optional = true }
 # ARM boards (Mali, Panfrost): wgpu's OpenGL ES backend, which Bevy does not enable natively.
 wgpu = { version = "29", default-features = false, features = ["gles"], optional = true }

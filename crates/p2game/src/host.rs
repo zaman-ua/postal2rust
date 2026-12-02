@@ -348,27 +348,6 @@ struct AttachPrep {
     moves: Vec<(u64, Mat4)>,
 }
 
-/// The worker pool of the per-actor animation work.
-mod par {
-    use std::sync::OnceLock;
-
-    /// Fewer items than this run on the calling thread: handing them out costs more than it saves.
-    pub const MIN_ITEMS: usize = 24;
-
-    /// `P2GAME_ANIM_THREADS=n` runs the per-actor animation work on n workers (0/1/unset = serial,
-    /// the default). On the PC (0.7 ms of anim per frame) the hand-over cost more than it saved
-    /// (anim 0.70 -> 0.86 ms); the board's A55 does ~6x the work per frame, so it is worth a try there.
-    pub fn pool() -> Option<&'static rayon::ThreadPool> {
-        static POOL: OnceLock<Option<rayon::ThreadPool>> = OnceLock::new();
-        POOL.get_or_init(|| {
-            let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
-            let n: usize = std::env::var("P2GAME_ANIM_THREADS").ok().and_then(|s| s.parse().ok()).unwrap_or(0).min(cores);
-            (n >= 2).then(|| rayon::ThreadPoolBuilder::new().num_threads(n).thread_name(|i| format!("p2-anim-{i}")).build().ok()).flatten()
-        })
-        .as_ref()
-    }
-}
-
 impl GameHost {
     pub fn new(lib: Arc<Library>) -> Self {
         Self {
@@ -486,33 +465,10 @@ impl GameHost {
         {
             let mut m = self.anims.borrow_mut();
             m.retain(|a, _| vm.objects.get(*a).is_some_and(|o| !o.deleted));
-            match par::pool().filter(|_| m.len() >= par::MIN_ITEMS) {
-                // Each instance advances on its own (it only reads shared animation data), so the
-                // ticks spread over the worker threads; events keep the map's order either way.
-                Some(pool) => {
-                    use rayon::prelude::*;
-                    let mut items: Vec<(ObjId, &mut AnimInstance)> = m.iter_mut().map(|(a, x)| (*a, &mut x.inst)).collect();
-                    let per_actor: Vec<Vec<AnimEvent>> = pool.install(|| {
-                        items
-                            .par_iter_mut()
-                            .map(|(_, inst)| {
-                                let mut ev = Vec::new();
-                                inst.tick(dt, &mut ev);
-                                ev
-                            })
-                            .collect()
-                    });
-                    for ((a, _), ev) in items.iter().zip(per_actor) {
-                        events.extend(ev.into_iter().map(|e| (*a, e)));
-                    }
-                }
-                None => {
-                    let mut ev: Vec<AnimEvent> = Vec::new();
-                    for (a, x) in m.iter_mut() {
-                        x.inst.tick(dt, &mut ev);
-                        events.extend(ev.drain(..).map(|e| (*a, e)));
-                    }
-                }
+            let mut ev: Vec<AnimEvent> = Vec::new();
+            for (a, x) in m.iter_mut() {
+                x.inst.tick(dt, &mut ev);
+                events.extend(ev.drain(..).map(|e| (*a, e)));
             }
         }
         for (a, e) in events {
@@ -772,42 +728,8 @@ impl GameHost {
         let mut ids = Vec::new();
         let mut moves = Vec::new();
         let physics = self.world.borrow().clone();
-        let Some(pool) = par::pool().filter(|_| order.len() >= par::MIN_ITEMS) else {
-            for (_, a) in order {
-                self.place_children(vm, a, &mut ids, &mut moves, physics.as_deref());
-            }
-            return;
-        };
-        // Parents of one depth do not depend on each other (a child's depth is its parent's plus
-        // one), so their bone transforms are computed together and then applied in order.
-        let mut i = 0;
-        while i < order.len() {
-            let depth = order[i].0;
-            let end = i + order[i..].iter().take_while(|(d, _)| *d == depth).count();
-            let mut preps: Vec<AttachPrep> = order[i..end].iter().filter_map(|&(_, a)| self.prepare_children(vm, a)).collect();
-            i = end;
-            let slot: FastMap<ObjId, usize> = preps.iter().enumerate().map(|(k, p)| (p.parent, k)).collect();
-            {
-                use rayon::prelude::*;
-                let mut m = self.anims.borrow_mut();
-                let mut jobs: Vec<(usize, &mut AnimInstance)> = m.iter_mut().filter_map(|(a, x)| slot.get(a).map(|&k| (k, &mut x.inst))).collect();
-                let ids_of: Vec<&[u64]> = preps.iter().map(|p| p.ids.as_slice()).collect();
-                let done: Vec<(usize, Vec<(u64, Mat4)>)> = pool.install(|| {
-                    jobs.par_iter_mut()
-                        .map(|(k, inst)| {
-                            let mut out = Vec::new();
-                            inst.attachment_transforms_into(ids_of[*k], &mut out);
-                            (*k, out)
-                        })
-                        .collect()
-                });
-                for (k, out) in done {
-                    preps[k].moves = out;
-                }
-            }
-            for p in &preps {
-                self.apply_children(vm, p.world, &p.moves, physics.as_deref());
-            }
+        for (_, a) in order {
+            self.place_children(vm, a, &mut ids, &mut moves, physics.as_deref());
         }
     }
 
