@@ -108,10 +108,13 @@ fn init_gles(world: &mut World) {
 }
 
 /// Whether the p2gles frame drops the piece of Bevy's render bookkeeping named `key`
-/// (`P2GAME_GLES_TRIM`, a comma-separated list; default `mat,spec,mesh,wire,prev,statics,joints,vis,light,2d`). Systems
+/// (`P2GAME_GLES_TRIM`, a comma-separated list; default `mat,spec,mesh,wire,prev,statics,joints,vis,light,2d,bounds`). Systems
 /// removed by [`trim_bevy_systems`]: `mat`, `spec`, `mesh`, `vis`, `prev` (motion-vector history),
 /// `light` (Bevy's light clustering, shadow frusta and light visibility), `2d` (2D mesh bounds and
-/// material specialisation).
+/// material specialisation), `bounds` (Bevy's `calculate_bounds` also rescans every `Mesh3d` each frame
+/// for a changed asset to refresh its `Aabb`; ours only gives new entities their `Aabb`, see
+/// [`new_mesh_bounds`]: the meshes are never edited in place, and a level-of-detail swap keeps the first
+/// mesh's bounds, which are only a little looser).
 /// `wire`: no `WireframePlugin`, whose wireframes only Bevy's renderer draws. `statics`: baked
 /// static mesh entities are despawned after the bake, so Bevy's visibility, bounds and
 /// asset-change systems stop visiting them (~2.8 ms of `PostUpdate` per frame on suburbs-3).
@@ -120,7 +123,7 @@ fn init_gles(world: &mut World) {
 pub(crate) fn trimmed(key: &str) -> bool {
     static ONLY: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
     let only = ONLY.get_or_init(|| {
-        (enabled() && std::env::var_os("P2GAME_GLES_BEVY_FULL").is_none()).then(|| std::env::var("P2GAME_GLES_TRIM").unwrap_or_else(|_| "mat,spec,mesh,wire,prev,statics,joints,vis,light,2d".into()))
+        (enabled() && std::env::var_os("P2GAME_GLES_BEVY_FULL").is_none()).then(|| std::env::var("P2GAME_GLES_TRIM").unwrap_or_else(|_| "mat,spec,mesh,wire,prev,statics,joints,vis,light,2d,bounds".into()))
     });
     only.as_deref().is_some_and(|only| only.split(',').any(|x| x == key))
 }
@@ -131,6 +134,20 @@ pub(crate) fn trimmed(key: &str) -> bool {
 /// specialisation). Each of the latter scans every mesh entity with an `AssetChanged` filter. p2gles
 /// tracks assets through `AssetEvent`s instead ([`assets`]), so these are removed from `PostUpdate`.
 /// `P2GAME_GLES_BEVY_FULL=1` keeps them; `P2GAME_LIST_SYSTEMS=1` prints what `PostUpdate` runs.
+/// The new-entity half of Bevy's `calculate_bounds`: every `Mesh3d` without an `Aabb` gets the mesh's.
+fn new_mesh_bounds(
+    mut commands: Commands,
+    meshes: Res<Assets<Mesh>>,
+    new: Query<(Entity, &Mesh3d), (Without<bevy::camera::primitives::Aabb>, Without<bevy::camera::visibility::NoFrustumCulling>, Without<bevy::camera::visibility::NoAutoAabb>)>,
+) {
+    use bevy::camera::primitives::MeshAabb;
+    for (entity, handle) in &new {
+        if let Some(aabb) = meshes.get(handle).and_then(|m| m.compute_aabb()) {
+            commands.entity(entity).try_insert(aabb);
+        }
+    }
+}
+
 fn trim_bevy_systems(world: &mut World) {
     use bevy::camera::visibility::VisibilitySystems;
     use bevy::ecs::schedule::ScheduleCleanupPolicy::RemoveSystemsOnly;
@@ -169,6 +186,15 @@ fn trim_bevy_systems(world: &mut World) {
         }
         if on("mesh") {
             rm(schedules.remove_systems_in_set(PostUpdate, bevy::mesh::mark_3d_meshes_as_changed_if_their_assets_changed, world, RemoveSystemsOnly));
+        }
+        if on("bounds") {
+            let n = schedules.remove_systems_in_set(PostUpdate, bevy::camera::visibility::calculate_bounds, world, RemoveSystemsOnly).unwrap_or(0);
+            rm(Ok(n));
+            if n > 0 {
+                if let Some(post) = schedules.get_mut(PostUpdate) {
+                    post.add_systems(new_mesh_bounds.in_set(VisibilitySystems::CalculateBounds));
+                }
+            }
         }
         macro_rules! material {
             ($($m:ty),*) => {$(
