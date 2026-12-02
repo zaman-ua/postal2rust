@@ -773,6 +773,8 @@ pub struct Vm {
     native_ops: Vec<NativeOp>,
     funcs: FastMap<FieldId, Rc<FuncInfo>>,
     func_lookup: FastMap<(ClassId, u64), Option<FieldId>>,
+    /// Functions declared directly in a class or state, by name hash (declaration order within a name).
+    fn_tables: FastMap<FieldId, Rc<FastMap<u64, Vec<u32>>>>,
     state_lookup: FastMap<(FieldId, u64), Option<FieldId>>,
     state_by_name: FastMap<(ClassId, u64), Option<FieldId>>,
     /// `auto_state` per class (a class's states never change once loaded).
@@ -875,6 +877,7 @@ impl Vm {
             native_ops: Vec::new(),
             funcs: FastMap::default(),
             func_lookup: FastMap::default(),
+            fn_tables: FastMap::default(),
             state_lookup: FastMap::default(),
             state_by_name: FastMap::default(),
             auto_states: FastMap::default(),
@@ -1027,10 +1030,8 @@ impl Vm {
         let target = self.package(root)?;
         let tp = self.pkgs[target].clone();
         let (first, rest) = chain.split_first()?;
-        'next: for (i, e) in tp.pkg.exports.iter().enumerate() {
-            if !tp.pkg.name(e.name).eq_ignore_ascii_case(first) {
-                continue;
-            }
+        'next: for i in tp.exports_named(first) {
+            let e = &tp.pkg.exports[i];
             let mut outer = e.outer;
             for g in rest {
                 match outer {
@@ -1811,10 +1812,7 @@ impl Vm {
         let mut found = None;
         while let Some(ci) = c {
             let f = self.classes[ci].field;
-            let sp = &self.pkgs[f.pkg as usize];
-            if let Some(k) = sp.children(f.export as usize).into_iter().find(|&k| {
-                matches!(sp.objects[k], Some(ScriptObject::Function(_))) && sp.export_name(k).eq_ignore_ascii_case(name)
-            }) {
+            if let Some(k) = self.own_function(f, name) {
                 found = Some(FieldId { pkg: f.pkg, export: k as u32 });
                 break;
             }
@@ -1822,6 +1820,28 @@ impl Vm {
         }
         self.func_lookup.insert(key, found);
         found
+    }
+
+    /// The first function named `name` among the direct children of class or state `owner` (ignoring case). The children list is
+    /// walked once per owner (a first lookup of each new name used to walk it, and compare every child's name, again).
+    pub(crate) fn own_function(&mut self, owner: FieldId, name: &str) -> Option<usize> {
+        let table = match self.fn_tables.get(&owner) {
+            Some(t) => t.clone(),
+            None => {
+                let sp = &self.pkgs[owner.pkg as usize];
+                let mut t: FastMap<u64, Vec<u32>> = FastMap::default();
+                for k in sp.children(owner.export as usize) {
+                    if matches!(sp.objects[k], Some(ScriptObject::Function(_))) {
+                        t.entry(name_hash(sp.export_name(k))).or_default().push(k as u32);
+                    }
+                }
+                let t = Rc::new(t);
+                self.fn_tables.insert(owner, t.clone());
+                t
+            }
+        };
+        let sp = &self.pkgs[owner.pkg as usize];
+        table.get(&name_hash(name))?.iter().map(|&k| k as usize).find(|&k| sp.export_name(k).eq_ignore_ascii_case(name))
     }
 
     /// Calls a function by name on an object (or statically on a class when `this` is None).

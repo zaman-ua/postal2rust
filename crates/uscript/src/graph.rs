@@ -5,14 +5,19 @@ use crate::Result;
 use crate::objects::{ClassData, FunctionData, PropertyData, ScriptObject, func_flags, parse_export};
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use upkg::{ObjRef, Package};
 
 pub struct ScriptPackage {
     pub pkg: Arc<Package>,
     /// Parsed script object per export index (None for non-script exports).
     pub objects: Vec<Option<ScriptObject>>,
+    /// Export indices by case-insensitive name hash (ascending within a name); built on first use.
+    name_index: OnceLock<NameIndex>,
 }
+
+/// Name hash -> export indices (see [`ScriptPackage::exports_named`]).
+pub type NameIndex = HashMap<u64, Vec<u32>, foldhash::fast::FixedState>;
 
 impl ScriptPackage {
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
@@ -24,7 +29,22 @@ impl ScriptPackage {
         for i in 0..pkg.exports.len() {
             objects.push(parse_export(&pkg, i)?);
         }
-        Ok(Self { pkg, objects })
+        Ok(Self { pkg, objects, name_index: OnceLock::new() })
+    }
+
+    /// Exports whose name equals `name` ignoring ASCII case, lowest index first. Resolving an import walks the target package's
+    /// exports by name; a scan of every export per reference was ~40% of the first kill's script time (every name a game
+    /// session touches for the first time pays it), the index is built once per package.
+    pub fn exports_named(&self, name: &str) -> impl Iterator<Item = usize> + '_ {
+        let idx = self.name_index.get_or_init(|| {
+            let mut m = NameIndex::default();
+            for (i, e) in self.pkg.exports.iter().enumerate() {
+                m.entry(crate::vm::name_hash(self.pkg.name(e.name))).or_default().push(i as u32);
+            }
+            m
+        });
+        let want = name.to_string();
+        idx.get(&crate::vm::name_hash(name)).into_iter().flatten().map(|&i| i as usize).filter(move |&i| self.pkg.name(self.pkg.exports[i].name).eq_ignore_ascii_case(&want))
     }
 
     pub fn get(&self, r: ObjRef) -> Option<&ScriptObject> {
@@ -64,7 +84,7 @@ impl ScriptPackage {
     }
 
     pub fn find_class(&self, name: &str) -> Option<usize> {
-        (0..self.objects.len()).find(|&i| self.class(i).is_some() && self.export_name(i).eq_ignore_ascii_case(name))
+        self.exports_named(name).find(|&i| self.class(i).is_some())
     }
 
     /// Export indices of a struct's direct children, in declaration-list order.

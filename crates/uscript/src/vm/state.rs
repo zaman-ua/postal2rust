@@ -210,10 +210,7 @@ impl Vm {
         let mut found = None;
         let mut depth = 0;
         while let Some(sf) = s {
-            let sp = &self.pkgs[sf.pkg as usize];
-            if let Some(k) = sp.children(sf.export as usize).into_iter().find(|&k| {
-                matches!(sp.objects[k], Some(ScriptObject::Function(_))) && sp.export_name(k).eq_ignore_ascii_case(name)
-            }) {
+            if let Some(k) = self.own_function(sf, name) {
                 found = Some(FieldId { pkg: sf.pkg, export: k as u32 });
                 break;
             }
