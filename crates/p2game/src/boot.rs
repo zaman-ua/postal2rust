@@ -280,8 +280,34 @@ impl Game {
             t.script += t0.elapsed().as_secs_f64();
             t.frames += 1;
         }
+        self.report_script_spike(t0.elapsed().as_secs_f64() * 1000.0);
         // Animation after script, as the engine does: AnimEnd/notifies reach script this frame.
         self.host.tick_anims(&mut self.world.vm, dt);
+    }
+
+    /// `P2GAME_SPIKE_SCRIPT_MS=N`: times every script function and native of each frame and, when the script phase of a frame
+    /// takes longer than N ms, prints the ones that cost the most (the board's 50-270 ms script spikes in play).
+    fn report_script_spike(&mut self, script_ms: f64) {
+        static LIMIT: std::sync::OnceLock<Option<f64>> = std::sync::OnceLock::new();
+        let Some(limit) = *LIMIT.get_or_init(|| std::env::var("P2GAME_SPIKE_SCRIPT_MS").ok().and_then(|s| s.parse().ok())) else { return };
+        let vm = &mut self.world.vm;
+        if !vm.profile {
+            vm.profile = true;
+            vm.profile_script = true;
+            return;
+        }
+        if script_ms > limit {
+            let mut funcs: Vec<_> = vm.profile_funcs.values().map(|(fi, n, total, own)| (format!("{}.{}", fi.owner, fi.name), *n, *total * 1000.0, *own * 1000.0)).collect();
+            funcs.sort_by(|a, b| b.3.total_cmp(&a.3));
+            let mut nat: Vec<_> = vm.profile_natives.iter().map(|(k, (n, t))| (k.clone(), *n, *t * 1000.0)).collect();
+            nat.sort_by(|a, b| b.2.total_cmp(&a.2));
+            let f = funcs.iter().take(6).map(|(n, c, tot, own)| format!("{n} x{c} own {own:.1}/total {tot:.1}")).collect::<Vec<_>>().join("; ");
+            let nn = nat.iter().take(4).map(|(n, c, t)| format!("{n} x{c} {t:.1}")).collect::<Vec<_>>().join("; ");
+            println!("script spike: frame {} script {script_ms:.1} ms; functions [{f}]; natives [{nn}]", (self.time * 30.0) as u64);
+        }
+        vm.profile_funcs.clear();
+        vm.profile_natives.clear();
+        vm.profile_events.clear();
     }
 
     /// Average milliseconds per frame by phase since the last call (and resets the counters).
