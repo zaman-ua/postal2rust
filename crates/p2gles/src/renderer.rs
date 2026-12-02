@@ -228,6 +228,22 @@ pub(crate) unsafe fn upload_bc(gl: &glow::Context, w: u32, h: u32, fmt: PixelFor
 
 pub static BC_UPLOADED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
+/// One mip level down: each destination pixel is the average of the (up to) 2x2 source pixels under it, per channel.
+fn box_down(src: &[u8], sw: usize, sh: usize, dw: usize, dh: usize) -> Vec<u8> {
+    let mut out = vec![0u8; dw * dh * 4];
+    for y in 0..dh {
+        let (y0, y1) = ((y * 2).min(sh - 1), (y * 2 + 1).min(sh - 1));
+        for x in 0..dw {
+            let (x0, x1) = ((x * 2).min(sw - 1), (x * 2 + 1).min(sw - 1));
+            for c in 0..4 {
+                let sum = src[(y0 * sw + x0) * 4 + c] as u32 + src[(y0 * sw + x1) * 4 + c] as u32 + src[(y1 * sw + x0) * 4 + c] as u32 + src[(y1 * sw + x1) * 4 + c] as u32;
+                out[(y * dw + x) * 4 + c] = ((sum + 2) / 4) as u8;
+            }
+        }
+    }
+    out
+}
+
 pub(crate) unsafe fn upload_tex(gl: &glow::Context, w: u32, h: u32, mips: &[&[u8]], repeat: bool, aniso: bool) -> glow::Texture {
     unsafe {
         let t = gl.create_texture().unwrap();
@@ -250,10 +266,32 @@ pub(crate) unsafe fn upload_tex(gl: &glow::Context, w: u32, h: u32, mips: &[&[u8
         }
         // Full chain down to 1x1? Packages often ship a partial chain (or none): sampling a
         // large texture minified without mips thrashes the texture cache (Mali-G31: the frame
-        // cost barely dropped at quarter resolution). Generate the missing levels on the GPU.
+        // cost barely dropped at quarter resolution). The missing levels are averaged on the CPU
+        // (2x2 boxes) and uploaded like the others: `glGenerateMipmap` made the driver flush and
+        // wait for the GPU, 7-13 ms of the GL thread for a 64x64 to 256x256 texture the first
+        // time it was drawn (`P2GLES_GPU_MIPS=1` brings the GPU path back).
         let full = 32 - w.max(h).leading_zeros() as i32;
         let gen_mips = n < full && std::env::var_os("P2GLES_NO_GENMIPS").is_none();
-        if gen_mips {
+        let mut cpu_mips = false;
+        if gen_mips && std::env::var_os("P2GLES_GPU_MIPS").is_none() {
+            let mut level = n as usize;
+            let (mut lw, mut lh) = ((w >> (level - 1)).max(1), (h >> (level - 1)).max(1));
+            let mut prev: Vec<u8> = mips[level - 1].to_vec();
+            while level < full as usize {
+                let (nw, nh) = ((lw / 2).max(1), (lh / 2).max(1));
+                prev = box_down(&prev, lw as usize, lh as usize, nw as usize, nh as usize);
+                gl.tex_image_2d(glow::TEXTURE_2D, level as i32, glow::RGBA8 as i32, nw as i32, nh as i32, 0, glow::RGBA, glow::UNSIGNED_BYTE, glow::PixelUnpackData::Slice(Some(&prev)));
+                (lw, lh) = (nw, nh);
+                level += 1;
+                n += 1;
+            }
+            cpu_mips = true;
+            MIPS_GENERATED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+        if cpu_mips {
+            gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAX_LEVEL, n - 1);
+            gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MIN_FILTER, glow::LINEAR_MIPMAP_LINEAR as i32);
+        } else if gen_mips {
             gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_BASE_LEVEL, 0);
             gl.generate_mipmap(glow::TEXTURE_2D);
             gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MIN_FILTER, glow::LINEAR_MIPMAP_LINEAR as i32);
@@ -859,5 +897,35 @@ mod tests {
             // Texture coordinates follow the positions.
             assert!(out.iter().flatten().all(|q| (q.uv[0] - q.pos[0]).abs() < 1e-3 && (q.uv[1] - q.pos[2]).abs() < 1e-3));
         }
+    }
+}
+
+#[cfg(test)]
+mod mip_tests {
+    use super::box_down;
+
+    #[test]
+    fn box_down_averages_2x2_blocks_per_channel() {
+        // 4x2 RGBA: left block (0,0), (1,0), (0,1), (1,1); right block likewise.
+        let px = |r: u8, g: u8, b: u8, a: u8| [r, g, b, a];
+        let mut src = Vec::new();
+        for row in 0..2 {
+            for x in 0..4 {
+                let v = (x as u8) * 40 + row as u8 * 10;
+                src.extend_from_slice(&px(v, 255 - v, 7, if x < 2 { 255 } else { 0 }));
+            }
+        }
+        let d = box_down(&src, 4, 2, 2, 1);
+        // Left block: x 0..1 rows 0..1 -> r = (0+40+10+50)/4 = 25, rounded to nearest; alpha 255.
+        assert_eq!(&d[0..4], &[25, 230, 7, 255]);
+        // Right block: r = (80+120+90+130)/4 = 105.
+        assert_eq!(&d[4..8], &[105, 150, 7, 0]);
+    }
+
+    #[test]
+    fn box_down_clamps_at_odd_and_one_pixel_edges() {
+        // 1x1 stays itself; a 2x1 row goes to 1x1 as the mean of both pixels.
+        assert_eq!(box_down(&[10, 20, 30, 40], 1, 1, 1, 1), vec![10, 20, 30, 40]);
+        assert_eq!(box_down(&[0, 0, 0, 0, 100, 200, 50, 255], 2, 1, 1, 1), vec![50, 100, 25, 128]);
     }
 }
