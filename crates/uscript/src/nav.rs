@@ -112,8 +112,19 @@ pub struct NavState {
     pub graph: Option<Box<dyn NavGraphView>>,
     pub reach: Option<Box<dyn Reachability>>,
     /// Classes whose script defines `SpecialCost`, cached by class id.
-    special_cost: std::collections::HashMap<ClassId, bool>,
+    special_cost: Vec<Option<bool>>,
+    /// Slots of the properties a search reads on every point, by class id (name lookups were a sixth of a search).
+    slots: Vec<Option<NavSlots>>,
     pub stats: NavCounters,
+}
+
+/// Where a class keeps `visitedWeight`, `bBlocked`, `cost` and `ExtraCost` (None: the class has no such property).
+#[derive(Clone, Copy)]
+struct NavSlots {
+    visited: Option<usize>,
+    blocked: Option<usize>,
+    cost: Option<usize>,
+    extra: Option<usize>,
 }
 
 #[derive(Debug, Default, Clone)]
@@ -171,6 +182,7 @@ impl Vm {
     pub fn set_nav(&mut self, graph: Box<dyn NavGraphView>) {
         self.nav.graph = Some(graph);
         self.nav.special_cost.clear();
+        self.nav.slots.clear();
     }
 
     /// Installs collision-based reachability tests (default: [`StraightLine`]).
@@ -215,16 +227,43 @@ impl Vm {
     }
 
     fn has_special_cost(&mut self, c: ClassId) -> bool {
-        if let Some(&b) = self.nav.special_cost.get(&c) {
-            return b;
+        if let Some(Some(b)) = self.nav.special_cost.get(c) {
+            return *b;
         }
         let b = match self.find_function(c, "SpecialCost") {
             // Engine.NavigationPoint declares an empty event; only script overrides count.
             Some(f) => self.func_info(f).map(|fi| !fi.owner.eq_ignore_ascii_case("NavigationPoint") && fi.flags & crate::objects::func_flags::DEFINED != 0).unwrap_or(false),
             None => false,
         };
-        self.nav.special_cost.insert(c, b);
+        if self.nav.special_cost.len() <= c {
+            self.nav.special_cost.resize(c + 1, None);
+        }
+        self.nav.special_cost[c] = Some(b);
         b
+    }
+
+    fn nav_slots(&mut self, c: ClassId) -> NavSlots {
+        if let Some(Some(s)) = self.nav.slots.get(c) {
+            return *s;
+        }
+        let ci = &self.classes[c];
+        let s = NavSlots { visited: ci.slot("visitedWeight"), blocked: ci.slot("bBlocked"), cost: ci.slot("cost"), extra: ci.slot("ExtraCost") };
+        if self.nav.slots.len() <= c {
+            self.nav.slots.resize(c + 1, None);
+        }
+        self.nav.slots[c] = Some(s);
+        s
+    }
+
+    /// `set_prop(o, "visitedWeight", Int(w))`, without the name lookup and without a write (and the slot generation bump
+    /// that comes with it) when the value is already there.
+    fn set_visited_weight(&mut self, o: ObjId, w: i32) {
+        let s = self.nav_slots(self.objects[o].class);
+        if let Some(i) = s.visited {
+            if !matches!(self.objects[o].slots[i], Value::Int(x) if x == w) {
+                self.objects[o].slots[i] = Value::Int(w);
+            }
+        }
     }
 
     /// Route search from `pawn` towards `goal` (see the module docs). Fills `RouteCache`,
@@ -339,18 +378,20 @@ impl Vm {
                     break;
                 }
             }
-            for e in g.edges(k).to_vec() {
+            for &e in g.edges(k) {
                 if done[e.end as usize] || !edge_ok(&e, m) {
                     continue;
                 }
                 let Some(end_obj) = g.node_obj(e.end) else { continue };
-                if self.get_prop(end_obj, "bBlocked").is_some_and(|v| v.as_bool()) {
+                let ec = self.objects[end_obj].class;
+                let slots = self.nav_slots(ec);
+                let end = &self.objects[end_obj].slots;
+                if slots.blocked.is_some_and(|i| end[i].as_bool()) {
                     continue;
                 }
                 let mut cost = e.distance.max(1);
-                cost += self.get_prop(end_obj, "cost").map(|v| v.as_int()).unwrap_or(0);
-                cost += self.get_prop(end_obj, "ExtraCost").map(|v| v.as_int()).unwrap_or(0);
-                let ec = self.objects[end_obj].class;
+                cost += slots.cost.map_or(0, |i| end[i].as_int());
+                cost += slots.extra.map_or(0, |i| end[i].as_int());
                 if self.has_special_cost(ec) {
                     let spec = Value::Object(g.spec_obj(e.spec));
                     let extra = self.call_event(end_obj, "SpecialCost", vec![Value::Object(Some(m.pawn)), spec])?;
@@ -371,7 +412,7 @@ impl Vm {
         // visitedWeight on every point, as script may read it.
         for k in 0..n as u32 {
             if let Some(o) = g.node_obj(k) {
-                self.set_prop(o, "visitedWeight", Value::Int(weight[k as usize]));
+                self.set_visited_weight(o, weight[k as usize]);
             }
         }
         if let Goal::Random = goal {
@@ -444,7 +485,7 @@ impl Vm {
         if let Some(g) = self.nav.graph.take() {
             for k in 0..g.node_count() as u32 {
                 if let Some(o) = g.node_obj(k) {
-                    self.set_prop(o, "visitedWeight", Value::Int(UNVISITED));
+                    self.set_visited_weight(o, UNVISITED);
                 }
             }
             self.nav.graph = Some(g);

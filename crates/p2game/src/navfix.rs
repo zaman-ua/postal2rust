@@ -187,9 +187,39 @@ impl Reachability for LevelReach {
             REACH_FALLBACK.with(|c| c.set(c.get() + 1));
             return base;
         };
+        // Within one frame the same walk (same ends, same pawn size) gives the same answer, since the walk sees the level's static
+        // geometry only (no pawns, no movers): searches of several pawns toward one goal (a burst of `FindPathToward` at the
+        // player) test the same node-to-goal walks, and each is up to ~100 sweeps. The memo lives for the frame it was filled in.
+        let frame = ph.frames.get();
+        let key = [from.x.to_bits(), from.y.to_bits(), from.z.to_bits(), to.x.to_bits(), to.y.to_bits(), to.z.to_bits(), who.radius.to_bits(), who.height.to_bits(), who.max_step.to_bits()];
+        let cached = REACH_MEMO.with(|m| {
+            let mut m = m.borrow_mut();
+            if m.0 != frame {
+                m.0 = frame;
+                m.1.clear();
+            }
+            m.1.get(&key).copied()
+        });
+        if let Some(r) = cached {
+            REACH_HITS.with(|c| c.set(c.get() + 1));
+            return r;
+        }
         REACH_TESTS.with(|c| c.set(c.get() + 1));
-        matches!(walk_test(&mut *w, from, to, who.radius, who.height, who.max_step), Walk::Reached)
+        let r = matches!(walk_test(&mut *w, from, to, who.radius, who.height, who.max_step), Walk::Reached);
+        REACH_MEMO.with(|m| m.borrow_mut().1.insert(key, r));
+        r
     }
+}
+
+thread_local! {
+    /// (frame, results) of this frame's walk tests, keyed by the bits of both ends and the pawn's size.
+    static REACH_MEMO: std::cell::RefCell<(u64, std::collections::HashMap<[u32; 9], bool, foldhash::fast::FixedState>)> = std::cell::RefCell::new((u64::MAX, Default::default()));
+    static REACH_HITS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Walk tests answered from the frame's memo (diagnostics).
+pub fn reach_hits() -> u64 {
+    REACH_HITS.with(|c| c.get())
 }
 
 /// Installs [`LevelReach`] on the VM (unless `P2GAME_NO_NAVFIX`).

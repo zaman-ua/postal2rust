@@ -35,6 +35,16 @@ impl Shape {
         }
     }
 
+    /// An upper bound of [`Self::radius_along`] that is cheaper to get (the cylinder's horizontal width is at most its
+    /// circumscribed radius times the horizontal length of the axis).
+    #[inline]
+    fn radius_bound(&self, a: Vec3) -> f32 {
+        match *self {
+            Shape::Box(e) => e.x * a.x.abs() + e.y * a.y.abs() + e.z * a.z.abs(),
+            Shape::Cylinder { radius, half_height } => (half_height * a.z.abs() + radius / cyl_cos() * (a.x * a.x + a.y * a.y).sqrt()) * 1.0001,
+        }
+    }
+
     /// Half width of the shape projected on unit axis `a`.
     fn radius_along(&self, a: Vec3) -> f32 {
         match *self {
@@ -46,11 +56,15 @@ impl Shape {
         }
     }
 
-    /// Face normals and edge directions (axes; sign does not matter).
-    pub(crate) fn features(&self) -> (Vec<Vec3>, Vec<Vec3>) {
-        match self {
-            Shape::Box(_) => (vec![Vec3::X, Vec3::Y, Vec3::Z], vec![Vec3::X, Vec3::Y, Vec3::Z]),
-            Shape::Cylinder { .. } => {
+    /// Face normals and edge directions (axes; sign does not matter). They depend only on the kind of shape, not on its size, so
+    /// they are built once (every trace used to allocate and fill both lists, 3.5% of a pathfinding search).
+    pub(crate) fn features(&self) -> (&'static [Vec3], &'static [Vec3]) {
+        type Feat = (Vec<Vec3>, Vec<Vec3>);
+        static BOX: std::sync::OnceLock<Feat> = std::sync::OnceLock::new();
+        static CYL: std::sync::OnceLock<Feat> = std::sync::OnceLock::new();
+        let f = match self {
+            Shape::Box(_) => BOX.get_or_init(|| (vec![Vec3::X, Vec3::Y, Vec3::Z], vec![Vec3::X, Vec3::Y, Vec3::Z])),
+            Shape::Cylinder { .. } => CYL.get_or_init(|| {
                 let half = std::f32::consts::PI / CYL_SIDES as f32;
                 // Side normals point between vertices; ring edges run perpendicular to them.
                 let mut faces = vec![Vec3::Z];
@@ -60,8 +74,9 @@ impl Shape {
                     edges.push(Vec3::new(-s, c, 0.0));
                 }
                 (faces, edges)
-            }
-        }
+            }),
+        };
+        (&f.0, &f.1)
     }
 }
 
@@ -215,6 +230,13 @@ pub(crate) fn sweep_core(c: Vec3, shape: &Shape, faces: &[Vec3], sedges: &[Vec3]
         // shape's reach along the normal (also times |n|). Both beyond the reach on one side: no contact.
         let p = v[0].dot(n);
         let sn = d.dot(n);
+        // Most candidates are far from the swept shape's reach: a cheap upper bound of the reach already rejects them, with the
+        // same answer as the exact one (a bound at least as large can only reject what the exact value rejects).
+        let rb = shape.radius_bound(n);
+        let reach_b = rb + 1e-3 * (p.abs() + sn.abs() + rb);
+        if (p > reach_b && p - sn > reach_b) || (p < -reach_b && p - sn < -reach_b) {
+            return None;
+        }
         let rn = shape.radius_along(n);
         let reach = rn + 1e-3 * (p.abs() + sn.abs() + rn);
         if (p > reach && p - sn > reach) || (p < -reach && p - sn < -reach) {
@@ -457,3 +479,25 @@ mod cyl_tests {
     }
 }
 
+
+#[cfg(test)]
+mod bound_tests {
+    use super::*;
+
+    #[test]
+    fn radius_bound_is_an_upper_bound() {
+        let mut rng = 0x1234_5678_9ABC_DEF1u64;
+        let mut next = move || {
+            rng ^= rng << 13;
+            rng ^= rng >> 7;
+            rng ^= rng << 17;
+            ((rng >> 11) as f64 / (1u64 << 53) as f64) as f32 * 2.0 - 1.0
+        };
+        for _ in 0..2_000_000 {
+            let a = Vec3::new(next(), next(), next()) * (0.001 + next().abs() * 1000.0);
+            for s in [Shape::Cylinder { radius: 20.0 + next().abs() * 30.0, half_height: 10.0 + next().abs() * 60.0 }, Shape::Box(Vec3::new(5.0 + next().abs() * 40.0, 5.0 + next().abs() * 40.0, 5.0 + next().abs() * 40.0))] {
+                assert!(s.radius_bound(a) >= s.radius_along(a), "{s:?} {a:?}");
+            }
+        }
+    }
+}
