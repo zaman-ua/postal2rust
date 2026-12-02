@@ -395,6 +395,8 @@ impl World {
         let mut best: Option<Hit> = None;
         // Index of the triangle `best` came from (terrain cells: `u32::MAX`, after every world triangle).
         let mut best_idx = u32::MAX;
+        // Contact time of `best`, for the tree walk to skip what lies behind it.
+        let limit = std::cell::Cell::new(f32::INFINITY);
         let consider = |idx: u32, tri: &[Vec3; 3], src: Source, mat: u32, best: &mut Option<Hit>, best_idx: &mut u32| {
             if let Some(h) = sweep_impl(start, shape, faces, &face_r, sedges, d, tri, best.as_ref().map_or(f32::INFINITY, |b| b.t)) {
                 // The nearest contact; at the same time a start-solid one wins (the deeper first), and then the lower triangle index,
@@ -417,11 +419,12 @@ impl World {
                     let material = (mat != NO_MATERIAL).then_some(mat);
                     *best = Some(Hit { t: h.t, location: start + d * h.t, normal: h.normal, start_solid: h.start_solid, depth: h.depth, source: src, material });
                     *best_idx = idx;
+                    limit.set(h.t);
                 }
             }
         };
         if flags.world || flags.actors {
-            self.bvh.query_segment(start, d, ext + Vec3::splat(0.01), |i| {
+            self.bvh.query_segment_nearest(start, d, ext + Vec3::splat(0.01), &limit, |i| {
                 let src = self.sources[i as usize];
                 let wanted = match src {
                     Source::Bsp => flags.world,
@@ -492,5 +495,86 @@ impl World {
     /// zero-length sweep reports every overlapping triangle as start-solid.
     pub fn penetration(&self, p: Vec3, shape: &Shape) -> Option<(Vec3, f32)> {
         self.trace(p, p, shape, TraceFlags::ALL).filter(|h| h.start_solid).map(|h| (h.normal, h.depth))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::geom::sweep_shape_tri;
+
+    fn rnd(s: &mut u64) -> f32 {
+        *s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        ((*s >> 40) as f32) / (1u64 << 24) as f32
+    }
+
+    /// The nearest contact over every triangle with the tie rule of `trace` (earliest, start-solid first, deepest, lowest index).
+    fn brute(tris: &[[Vec3; 3]], start: Vec3, d: Vec3, shape: &Shape) -> Option<(f32, [u32; 3], bool, f32)> {
+        let mut best: Option<(crate::geom::TriHit, usize)> = None;
+        for (i, t) in tris.iter().enumerate() {
+            if let Some(h) = sweep_shape_tri(start, shape, d, t) {
+                let better = match &best {
+                    None => true,
+                    Some((b, bi)) => h.t < b.t || (h.t == b.t && if h.start_solid != b.start_solid { h.start_solid } else if h.start_solid && h.depth != b.depth { h.depth > b.depth } else { i < *bi }),
+                };
+                if better {
+                    best = Some((h, i));
+                }
+            }
+        }
+        best.map(|(h, _)| (h.t, h.normal.to_array().map(f32::to_bits), h.start_solid, h.depth))
+    }
+
+    /// The tree walk (nearest first, skipping what lies behind the nearest hit) and the early-out sweep test find the same contact as
+    /// testing every triangle: time, normal, start-solid and depth, bit for bit, ties included (a grid of coplanar floor triangles).
+    #[test]
+    fn nearest_contact_matches_testing_every_triangle() {
+        let mut seed = 21u64;
+        let mut tris = Vec::new();
+        // A floor of 20x20 cells (two triangles each) at z = 0, walls, steps and loose debris.
+        for i in 0..20 {
+            for j in 0..20 {
+                let (x, y) = (i as f32 * 100.0 - 1000.0, j as f32 * 100.0 - 1000.0);
+                tris.push([Vec3::new(x, y, 0.0), Vec3::new(x + 100.0, y, 0.0), Vec3::new(x + 100.0, y + 100.0, 0.0)]);
+                tris.push([Vec3::new(x, y, 0.0), Vec3::new(x + 100.0, y + 100.0, 0.0), Vec3::new(x, y + 100.0, 0.0)]);
+            }
+        }
+        for k in 0..30 {
+            let (x, y) = ((rnd(&mut seed) - 0.5) * 1800.0, (rnd(&mut seed) - 0.5) * 1800.0);
+            let (h, w) = (20.0 + rnd(&mut seed) * 200.0, 60.0 + rnd(&mut seed) * 300.0);
+            let (dx, dy) = if k % 2 == 0 { (w, 0.0) } else { (0.0, w) };
+            tris.push([Vec3::new(x, y, 0.0), Vec3::new(x + dx, y + dy, 0.0), Vec3::new(x + dx, y + dy, h)]);
+            tris.push([Vec3::new(x, y, 0.0), Vec3::new(x + dx, y + dy, h), Vec3::new(x, y, h)]);
+        }
+        for _ in 0..300 {
+            let c = Vec3::new((rnd(&mut seed) - 0.5) * 2000.0, (rnd(&mut seed) - 0.5) * 2000.0, rnd(&mut seed) * 150.0);
+            let p = |s: &mut u64| c + Vec3::new((rnd(s) - 0.5) * 60.0, (rnd(s) - 0.5) * 60.0, (rnd(s) - 0.5) * 60.0);
+            tris.push([p(&mut seed), p(&mut seed), p(&mut seed)]);
+        }
+        let world = World::from_triangles(tris.clone());
+        let (mut found, mut solid) = (0, 0);
+        for i in 0..4000 {
+            let start = Vec3::new((rnd(&mut seed) - 0.5) * 1800.0, (rnd(&mut seed) - 0.5) * 1800.0, if i % 3 == 0 { 30.0 } else { 20.0 + rnd(&mut seed) * 200.0 });
+            let d = match i % 4 {
+                0 => Vec3::new((rnd(&mut seed) - 0.5) * 200.0, (rnd(&mut seed) - 0.5) * 200.0, 0.0),
+                1 => Vec3::new(0.0, 0.0, -(10.0 + rnd(&mut seed) * 300.0)),
+                2 => Vec3::new((rnd(&mut seed) - 0.5) * 1500.0, (rnd(&mut seed) - 0.5) * 1500.0, (rnd(&mut seed) - 0.5) * 300.0),
+                _ => Vec3::new(0.0, 0.0, 0.0),
+            };
+            let shape = match i % 3 {
+                0 => Shape::Cylinder { radius: 20.0 + rnd(&mut seed) * 10.0, half_height: 40.0 + rnd(&mut seed) * 40.0 },
+                1 => Shape::Box(Vec3::new(10.0 + rnd(&mut seed) * 20.0, 10.0 + rnd(&mut seed) * 20.0, 10.0 + rnd(&mut seed) * 30.0)),
+                _ => Shape::POINT,
+            };
+            // `trace` takes the end point and works with `end - start`, which is not `d` to the last bit.
+            let end = start + d;
+            let d = end - start;
+            let got = world.trace(start, end, &shape, TraceFlags::ALL).map(|h| (h.t, h.normal.to_array().map(f32::to_bits), h.start_solid, h.depth));
+            let want = brute(&tris, start, d, &shape);
+            assert_eq!(got, want, "start {start} d {d} shape {shape:?}");
+            found += got.is_some() as u32;
+            solid += got.is_some_and(|g| g.2) as u32;
+        }
+        assert!(found > 1500 && solid > 50, "the test must cover hits and start-solid contacts ({found} hits, {solid} start-solid)");
     }
 }

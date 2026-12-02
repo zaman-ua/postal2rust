@@ -155,6 +155,87 @@ impl Bvh {
         }
     }
 
+    /// Like [`Self::query_segment`] for finding the nearest contact: nodes are visited nearest first (by where the segment enters
+    /// their box), and a node whose entry lies beyond `limit` (the contact time of the nearest hit found so far, fraction of `d`;
+    /// the caller lowers it as hits come in) is skipped with everything below it, since nothing inside can be touched before the
+    /// segment gets there. Primitives come in a different order from `query_segment`, and fewer of them.
+    pub fn query_segment_nearest(&self, start: Vec3, d: Vec3, ext: Vec3, limit: &std::cell::Cell<f32>, mut f: impl FnMut(u32)) {
+        // Rounding slack on the entry times, far above the error of the slab arithmetic (a skipped primitive is later than `limit`).
+        const SLACK: f32 = 1e-3;
+        if self.order.is_empty() {
+            return;
+        }
+        let inv = Vec3::new(1.0 / d.x, 1.0 / d.y, 1.0 / d.z);
+        let end = start + d;
+        let margin = ext + Vec3::splat(0.05 + 1e-5 * (start.abs().max_element() + end.abs().max_element()));
+        let (qmin, qmax) = (start.min(end) - margin, start.max(end) + margin);
+        // Where the segment enters the box (grown by `ext`), None if it misses it.
+        let entry = |b: &Aabb| -> Option<f32> {
+            if b.min.x > qmax.x || b.min.y > qmax.y || b.min.z > qmax.z || b.max.x < qmin.x || b.max.y < qmin.y || b.max.z < qmin.z {
+                return None;
+            }
+            let (lo, hi) = (b.min - ext - start, b.max + ext - start);
+            let (mut t0, mut t1) = (0.0f32, 1.0f32);
+            for k in 0..3 {
+                if d[k] == 0.0 {
+                    if lo[k] > 0.0 || hi[k] < 0.0 {
+                        return None;
+                    }
+                    continue;
+                }
+                let (a, c) = (lo[k] * inv[k], hi[k] * inv[k]);
+                let (a, c) = if a < c { (a, c) } else { (c, a) };
+                t0 = t0.max(a);
+                t1 = t1.min(c);
+                if t0 > t1 {
+                    return None;
+                }
+            }
+            Some(t0)
+        };
+        let Some(t_root) = entry(&self.nodes[0].bounds) else { return };
+        let mut stack = [(0u32, 0.0f32); 64];
+        stack[0] = (0, t_root);
+        let mut sp = 1;
+        while sp > 0 {
+            sp -= 1;
+            let (ni, t0) = stack[sp];
+            if t0 > limit.get() + SLACK {
+                continue;
+            }
+            let n = &self.nodes[ni as usize];
+            if n.count > 0 {
+                for &i in &self.order[n.first as usize..(n.first + n.count) as usize] {
+                    f(i);
+                }
+            } else if sp + 2 <= stack.len() {
+                let (l, r) = (n.first, n.first + 1);
+                match (entry(&self.nodes[l as usize].bounds), entry(&self.nodes[r as usize].bounds)) {
+                    (Some(a), Some(b)) => {
+                        // The nearer child is pushed last, so it comes off first.
+                        if a <= b {
+                            stack[sp] = (r, b);
+                            stack[sp + 1] = (l, a);
+                        } else {
+                            stack[sp] = (l, a);
+                            stack[sp + 1] = (r, b);
+                        }
+                        sp += 2;
+                    }
+                    (Some(a), None) => {
+                        stack[sp] = (l, a);
+                        sp += 1;
+                    }
+                    (None, Some(b)) => {
+                        stack[sp] = (r, b);
+                        sp += 1;
+                    }
+                    (None, None) => {}
+                }
+            }
+        }
+    }
+
     pub fn bounds(&self) -> Aabb {
         self.nodes.first().map(|n| n.bounds).unwrap_or(Aabb::EMPTY)
     }
