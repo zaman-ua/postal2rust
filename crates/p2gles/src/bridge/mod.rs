@@ -17,7 +17,7 @@ use crate::renderer::{Options, Renderer};
 use scaled::ScaledTarget;
 use glow::HasContext;
 use glutin::context::{NotCurrentContext, NotCurrentGlContext, PossiblyCurrentContext};
-use glutin::config::{Api, ConfigTemplateBuilder, GlConfig};
+use glutin::config::{Api, Config, ConfigTemplateBuilder, GlConfig};
 use glutin::context::{ContextApi, ContextAttributesBuilder, Version};
 use glutin::display::{Display, DisplayApiPreference, GlDisplay};
 use glutin::prelude::*;
@@ -116,8 +116,23 @@ pub unsafe fn surfaces(window: &(impl HasWindowHandle + HasDisplayHandle), size:
     let raw_window = window.window_handle().map_err(|e| e.to_string())?.as_raw();
     // SAFETY: the caller keeps the window alive for as long as the surfaces.
     let display = unsafe { Display::new(raw_display, DisplayApiPreference::Egl) }.map_err(|e| format!("EGL display: {e}"))?;
-    let template = ConfigTemplateBuilder::new().compatible_with_native_window(raw_window).with_api(Api::GLES3).with_depth_size(24).with_alpha_size(0).build();
-    let config = unsafe { display.find_configs(template) }.map_err(|e| e.to_string())?.reduce(|a, b| if b.num_samples() < a.num_samples() { b } else { a }).ok_or("no EGL config")?;
+    // Multisampling is off unless `P2GLES_MSAA=N` (2, 4, ...) asks for a surface with at least N samples: the window's own
+    // framebuffer is then antialiased with no change to the drawing code (the tile GPU resolves it on chip). A device without such a
+    // configuration keeps the plain one.
+    let samples: u8 = std::env::var("P2GLES_MSAA").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(0);
+    let fewest = |configs: Vec<Config>| configs.into_iter().reduce(|a, b| if b.num_samples() < a.num_samples() { b } else { a });
+    let template = |msaa: u8| {
+        let b = ConfigTemplateBuilder::new().compatible_with_native_window(raw_window).with_api(Api::GLES3).with_depth_size(24).with_alpha_size(0);
+        if msaa > 0 { b.with_multisampling(msaa) } else { b }.build()
+    };
+    let multisampled = if samples > 0 { unsafe { display.find_configs(template(samples)) }.ok().and_then(|c| fewest(c.collect())).filter(|c| c.num_samples() >= samples) } else { None };
+    if samples > 0 {
+        eprintln!("p2gles: P2GLES_MSAA={samples}: {}", multisampled.as_ref().map_or("no such EGL configuration, drawing without".to_string(), |c| format!("EGL configuration with {} samples", c.num_samples())));
+    }
+    let config = match multisampled {
+        Some(c) => c,
+        None => unsafe { display.find_configs(template(0)) }.map_err(|e| e.to_string())?.reduce(|a, b| if b.num_samples() < a.num_samples() { b } else { a }).ok_or("no EGL config")?,
+    };
     let cattrs = ContextAttributesBuilder::new().with_context_api(ContextApi::Gles(Some(Version::new(3, 0)))).build(Some(raw_window));
     let context = unsafe { display.create_context(&config, &cattrs) }.map_err(|e| format!("GLES 3.0 context: {e}"))?;
     let sattrs = SurfaceAttributesBuilder::<WindowSurface>::new().build(raw_window, NonZeroU32::new(size.0.max(1)).unwrap(), NonZeroU32::new(size.1.max(1)).unwrap());
