@@ -122,6 +122,11 @@ impl SoundCache {
         d
     }
 
+    /// True if the music file is already decoded (or known to be undecodable).
+    pub fn has_music(&self, path: &Path) -> bool {
+        self.music.contains_key(path)
+    }
+
     /// Stores a music file decoded elsewhere (a worker thread preparing the next level's songs).
     /// An entry already present is kept.
     pub fn insert_music(&mut self, path: PathBuf, data: Option<Arc<SoundData>>) {

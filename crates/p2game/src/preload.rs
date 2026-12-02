@@ -47,6 +47,33 @@ pub fn take_decoded_music() {
     }
 }
 
+/// Decodes the songs a map names on a worker thread, each file at most once per process; the results wait in [`DECODED`] for the
+/// main thread (see [`take_decoded_music`]).
+fn spawn_music_decode(game: std::path::PathBuf, map_path: std::path::PathBuf, trace: bool) {
+    let _ = std::thread::Builder::new().name("music-preload".into()).spawn(move || {
+        for song in map_songs(&map_path) {
+            let Some(p) = p2sound::load::music_path(&game, &song) else { continue };
+            {
+                let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+                if seen.contains(&p) {
+                    continue;
+                }
+                seen.push(p.clone());
+            }
+            let d = p2sound::load::decode_file(&p).map(std::sync::Arc::new);
+            if trace {
+                println!("PRELOAD music {} decoded", p.display());
+            }
+            DECODED.lock().unwrap_or_else(|e| e.into_inner()).push((p, d));
+        }
+    });
+}
+
+/// True while a worker has taken `path` on and its result has not reached the audio cache yet.
+pub fn decoding(path: &std::path::Path) -> bool {
+    SEEN.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|p| p == path)
+}
+
 /// Music file names (`*.ogg`) a map package names (PlayMusic arguments are saved as strings in
 /// the actors' properties and script, so a byte scan finds them).
 fn map_songs(map: &std::path::Path) -> Vec<String> {
@@ -85,6 +112,12 @@ fn level_hook(host: &GameHost, vm: &mut Vm) {
         return;
     }
     let current = host.map_name.borrow().clone();
+    // This map's own songs, decoded while the level loads: the first PlayMusic(Attenuate) a few ticks after the start decoded a
+    // 5 MB Ogg on the game thread (470 ms on the board, a visible freeze).
+    if let Some(path) = host.lib.map_path(&current) {
+        let game = crate::audio::audio().map(|a| a.game_dir.clone()).unwrap_or_else(|| crate::game_root(None));
+        spawn_music_decode(game, path, std::env::var_os("P2GAME_PRELOAD_TRACE").is_some());
+    }
     // Level exits of this map: Teleporters whose URL names another map.
     let exits: Vec<(ObjId, String)> = vm
         .actors
@@ -131,27 +164,7 @@ fn level_hook(host: &GameHost, vm: &mut Vm) {
         if !music_done.iter().any(|s| s.eq_ignore_ascii_case(m)) {
             music_done.push(m.clone());
             if let Some(a) = crate::audio::audio() {
-                let game = a.game_dir.clone();
-                let map_path = path.clone();
-                let _ = std::thread::Builder::new().name("music-preload".into()).spawn(move || {
-                    for song in map_songs(&map_path) {
-                        let Some(p) = p2sound::load::music_path(&game, &song) else { continue };
-                        {
-                            // Each file is decoded ahead at most once per process (the audio cache
-                            // keeps decoded songs for the session).
-                            let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
-                            if seen.contains(&p) {
-                                continue;
-                            }
-                            seen.push(p.clone());
-                        }
-                        let d = p2sound::load::decode_file(&p).map(std::sync::Arc::new);
-                        if trace {
-                            println!("PRELOAD music {} decoded", p.display());
-                        }
-                        DECODED.lock().unwrap_or_else(|e| e.into_inner()).push((p, d));
-                    }
-                });
+                spawn_music_decode(a.game_dir.clone(), path.clone(), trace);
             }
         }
         if crate::physics::preloading().is_some_and(|n| n.eq_ignore_ascii_case(m)) {

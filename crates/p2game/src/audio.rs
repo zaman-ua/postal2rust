@@ -308,6 +308,14 @@ impl Audio {
     fn music_data(&self, song: &str) -> Option<Arc<SoundData>> {
         // Songs a preload worker already decoded (player was near a level exit).
         crate::preload::take_decoded_music();
+        // A worker is decoding it already: wait for that rather than decoding it a second time here.
+        if let Some(path) = p2sound::load::music_path(&self.game_dir, song) {
+            let started = std::time::Instant::now();
+            while !self.cache.borrow().has_music(&path) && crate::preload::decoding(&path) && started.elapsed().as_secs_f32() < 4.0 {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                crate::preload::take_decoded_music();
+            }
+        }
         self.cache.borrow_mut().music(&self.game_dir, song)
     }
 
