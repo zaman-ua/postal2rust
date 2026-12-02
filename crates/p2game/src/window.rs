@@ -1109,6 +1109,8 @@ fn pose_rigs(
 thread_local! {
     /// Milliseconds spent per p2game Bevy system since the last report.
     static SYS_TIMES: std::cell::RefCell<Vec<(&'static str, f64)>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// The same per system since the previous frame's slow-frame check (`hitch:` lines).
+    static SYS_LAP: std::cell::RefCell<Vec<(&'static str, f64)>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 /// `P2GAME_SCRIPT_PROFILE`: the script functions, natives and events that cost the most per frame
@@ -1206,6 +1208,13 @@ fn update_end(_main: NonSend<Sim>) {
 }
 
 fn add_sys_time(name: &'static str, ms: f64) {
+    SYS_LAP.with(|t| {
+        let mut t = t.borrow_mut();
+        match t.iter_mut().find(|e| e.0 == name) {
+            Some(e) => e.1 += ms,
+            None => t.push((name, ms)),
+        }
+    });
     SYS_TIMES.with(|t| {
         let mut t = t.borrow_mut();
         match t.iter_mut().find(|e| e.0 == name) {
@@ -1338,7 +1347,11 @@ fn report(
         if fr.interactive && limit > 0.0 && dt > limit {
             let sum: f64 = lap.iter().map(|p| p.1).sum();
             let list = lap.iter().filter(|p| p.1 >= 0.5).map(|(n, ms)| format!("{n} {ms:.1}")).collect::<Vec<_>>().join("  ");
-            println!("hitch: frame {} took {dt:.0} ms, game phases {sum:.1} ms [{list}]", sim.frames);
+            let sys = SYS_LAP.with(|t| std::mem::take(&mut *t.borrow_mut()));
+            let sys_list = sys.iter().filter(|p| p.1 >= 3.0).map(|(n, ms)| format!("{n} {ms:.0}")).collect::<Vec<_>>().join("  ");
+            println!("hitch: frame {} took {dt:.0} ms, game phases {sum:.1} ms [{list}]  systems [{sys_list}]", sim.frames);
+        } else {
+            SYS_LAP.with(|t| t.borrow_mut().clear());
         }
     }
     // Load time: the first of 10 consecutive frames under 50 ms after the scene exists counts as
