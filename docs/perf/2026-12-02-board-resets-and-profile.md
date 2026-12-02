@@ -1,0 +1,36 @@
+# 2026-12-02: board resets at game start, main-thread profile of a pilot walk
+
+Platform: X96 Air P3, `dist` build of `logic-perf` (HEAD 5204f12 + earlier), 800x480, direct LAN `10.77.0.2`.
+Pilot walk: `P2GAME_PILOT="roam 14 3"` on suburbs-3 (windowed because scripted), logs `hitch:` lines.
+
+## What the board does
+
+- The board resets hard (no shutdown sequence in the journal, `EXT4-fs: recovery complete` on the next boot, recently written
+  files come back zero-filled: always `sync` after `scp`, and the root fs mounts with `commit=180`).
+- Observed 2026-12-01 evening and 2026-12-02 morning: the reset comes ~35 s after the game process starts, i.e. when the load
+  ends and rendering begins, with a cold page cache (right after a boot / after copying a new binary). Warm-cache launches
+  (hours of play, the 4 launches at 07:12-07:19) were fine. Temperature at the last sample before a reset: 68 C (trips at 85/95/110),
+  CPU 1.9 GHz, GPU 125 -> 800 MHz transitions, free memory ~1 GB, no kernel message. The previous binary resets the same way, so it
+  is not a build regression.
+- See "Cold-cache A/B" below for whether capping CPU/GPU frequency during the load avoids it.
+
+## Main thread of the pilot walk (perf, 21860 samples, leaf self time by crate)
+
+uscript 26.7%, p2game 20.7%, p2collide 8.8%, p2anim 8.1%, bevy_ecs 7.6% (mostly our systems inlined in Bevy's system wrappers),
+core 5.2%, p2physics 4.4%, malloc 2%. Top leaves: `World::trace` 4.2%, `tick_live_actor` 3.6%, VM eval/exec ~9%, `PhysHost::frame` 2.5%,
+`AnimInstance::animate` 2.3%, `AnalogTrack::sample` 2.3%, `draw_frame` 2.1%, `sweep_core` 2.9% + `radius_along` 1.4%,
+`render_hidden` 1.9%, `dynmesh::update` 1.5%, `cleanup_destroyed` 1.2% (after the cache fix), `ClassInfo::slot` 1.2%.
+Blocked time 13%: futex waits for the GL thread 3.2 s of 45 s, involuntary preemption 2.2 s, no block > 43 ms.
+Bevy plumbing is small; the frame is dominated by our own code and the VM, and the profile is flat (no single item above 5%).
+
+## Slow frames
+
+`hitch:` now lists the systems of the frame. With the CPU/GPU capped (first 45-70 s) the hitches are `wall:draw_frame` 40-200 ms
+(the main thread waiting for the GL thread at 400 MHz GPU). After the cap is lifted the hitches are 80-120 ms with game phases
+17-38 ms and no system above 5 ms; perf shows no off-CPU block that long, so these are frames that are simply long on CPU
+(long on-CPU runs of 60-94 ms without a context switch) or preemption by other tasks.
+
+## GPU governor
+
+A/B/B/A on the pilot: `simple_ondemand` p50 31.3/32.4 ms, p95 40.9/45.2, hitches 6/10; `performance` p50 30.8/31.0, p95 40.2/42.2, hitches 10/11.
+No difference: do not make it permanent.
