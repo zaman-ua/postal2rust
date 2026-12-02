@@ -59,6 +59,8 @@ fn main() {
         game.world.vm.log.clear();
     }
     game.world.vm.profile = std::env::args().any(|a| a == "--profile");
+    // `--script-profile`: time every script function (own and inclusive, ms per frame).
+    game.world.vm.profile_script = std::env::args().any(|a| a == "--script-profile");
     let (s0, k0) = (game.world.vm.steps_total, game.world.vm.calls_total);
     let mut ms = Vec::with_capacity(frames);
     let mut items = 0usize;
@@ -92,6 +94,19 @@ fn main() {
             for (k, (n, secs)) in v.iter().take(14) {
                 println!("  {:>8.3} ms {:>7.1} calls  {k}", secs * 1000.0 / frames as f64, *n as f64 / frames as f64);
             }
+        }
+    }
+    if vm.profile_script {
+        let mut funcs: Vec<_> = vm.profile_funcs.values().map(|(fi, n, total, own)| (format!("{}.{}", fi.owner, fi.name), *n, *total, *own)).collect();
+        funcs.sort_by(|a, b| b.3.total_cmp(&a.3));
+        println!("script functions by own time (ms per frame: own / inclusive, calls per frame):");
+        for (name, n, total, own) in funcs.iter().take(25) {
+            println!("  {:7.3} {:7.3} {:8.1}  {name}", own * 1000.0 / frames as f64, total * 1000.0 / frames as f64, *n as f64 / frames as f64);
+        }
+        funcs.sort_by(|a, b| b.2.total_cmp(&a.2));
+        println!("by inclusive time:");
+        for (name, n, total, own) in funcs.iter().take(20) {
+            println!("  {:7.3} {:7.3} {:8.1}  {name}", own * 1000.0 / frames as f64, total * 1000.0 / frames as f64, *n as f64 / frames as f64);
         }
     }
     let mut errs: Vec<_> = game.world.vm.script_errors.iter().collect();

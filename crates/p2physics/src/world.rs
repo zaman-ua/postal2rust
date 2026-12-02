@@ -1113,14 +1113,25 @@ impl PhysWorld {
     /// `VisibleActors(class, Actor, Radius, Loc)`: non-hidden actors within `radius` (0 = any
     /// distance) with a clear `FastTrace` from `center`.
     pub fn visible_actors(&mut self, center: Vec3, radius: f32) -> Vec<ActorId> {
+        self.visible_actors_where(center, radius, |_| true)
+    }
+
+    /// [`Self::visible_actors`] for the actors `keep` accepts only: it runs before the line of sight is traced, so actors the
+    /// caller would drop anyway (the script's class filter) cost no trace.
+    pub fn visible_actors_where(&mut self, center: Vec3, radius: f32, mut keep: impl FnMut(ActorId) -> bool) -> Vec<ActorId> {
         let cands = if radius > 0.0 { self.radius_actors(center, radius) } else { self.ids() };
-        cands.into_iter().filter(|&a| !self.actor(a).hidden && { let l = self.actor(a).location; self.fast_trace(l, center) }).collect()
+        cands.into_iter().filter(|&a| keep(a) && !self.actor(a).hidden && { let l = self.actor(a).location; self.fast_trace(l, center) }).collect()
     }
 
     /// `VisibleCollidingActors(class, Actor, Radius, Loc, bIgnoreHidden)`.
     pub fn visible_colliding_actors(&mut self, center: Vec3, radius: f32, ignore_hidden: bool) -> Vec<ActorId> {
+        self.visible_colliding_actors_where(center, radius, ignore_hidden, |_| true)
+    }
+
+    /// [`Self::visible_colliding_actors`] for the actors `keep` accepts only (see [`Self::visible_actors_where`]).
+    pub fn visible_colliding_actors_where(&mut self, center: Vec3, radius: f32, ignore_hidden: bool, mut keep: impl FnMut(ActorId) -> bool) -> Vec<ActorId> {
         let cands = self.colliding_actors(center, radius);
-        cands.into_iter().filter(|&a| (!ignore_hidden || !self.actor(a).hidden) && { let l = self.actor(a).location; self.fast_trace(l, center) }).collect()
+        cands.into_iter().filter(|&a| keep(a) && (!ignore_hidden || !self.actor(a).hidden) && { let l = self.actor(a).location; self.fast_trace(l, center) }).collect()
     }
 
     /// `TouchingActors`.

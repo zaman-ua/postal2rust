@@ -86,6 +86,20 @@ fn main() {
             }
         }
     }
+    // `BystanderController.ZombiePerimeterCheck(BlipLoc)`: the reaction of every bystander to a shot (10-25 ms spikes on the board with a crowd).
+    let by: Vec<usize> = ctrls.iter().copied().filter(|&c| vm.class_is_a(vm.objects[c].class, "BystanderController")).collect();
+    let blip = vm.actor_loc(player);
+    let mut tz = Vec::new();
+    let t_all = Instant::now();
+    let tr0 = p2game::navfix::REACH_TESTS.with(|c| c.get());
+    for &c in &by {
+        let cls = vm.objects[c].class;
+        let t = Instant::now();
+        let r = vm.call(cls, Some(c), "ZombiePerimeterCheck", vec![Value::Vector(blip)]);
+        tz.push(t.elapsed().as_secs_f64() * 1000.0);
+        sum = sum.wrapping_mul(31).wrapping_add(r.ok().map_or(9, |v| v.as_bool() as u64));
+    }
+    let _ = tr0;
     let st = |v: &mut Vec<f64>| {
         v.sort_by(f64::total_cmp);
         format!("p50 {:.3} p95 {:.3} max {:.3} ms (n {})", v[v.len() / 2], v[(v.len() as f64 * 0.95) as usize], v[v.len() - 1], v.len())
@@ -93,5 +107,8 @@ fn main() {
     println!("FindPathToward(player): {}", st(&mut tp));
     println!("FindRandomDest:         {}", st(&mut tr));
     println!("FindPathTo(point):      {}", st(&mut tq));
+    if !tz.is_empty() {
+        println!("ZombiePerimeterCheck ({} bystanders, one shot): {}; whole burst {:.2} ms", by.len(), st(&mut tz.clone()), t_all.elapsed().as_secs_f64() * 1000.0);
+    }
     println!("  found {found}/{} checksum {sum}; nodes expanded {}; walk tests {}; memo hits {}", tq.len(), st(&mut nodes), st(&mut tests), st(&mut hits0));
 }

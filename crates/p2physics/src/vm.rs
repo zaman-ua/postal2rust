@@ -746,13 +746,19 @@ impl VmBridge {
         let f = |k: usize| args.get(k).map(|v| v.as_float()).unwrap_or(0.0);
         let ids: Vec<ActorId>;
         let mut rows_extra: Option<Vec<Vec<Value>>> = None;
+        // The script's class filter (and deleted objects), which every row has to pass: the visibility iterators apply it before
+        // tracing the line of sight, so a crowd check does not trace to every prop and wall actor around (the filter does not depend
+        // on the trace, so the rows are the same).
+        let base = args.first().and_then(|v| v.as_class());
+        let keep = |vm: &Vm, o: ObjId| !vm.objects[o].deleted && base.is_none_or(|b| vm.is_child_of(vm.objects[o].class, b));
+        let wanted = |i: ActorId| self.obj(i).is_some_and(|o| keep(vm, o));
         match name.to_ascii_lowercase().as_str() {
             "touchingactors" => ids = me.map(|m| world.touching_actors(m)).unwrap_or_default(),
             "basedactors" => ids = me.map(|m| world.based_actors(m)).unwrap_or_default(),
             "radiusactors" => ids = world.radius_actors(loc(3), f(2)),
             "collidingactors" => ids = world.colliding_actors(loc(3), f(2)),
-            "visibleactors" => ids = world.visible_actors(loc(3), f(2)),
-            "visiblecollidingactors" => ids = world.visible_colliding_actors(loc(3), f(2), args.get(4).is_some_and(|v| v.as_bool())),
+            "visibleactors" => ids = world.visible_actors_where(loc(3), f(2), wanted),
+            "visiblecollidingactors" => ids = world.visible_colliding_actors_where(loc(3), f(2), args.get(4).is_some_and(|v| v.as_bool()), wanted),
             "traceactors" => {
                 let end = v3(args.get(4)).unwrap_or(here);
                 let start = loc(5);
@@ -763,8 +769,6 @@ impl VmBridge {
             }
             _ => return None,
         }
-        let base = args.first().and_then(|v| v.as_class());
-        let keep = |vm: &Vm, o: ObjId| !vm.objects[o].deleted && base.is_none_or(|b| vm.is_child_of(vm.objects[o].class, b));
         if let Some(rows) = rows_extra {
             return Some(rows.into_iter().filter(|r| r[0].as_obj().is_some_and(|o| keep(vm, o))).collect());
         }
