@@ -76,7 +76,8 @@ pub static DRAW_RANGE_ELEMENTS: std::sync::OnceLock<usize> = std::sync::OnceLock
 
 /// One draw call of the baked world: a chunk, or the visible chunks of one material gathered.
 enum Item {
-    One(usize),
+    /// A single chunk and how many of its indices to draw (all, unless it is thinned by distance).
+    One(usize, i32),
     Many { key: Key, first: i32, count: i32, vmin: u32, vmax: u32 },
 }
 
@@ -91,6 +92,32 @@ struct Draw {
     lo: Vec3,
     hi: Vec3,
     centre: Vec3,
+    /// Area (square metres) of each triangle of the chunk, largest first; the triangles are stored in that order, so the first
+    /// `3 * n` indices are the `n` largest. Empty for chunks that are never thinned (blended, small).
+    areas: Vec<f32>,
+}
+
+/// Distance (metres) from which opaque and alpha-tested chunks drop their smallest triangles (`P2GLES_TRI_LOD_MIN`).
+const LOD_MIN_DIST: f32 = 60.0;
+
+/// Triangles smaller than this many square pixels on screen are left out of chunks farther than [`LOD_MIN_DIST`]
+/// (`P2GLES_TRI_PX`, 0 = draw everything). At 100-400 m about every third triangle of a town view is under a pixel: it adds the
+/// GL thread's time per triangle and next to nothing to the picture.
+fn tri_px() -> f32 {
+    static V: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
+    *V.get_or_init(|| std::env::var("P2GLES_TRI_PX").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(0.0))
+}
+
+/// Indices to draw of a chunk whose triangle areas (largest first) are `areas`, seen from `dist` metres with a focal length of
+/// `focal_px` pixels: the triangles covering at least `tri_px` square pixels.
+fn thinned_indices(areas: &[f32], tri_px: f32, dist: f32, focal_px: f32) -> i32 {
+    let min_area = tri_px * (dist / focal_px).powi(2);
+    (areas.partition_point(|&a| a >= min_area) * 3) as i32
+}
+
+fn tri_lod_min() -> f32 {
+    static V: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
+    *V.get_or_init(|| std::env::var("P2GLES_TRI_LOD_MIN").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(LOD_MIN_DIST))
 }
 
 pub struct Options {
@@ -425,16 +452,29 @@ impl Renderer {
             let mut idx: Vec<u32> = Vec::new();
             let mut draws = Vec::new();
             let mut total_tris = 0u64;
-            for ((key, _, _), ch) in keys {
+            for ((key, _, _), mut ch) in keys {
                 if ch.idx.is_empty() {
                     continue;
+                }
+                // Opaque and alpha-tested chunks do not depend on the order of their triangles (depth test): store them largest
+                // first, so that a far chunk can be drawn as a prefix without its sub-pixel triangles.
+                let mut areas = Vec::new();
+                if matches!(key.pass, Pass::Opaque | Pass::Masked) && ch.idx.len() >= 3 * 48 {
+                    let area = |t: &[u32]| {
+                        let p = |i: u32| Vec3::from(ch.verts[i as usize].pos);
+                        (p(t[1]) - p(t[0])).cross(p(t[2]) - p(t[0])).length() * 0.5
+                    };
+                    let mut tris: Vec<(f32, [u32; 3])> = ch.idx.chunks_exact(3).map(|t| (area(t), [t[0], t[1], t[2]])).collect();
+                    tris.sort_by(|a, b| b.0.total_cmp(&a.0));
+                    areas = tris.iter().map(|t| t.0).collect();
+                    ch.idx = tris.iter().flat_map(|t| t.1).collect();
                 }
                 let base = verts.len() as u32;
                 let first = idx.len() as i32;
                 verts.extend_from_slice(&ch.verts);
                 idx.extend(ch.idx.iter().map(|i| i + base));
                 total_tris += ch.idx.len() as u64 / 3;
-                draws.push(Draw { key, first, count: ch.idx.len() as i32, vmin: base, vmax: base + ch.verts.len() as u32 - 1, lo: ch.lo, hi: ch.hi, centre: (ch.lo + ch.hi) * 0.5 });
+                draws.push(Draw { key, first, count: ch.idx.len() as i32, vmin: base, vmax: base + ch.verts.len() as u32 - 1, lo: ch.lo, hi: ch.hi, centre: (ch.lo + ch.hi) * 0.5, areas });
             }
             if std::env::var_os("P2GLES_HIST").is_some() {
                 let mut h = [0usize; 6];
@@ -547,6 +587,19 @@ impl Renderer {
         let (r0, r1, r2, r3) = (r(0), r(1), r(2), r(3));
         let planes = [r3 + r0, r3 - r0, r3 + r1, r3 - r1, r3 + r2, r3 - r2];
         let fog_end = self.fog.1;
+        // Thinning of far chunks (see `tri_px`): the screen's focal length in pixels turns a distance into the area of a pixel.
+        let (tri_px, lod_min) = (tri_px(), tri_lod_min());
+        let focal_px = (r1.truncate().length() * size.1 as f32 * 0.5).max(1.0);
+        let lod_count = |d: &Draw| -> i32 {
+            if tri_px <= 0.0 || d.areas.is_empty() {
+                return d.count;
+            }
+            let dist = (cam.clamp(d.lo, d.hi) - cam).length();
+            if dist < lod_min {
+                return d.count;
+            }
+            thinned_indices(&d.areas, tri_px, dist, focal_px)
+        };
         let visible = |d: &Draw, no_cull: bool| -> bool {
             if no_cull {
                 return true;
@@ -622,7 +675,7 @@ impl Renderer {
                 // CPU about as much as a couple of thousand triangles).
                 items.clear();
                 if blended {
-                    items.extend(list.iter().map(|&di| Item::One(di)));
+                    items.extend(list.iter().map(|&di| Item::One(di, self.draws[di].count)));
                 } else {
                     vis.clear();
                     vis.extend(list.iter().copied().filter(|&di| visible(&self.draws[di], no_cull)));
@@ -637,13 +690,13 @@ impl Renderer {
                             }
                         }
                         if j - i == 1 {
-                            items.push(Item::One(vis[i]));
+                            items.push(Item::One(vis[i], lod_count(&self.draws[vis[i]])));
                         } else {
                             let first = stream.len() as i32;
                             let (mut vmin, mut vmax) = (u32::MAX, 0);
                             for &di in &vis[i..j] {
                                 let d = &self.draws[di];
-                                stream.extend_from_slice(&self.idx_cpu[d.first as usize..(d.first + d.count) as usize]);
+                                stream.extend_from_slice(&self.idx_cpu[d.first as usize..(d.first + lod_count(d)) as usize]);
                                 vmin = vmin.min(d.vmin);
                                 vmax = vmax.max(d.vmax);
                             }
@@ -658,7 +711,7 @@ impl Renderer {
                 }
                 for item in &items {
                     let k = match item {
-                        Item::One(di) => self.draws[*di].key,
+                        Item::One(di, _) => self.draws[*di].key,
                         Item::Many { key, .. } => *key,
                     };
                     // Render state.
@@ -723,20 +776,22 @@ impl Renderer {
                         cur_alpha = k.alpha_map;
                     }
                     match item {
-                        Item::One(di) => {
+                        Item::One(di, count) => {
                             let d = &self.draws[*di];
-                            if let Some(b) = self.ibos[*di] {
-                                gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(b));
-                                gl.draw_elements(glow::TRIANGLES, d.count, glow::UNSIGNED_INT, 0);
-                            } else if let Some(draw_range) = draw_range {
-                                // The shared buffer may have been replaced by a gathered draw's.
-                                gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, self.shared_ibo);
-                                draw_range(glow::TRIANGLES, d.vmin, d.vmax, d.count, glow::UNSIGNED_INT, (d.first as usize * 4) as *const std::ffi::c_void);
-                            } else {
-                                gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, self.shared_ibo);
-                                gl.draw_elements(glow::TRIANGLES, d.count, glow::UNSIGNED_INT, d.first * 4);
+                            if *count > 0 {
+                                if let Some(b) = self.ibos[*di] {
+                                    gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(b));
+                                    gl.draw_elements(glow::TRIANGLES, *count, glow::UNSIGNED_INT, 0);
+                                } else if let Some(draw_range) = draw_range {
+                                    // The shared buffer may have been replaced by a gathered draw's.
+                                    gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, self.shared_ibo);
+                                    draw_range(glow::TRIANGLES, d.vmin, d.vmax, *count, glow::UNSIGNED_INT, (d.first as usize * 4) as *const std::ffi::c_void);
+                                } else {
+                                    gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, self.shared_ibo);
+                                    gl.draw_elements(glow::TRIANGLES, *count, glow::UNSIGNED_INT, d.first * 4);
+                                }
                             }
-                            stats.tris += d.count as u64 / 3;
+                            stats.tris += *count as u64 / 3;
                         }
                         Item::Many { first, count, vmin, vmax, .. } => {
                             gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(self.stream_ibo));
@@ -927,5 +982,24 @@ mod mip_tests {
         // 1x1 stays itself; a 2x1 row goes to 1x1 as the mean of both pixels.
         assert_eq!(box_down(&[10, 20, 30, 40], 1, 1, 1, 1), vec![10, 20, 30, 40]);
         assert_eq!(box_down(&[0, 0, 0, 0, 100, 200, 50, 255], 2, 1, 1, 1), vec![50, 100, 25, 128]);
+    }
+}
+
+#[cfg(test)]
+mod thin_tests {
+    use super::thinned_indices;
+
+    #[test]
+    fn keeps_exactly_the_triangles_covering_the_threshold() {
+        // 10 triangles, 100 m^2 down to 1 m^2 (largest first). 400 px focal length, 200 m away: one pixel is (200/400)^2 = 0.25 m^2.
+        let areas: Vec<f32> = (0..10).map(|i| 100.0 / (1 << i.min(6)) as f32).collect();
+        // threshold 1 px^2 = 0.25 m^2: everything is kept; 8 px^2 = 2 m^2: those of at least 2 m^2.
+        assert_eq!(thinned_indices(&areas, 1.0, 200.0, 400.0), 30);
+        let kept = areas.iter().filter(|&&a| a >= 2.0).count() as i32;
+        assert_eq!(thinned_indices(&areas, 8.0, 200.0, 400.0), kept * 3);
+        // Farther away a pixel covers more: fewer triangles survive.
+        assert!(thinned_indices(&areas, 1.0, 800.0, 400.0) < 30);
+        // Closer: all.
+        assert_eq!(thinned_indices(&areas, 0.5, 10.0, 400.0), 30);
     }
 }
