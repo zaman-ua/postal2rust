@@ -159,6 +159,9 @@ struct Voice {
     paused: bool,
     /// Paused by [`AudioEngine::set_world_paused`] (resumed with the game).
     world_held: bool,
+    /// Streamed music: the worker's ring and this block's window of frames (`sound` then only names the song).
+    stream: Option<crate::stream::MusicStream>,
+    window: Vec<f32>,
 }
 
 /// Ambient sound attached to an actor (Actor.AmbientSound / SoundRadius / SoundVolume / SoundPitch).
@@ -374,6 +377,8 @@ impl AudioEngine {
             occluded: false,
             paused: false,
             world_held: false,
+            stream: None,
+            window: Vec::new(),
         });
         Some(id)
     }
@@ -545,8 +550,24 @@ impl AudioEngine {
             occluded: false,
             paused: false,
             world_held: false,
+            stream: None,
+            window: Vec::new(),
         });
         id
+    }
+
+    /// [`Self::play_music_ext`] for an Ogg file decoded as it plays, by a worker thread ([`crate::stream::MusicStream`]): starting it
+    /// costs a file open and the header read. None if the file cannot be opened or decoded.
+    #[allow(clippy::too_many_arguments)]
+    pub fn play_music_stream(&mut self, path: &std::path::Path, actor: Option<ActorId>, fade_in: f32, volume: f32, radius: f32, pitch: f32, volume_override: f32) -> Option<VoiceId> {
+        let stream = crate::stream::MusicStream::open(path)?;
+        // The voice's `sound` only names the song and gives its rate and channel count; the frames come from the stream.
+        let named = Arc::new(SoundData { name: stream.name.clone(), sample_rate: stream.sample_rate, channels: stream.channels, samples: Vec::new(), loop_frames: None });
+        let id = self.play_music_ext(&named, actor, fade_in, volume, radius, pitch, volume_override);
+        if let Some(v) = self.voices.iter_mut().find(|v| v.id == id) {
+            v.stream = Some(stream);
+        }
+        Some(id)
     }
 
     /// `StopMusic(SongHandle, FadeOutTime)`.
@@ -692,6 +713,50 @@ impl AudioEngine {
             }
             // Mix with per-buffer gain ramp to avoid clicks.
             let step = v.sound.sample_rate as f64 / self.rate as f64 * v.params.pitch as f64;
+            if let Some(st) = v.stream.as_ref() {
+                // Streamed music: this block's frames are copied out of the worker's ring under one lock; if the worker has not
+                // caught up the song waits where it is (a gap) instead of skipping.
+                let ch = st.channels as usize;
+                let need = (frames as f64 * step).ceil() as usize + 3;
+                let (base, avail) = st.window(v.pos as u64, need, &mut v.window);
+                if avail == 0 && st.failed() {
+                    v.pos = f64::INFINITY;
+                    continue;
+                }
+                let (gl0, gr0) = v.gain;
+                for f in 0..frames {
+                    let i = v.pos as u64;
+                    if i < base {
+                        v.pos = base as f64;
+                        continue;
+                    }
+                    let rel = (i - base) as usize;
+                    if rel + 1 >= avail {
+                        break;
+                    }
+                    let frac = (v.pos - i as f64) as f32;
+                    let at = |c: usize| {
+                        let c = c.min(ch - 1);
+                        let a = v.window[rel * ch + c];
+                        let b = v.window[(rel + 1) * ch + c];
+                        a + (b - a) * frac
+                    };
+                    let t = f as f32 / frames as f32;
+                    let gl = gl0 + (tl - gl0) * t;
+                    let gr = gr0 + (tr - gr0) * t;
+                    let (l, r) = if ch == 2 && pos.is_none() {
+                        (at(0), at(1))
+                    } else {
+                        let m = if ch == 2 { 0.5 * (at(0) + at(1)) } else { at(0) };
+                        (m, m)
+                    };
+                    out[f * 2] += l * gl;
+                    out[f * 2 + 1] += r * gr;
+                    v.pos += step;
+                }
+                v.gain = (tl, tr);
+                continue;
+            }
             let n = v.sound.frames() as f64;
             let (loop_start, loop_end) = match v.sound.loop_frames {
                 Some((s, e)) if v.params.looping && (e as f64) < n && s < e => (s as f64, e as f64 + 1.0),

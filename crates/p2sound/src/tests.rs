@@ -308,3 +308,51 @@ fn render_scene_to_wav() {
     let _ = std::fs::write(out, &wav);
     assert_eq!(&wav[0..4], b"RIFF");
 }
+
+/// A music file of the installed game (`POSTAL2_DIR` or the Steam editor install), if any.
+fn some_music_file() -> Option<std::path::PathBuf> {
+    let root = std::env::var_os("POSTAL2_DIR").map(std::path::PathBuf::from).or_else(|| {
+        std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".local/share/Steam/steamapps/common/POSTAL2Editor"))
+    })?;
+    let dir = upkg::ci::join(&root, "Music");
+    std::fs::read_dir(dir).ok()?.flatten().map(|e| e.path()).find(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("ogg")))
+}
+
+#[test]
+fn streamed_music_is_the_decoded_music() {
+    let Some(path) = some_music_file() else { return };
+    let full = crate::load::decode_file(&path).expect("decode");
+    let rate = full.sample_rate;
+    let mut whole = AudioEngine::new(rate);
+    whole.play_music(&Arc::new(full), 0.0, 1.0);
+    let mut streamed = AudioEngine::new(rate);
+    streamed.play_music_stream(&path, None, 0.0, 1.0, 0.0, 1.0, 1.0).expect("stream");
+    // The worker fills its ring while the test sleeps.
+    std::thread::sleep(std::time::Duration::from_millis(1500));
+    let (mut a, mut b) = (vec![0.0f32; 512], vec![0.0f32; 512]);
+    let mut worst = 0.0f32;
+    for block in 0..400 {
+        whole.render(&mut a);
+        streamed.render(&mut b);
+        for (x, y) in a.iter().zip(&b) {
+            worst = worst.max((x - y).abs());
+        }
+        if block % 50 == 0 {
+            std::thread::sleep(std::time::Duration::from_millis(40));
+        }
+    }
+    assert!(worst < 1e-5, "streamed and whole-file music differ by {worst}");
+}
+
+#[test]
+fn streamed_music_stops_its_worker_with_the_voice() {
+    let Some(path) = some_music_file() else { return };
+    let mut e = AudioEngine::new(48_000);
+    let id = e.play_music_stream(&path, None, 0.0, 1.0, 0.0, 1.0, 1.0).expect("stream");
+    let mut out = vec![0.0f32; 512];
+    e.render(&mut out);
+    e.stop_music(id, 0.0);
+    e.render(&mut out);
+    e.render(&mut out);
+    assert_eq!(e.stats.voices, 0, "the silenced music voice is dropped, which drops the stream");
+}

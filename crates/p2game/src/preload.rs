@@ -60,6 +60,15 @@ fn spawn_music_decode(game: std::path::PathBuf, map_path: std::path::PathBuf, tr
                 }
                 seen.push(p.clone());
             }
+            if crate::audio::music_streams() && p.extension().is_some_and(|x| x.eq_ignore_ascii_case("ogg")) {
+                // Streamed songs are not decoded ahead: reading the file brings it into the OS cache, so the stream opens without a
+                // disk wait.
+                let n = std::fs::read(&p).map(|b| b.len()).unwrap_or(0);
+                if trace {
+                    println!("PRELOAD music {} read ({n} bytes)", p.display());
+                }
+                continue;
+            }
             let d = p2sound::load::decode_file(&p).map(std::sync::Arc::new);
             if trace {
                 println!("PRELOAD music {} decoded", p.display());

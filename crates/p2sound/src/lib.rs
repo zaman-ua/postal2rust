@@ -12,6 +12,7 @@
 pub mod engine;
 pub mod load;
 pub mod spatial;
+pub mod stream;
 
 #[cfg(feature = "device")]
 pub mod device;

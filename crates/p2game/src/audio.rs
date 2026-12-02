@@ -326,6 +326,27 @@ impl Audio {
         if song.trim().is_empty() {
             return 0;
         }
+        // Ogg songs stream from a decoding worker (a whole-file decode took ~0.5 s of the game thread on the board and ~60 MB per
+        // song); `P2GAME_MUSIC_WHOLE=1` keeps the old decode-everything path.
+        if let Some(path) = p2sound::load::music_path(&self.game_dir, song).filter(|p| streams_music() && p.extension().is_some_and(|x| x.eq_ignore_ascii_case("ogg"))) {
+            let v = self.with(|e| {
+                if let Some(a) = actor {
+                    e.set_actor_location(a as u64, loc);
+                }
+                e.play_music_stream(&path, actor.map(|a| a as u64), fade, volume, radius, pitch, volume_override)
+            });
+            if let Some(v) = v {
+                let mut h = self.next_handle.borrow_mut();
+                let handle = *h;
+                *h += 1;
+                self.music.borrow_mut().insert(handle, v);
+                self.stats.borrow_mut().music_started += 1;
+                if sound_trace() {
+                    println!("MUSIC stream {song} handle {handle} actor {actor:?} at {loc:?} fade {fade:.2} vol {volume:.2} radius {radius:.0} override {volume_override:.2}");
+                }
+                return handle;
+            }
+        }
         let Some(d) = self.music_data(song) else {
             self.stats.borrow_mut().unresolved += 1;
             if sound_trace() {
@@ -479,6 +500,16 @@ mod tests {
         let (f, u) = rot_axes([0, 16384, 0]);
         assert!((f - Vec3::Y).length() < 1e-4 && (u - Vec3::Z).length() < 1e-4);
     }
+}
+
+/// Streamed Ogg music (default); `P2GAME_MUSIC_WHOLE=1` decodes whole songs instead.
+fn streams_music() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("P2GAME_MUSIC_WHOLE").is_none())
+}
+
+pub(crate) fn music_streams() -> bool {
+    streams_music()
 }
 
 /// `P2GAME_SOUND_TRACE`, read once (checked on sound natives and every frame).
