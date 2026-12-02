@@ -691,7 +691,10 @@ impl Renderer {
                             }
                         }
                         if j - i == 1 {
-                            items.push(Item::One(vis[i], lod_count(&self.draws[vis[i]])));
+                            let count = lod_count(&self.draws[vis[i]]);
+                            if count > 0 {
+                                items.push(Item::One(vis[i], count));
+                            }
                         } else {
                             let first = stream.len() as i32;
                             let (mut vmin, mut vmax) = (u32::MAX, 0);
@@ -701,7 +704,10 @@ impl Renderer {
                                 vmin = vmin.min(d.vmin);
                                 vmax = vmax.max(d.vmax);
                             }
-                            items.push(Item::Many { key, first, count: stream.len() as i32 - first, vmin, vmax });
+                            // Everything of the material thinned away (far and tiny): no draw call at all.
+                            if stream.len() as i32 > first {
+                                items.push(Item::Many { key, first, count: stream.len() as i32 - first, vmin, vmax });
+                            }
                         }
                         i = j;
                     }
