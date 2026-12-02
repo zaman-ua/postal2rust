@@ -191,6 +191,19 @@ fn shading(mat: &Material, mesh: &Mesh) -> (Blend, f32, Light, [f32; 4]) {
 
 /// Rigid dynamic meshes whose bounding sphere covers less than `P2GAME_MIN_PX` pixels of radius (default 2,
 /// 0 = draw everything) are skipped; as a fraction of the half screen height that is `px * 2 / view_h`.
+/// Meshes are looked at for pre-upload every `PRE_PERIOD`-th frame (by asset id), so the per-frame cost stays small.
+const PRE_PERIOD: u64 = 8;
+
+/// `P2GAME_PREUPLOAD_DIST` (default 6000 units, about 120 m; 0 = off): how close an undrawn mesh must be for its textures to
+/// be sent ahead of its first draw. Returns (distance, new images this frame at most, this frame's phase).
+fn pre_upload_params() -> (f32, u32, u64) {
+    static DIST: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
+    thread_local!(static FRAME: std::cell::Cell<u64> = const { std::cell::Cell::new(0) });
+    let d = *DIST.get_or_init(|| std::env::var("P2GAME_PREUPLOAD_DIST").ok().and_then(|s| s.parse().ok()).unwrap_or(6000.0));
+    let f = FRAME.with(|c| c.replace(c.get().wrapping_add(1)));
+    (d, 1, f % PRE_PERIOD)
+}
+
 fn min_screen_radius(view_h: f32) -> f32 {
     static PX: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
     *PX.get_or_init(|| std::env::var("P2GAME_MIN_PX").ok().and_then(|s| s.parse::<f32>().ok()).unwrap_or(2.0)) * 2.0 / view_h.max(1.0)
@@ -201,6 +214,7 @@ impl SceneMeshes<'_, '_> {
     /// it, uploading what they need.
     pub fn collect_meshes(&self, cams: &[Cam], gles: &mut Gles, meshes: &Assets<Mesh>, images: &Assets<Image>, passes: &mut [Pass], view_h: f32) {
         let min_radius = min_screen_radius(view_h);
+        let (pre_dist, mut pre_budget, pre_phase) = pre_upload_params();
         let mut skeletons = Skeletons::new();
         let default_layer = RenderLayers::default();
         for (mesh3d, transform, visible, layers, skin, standard, baked_material, aabb, no_culling, range) in &self.entities {
@@ -239,16 +253,30 @@ impl SceneMeshes<'_, '_> {
                 Some((i, dist))
             }).peekable();
             if views.peek().is_none() {
+                // Not drawn this frame, but close enough to appear soon: send its mesh and textures now, one new image
+                // per frame at most. The first draw of a new character skin or prop otherwise uploads on the spot
+                // (5-30 ms per texture on the board) and a turn that reveals several stalls the frame for 100+ ms.
+                if pre_budget > 0 && pre_dist > 0.0 && aid(mesh3d.0.id()) % PRE_PERIOD == pre_phase && cams.first().is_some_and(|c| (center - c.pos).length() < pre_dist) {
+                    if let (Some(mesh), Some(mat)) = (meshes.get(&mesh3d.0), self.material_of(baked_material, standard)) {
+                        let mut fresh = false;
+                        for handle in mat.base.base_color_texture.iter().chain(mat.lightmap) {
+                            if !gles.image_ready(handle.id()) {
+                                if let Some(img) = images.get(handle) {
+                                    fresh |= gles.upload_image(handle.id(), img);
+                                }
+                            }
+                        }
+                        gles.upload_mesh(mesh3d.0.id(), mesh);
+                        if fresh {
+                            pre_budget -= 1;
+                        }
+                    }
+                }
                 continue;
             }
             // Rejected meshes need no asset lookups, lighting conversion or skinning matrices.
             let Some(mesh) = meshes.get(&mesh3d.0) else { continue };
-            let mat = match (baked_material, standard) {
-                (Some(b), _) => self.baked_materials.get(&b.0).map(|b| Material { base: &b.base, lightmap: Some(&b.extension.lightmap) }),
-                (None, Some(s)) => self.materials.get(&s.0).map(|s| Material { base: s, lightmap: None }),
-                _ => None,
-            };
-            let Some(mat) = mat else { continue };
+            let Some(mat) = self.material_of(baked_material, standard) else { continue };
             let joints = match skin {
                 Some(skin) => match self.skeleton(skin, &mut skeletons) {
                     Some(joints) => Some(joints),
@@ -283,6 +311,14 @@ impl SceneMeshes<'_, '_> {
                     gles.upload_image(handle.id(), img);
                 }
             }
+        }
+    }
+
+    fn material_of(&self, baked_material: Option<&MeshMaterial3d<p2view::baked::BakedMaterial>>, standard: Option<&MeshMaterial3d<StandardMaterial>>) -> Option<Material<'_>> {
+        match (baked_material, standard) {
+            (Some(b), _) => self.baked_materials.get(&b.0).map(|b| Material { base: &b.base, lightmap: Some(&b.extension.lightmap) }),
+            (None, Some(s)) => self.materials.get(&s.0).map(|s| Material { base: s, lightmap: None }),
+            _ => None,
         }
     }
 
