@@ -41,8 +41,7 @@ impl Shape {
             Shape::Box(e) => e.x * a.x.abs() + e.y * a.y.abs() + e.z * a.z.abs(),
             Shape::Cylinder { radius, half_height } => {
                 let r = radius / cyl_cos();
-                let m = cyl_dirs(0.0).map(|(c, s)| (a.x * c + a.y * s).abs()).into_iter().fold(0.0f32, f32::max);
-                half_height * a.z.abs() + r * m
+                half_height * a.z.abs() + r * cyl_max_abs(a.x, a.y)
             }
         }
     }
@@ -64,6 +63,51 @@ impl Shape {
             }
         }
     }
+}
+
+/// `max over the prism's vertex directions d of |a.x * d.0 + a.y * d.1|`, the horizontal half width of the prism along
+/// (a.x, a.y). Same value, bit for bit, as taking the maximum over all `CYL_SIDES` directions (`cyl_max_abs_ref`), but
+/// only the directions next to the axis (and to its opposite, whose table entries differ in the last bit) are evaluated.
+#[inline]
+fn cyl_max_abs(x: f32, y: f32) -> f32 {
+    const _: () = assert!(CYL_SIDES == 16);
+    let t = cyl_table();
+    // Sector (0..=4 steps of 22.5 degrees) of the axis folded into the first quadrant, by tangent thresholds.
+    let (ax, ay) = (x.abs(), y.abs());
+    let m = if ay <= 0.198912367 * ax {
+        0
+    } else if ay <= 0.668178638 * ax {
+        1
+    } else if ay <= 1.496605763 * ax {
+        2
+    } else if ay <= 5.027339492 * ax {
+        3
+    } else {
+        4
+    };
+    let k = match (x < 0.0, y < 0.0) {
+        (false, false) => m,
+        (true, false) => 8 - m,
+        (true, true) => 8 + m,
+        (false, true) => (16 - m) & 15,
+    };
+    let mut best = 0.0f32;
+    for j in [k + 15, k, k + 1, k + 7, k + 8, k + 9] {
+        let (c, s) = t[j & 15];
+        best = best.max((x * c + y * s).abs());
+    }
+    best
+}
+
+/// The reference for [`cyl_max_abs`] (tests).
+#[cfg(test)]
+fn cyl_max_abs_ref(x: f32, y: f32) -> f32 {
+    cyl_dirs(std::hint::black_box(0.0)).map(|(c, s)| (x * c + y * s).abs()).into_iter().fold(0.0f32, f32::max)
+}
+
+fn cyl_table() -> &'static [(f32, f32); CYL_SIDES] {
+    static T: std::sync::OnceLock<[(f32, f32); CYL_SIDES]> = std::sync::OnceLock::new();
+    T.get_or_init(|| cyl_dirs(std::hint::black_box(0.0)))
 }
 
 fn cyl_cos() -> f32 {
@@ -378,3 +422,38 @@ mod tests {
         assert!((20.0..20.5).contains(&gap), "gap {gap}");
     }
 }
+
+#[cfg(test)]
+mod cyl_tests {
+    use super::*;
+
+    #[test]
+    fn cyl_max_abs_matches_all_directions() {
+        let mut rng = 0x2545F4914F6CDD1Du64;
+        let mut next = move || {
+            rng ^= rng << 13;
+            rng ^= rng >> 7;
+            rng ^= rng << 17;
+            (rng >> 11) as f64 / (1u64 << 53) as f64
+        };
+        let mut worst = 0u32;
+        for i in 0..3_000_000 {
+            // Random directions, plus axes exactly on and next to the sector boundaries and the axes themselves.
+            let (x, y) = if i % 3 == 0 {
+                let a = (next() * 2.0 - 1.0) as f32 * std::f32::consts::PI;
+                let l = (0.001 + next() * 3.0) as f32;
+                (a.cos() * l, a.sin() * l)
+            } else if i % 3 == 1 {
+                let k = (next() * 32.0).floor() as f32;
+                let a = (k * 11.25_f32).to_radians() + ((next() - 0.5) * 1e-5) as f32;
+                (a.cos(), a.sin())
+            } else {
+                ((next() * 2.0 - 1.0) as f32, if next() < 0.2 { 0.0 } else { (next() * 2.0 - 1.0) as f32 })
+            };
+            let (a, b) = (cyl_max_abs(x, y), cyl_max_abs_ref(x, y));
+            worst = worst.max(a.to_bits().abs_diff(b.to_bits()));
+        }
+        assert_eq!(worst, 0, "cyl_max_abs differs from the all-directions maximum by {worst} ulp");
+    }
+}
+
