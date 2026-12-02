@@ -12,7 +12,10 @@ Pilot walk: `P2GAME_PILOT="roam 14 3"` on suburbs-3 (windowed because scripted),
   (hours of play, the 4 launches at 07:12-07:19) were fine. Temperature at the last sample before a reset: 68 C (trips at 85/95/110),
   CPU 1.9 GHz, GPU 125 -> 800 MHz transitions, free memory ~1 GB, no kernel message. The previous binary resets the same way, so it
   is not a build regression.
-- See "Cold-cache A/B" below for whether capping CPU/GPU frequency during the load avoids it.
+- **Not reproducible afterwards**: 6 cold-cache launches in a row (3 with the CPU/GPU capped to 1.2 GHz / 400 MHz for the first 60 s,
+  3 without; `drop_caches` before each) all survived, and the board ran 40+ min without a reset (8 launches). Four resets happened
+  within 15 min of each other (07:27-07:41) and none before or after, so a load-time cap is not needed; the cause is unknown
+  (user suspects the power supply; SDIO Wi-Fi `rtw88_8822cs` read errors appear in every boot log).
 
 ## Main thread of the pilot walk (perf, 21860 samples, leaf self time by crate)
 
@@ -34,3 +37,9 @@ Bevy plumbing is small; the frame is dominated by our own code and the VM, and t
 
 A/B/B/A on the pilot: `simple_ondemand` p50 31.3/32.4 ms, p95 40.9/45.2, hitches 6/10; `performance` p50 30.8/31.0, p95 40.2/42.2, hitches 10/11.
 No difference: do not make it permanent.
+
+## Attachment slicing A/B (board, pilot walk, on/off/on/off)
+
+`P2GAME_ATTACH_SLICE` default 3 vs 1: frame p50 31.4/32.3 vs 31.8/32.6 ms, p95 43.7/45.4 vs 43.1/44.2, hitches 7/9 vs 8/9;
+game phase `anim` 4.10/4.11 vs 4.95/5.10 ms. The gain is real but small in this quiet scene (few NPCs); the PC bench on the
+user's save (many NPCs) shows -11% instructions per tick.
