@@ -35,7 +35,18 @@ fn area(b: &Aabb) -> f32 {
 }
 
 impl Bvh {
+    /// The tree of a level, traced against all game long: split by the surface-area heuristic.
     pub fn build(tris: &[[Vec3; 3]]) -> Bvh {
+        Self::build_with(tris, true)
+    }
+
+    /// Median splits: about 2.5x cheaper to build and somewhat looser, for meshes that are placed and queried a handful of times
+    /// (a spawned gib or prop that gets its tree on a first busy frame).
+    pub fn build_fast(tris: &[[Vec3; 3]]) -> Bvh {
+        Self::build_with(tris, false)
+    }
+
+    fn build_with(tris: &[[Vec3; 3]], sah: bool) -> Bvh {
         let boxes: Vec<Aabb> = tris.iter().map(|t| Aabb::from_points(t)).collect();
         let centers: Vec<Vec3> = boxes.iter().map(|b| b.center()).collect();
         let mut order: Vec<u32> = (0..tris.len() as u32).collect();
@@ -54,7 +65,7 @@ impl Bvh {
                     b
                 });
                 let ext = cb.max - cb.min;
-                let mid = if depth < MAX_SAH_DEPTH { sah_split(slice, &boxes, &centers, &cb, ext) } else { None }.unwrap_or_else(|| {
+                let mid = if sah && depth < MAX_SAH_DEPTH { sah_split(slice, &boxes, &centers, &cb, ext) } else { None }.unwrap_or_else(|| {
                     // Median split on the longest axis.
                     let axis = if ext.x >= ext.y && ext.x >= ext.z { 0 } else if ext.y >= ext.z { 1 } else { 2 };
                     let mid = slice.len() / 2;
@@ -153,6 +164,34 @@ impl Bvh {
                 sp += 2;
             }
         }
+    }
+
+    /// [`Self::query`] that stops as soon as `f` answers true; returns whether it did.
+    pub fn query_any(&self, b: &Aabb, mut f: impl FnMut(u32) -> bool) -> bool {
+        if self.order.is_empty() {
+            return false;
+        }
+        let mut stack = [0u32; 64];
+        let mut sp = 1;
+        while sp > 0 {
+            sp -= 1;
+            let n = &self.nodes[stack[sp] as usize];
+            if !n.bounds.overlaps(b) {
+                continue;
+            }
+            if n.count > 0 {
+                for &i in &self.order[n.first as usize..(n.first + n.count) as usize] {
+                    if f(i) {
+                        return true;
+                    }
+                }
+            } else if sp + 2 <= stack.len() {
+                stack[sp] = n.first;
+                stack[sp + 1] = n.first + 1;
+                sp += 2;
+            }
+        }
+        false
     }
 
     /// Like [`Self::query_segment`] for finding the nearest contact: nodes are visited nearest first (by where the segment enters
