@@ -340,9 +340,17 @@ fn color_scale(c: &Value, k: f32) -> Value {
     color_make(x)
 }
 
+/// `Float/VectorSpringInterp`: the engine moves `cur` towards `dest` by `k * dt^2` of the distance each call (the script version in
+/// `Object.RotatorSpringInterp` is exactly that), tuned for ~60 fps. At 30 fps with the weapon selector's k = 1024 that is 1.14 of the
+/// distance: the row jumps past its target and rings, and from k * dt^2 = 2 on it diverges (a lag spike flings the selector off
+/// screen). Same smoothing time at any frame rate instead: the per-call fraction at 60 fps, `f0`, compounded over `dt / (1/60)`
+/// calls; at 60 fps it is the engine's fraction exactly.
 fn spring(dest: f32, cur: f32, dt: f32, k: f32) -> f32 {
+    const DT0: f32 = 1.0 / 60.0;
     let k = if k == 0.0 { 2048.0 } else { k };
-    cur + (dest - cur) * k * dt * dt
+    let f0 = (k * DT0 * DT0).clamp(0.0, 0.95);
+    let a = 1.0 - (1.0 - f0).powf((dt / DT0).max(0.0));
+    cur + (dest - cur) * a
 }
 
 /// Looks up a property value as text (`GetPropertyText`).
@@ -623,4 +631,48 @@ fn load_object(vm: &mut Vm, a: &mut A, load: bool) -> Result<Value> {
         }
     }
     Ok(if load { Value::Resource(name) } else { Value::Object(None) })
+}
+
+#[cfg(test)]
+mod spring_tests {
+    use super::spring;
+
+    #[test]
+    fn spring_is_the_engines_at_60_fps() {
+        let (d, c, dt) = (100.0f32, 0.0f32, 1.0 / 60.0);
+        for k in [512.0f32, 1024.0, 2048.0] {
+            let engine = c + (d - c) * k * dt * dt;
+            assert!((spring(d, c, dt, k) - engine).abs() < 1e-3, "k {k}");
+        }
+        // k = 0 means 2048.
+        assert_eq!(spring(1.0, 0.0, 1.0 / 60.0, 0.0), spring(1.0, 0.0, 1.0 / 60.0, 2048.0));
+    }
+
+    #[test]
+    fn spring_never_overshoots_or_diverges() {
+        for k in [1024.0f32, 2048.0] {
+            for fps in [120.0f32, 60.0, 30.0, 20.0, 10.0, 4.0, 1.0] {
+                let (d, mut c) = (100.0f32, 0.0f32);
+                for _ in 0..200 {
+                    let n = spring(d, c, 1.0 / fps, k);
+                    assert!(n >= c && n <= d, "k {k} fps {fps}: {c} -> {n}");
+                    c = n;
+                }
+                assert!((d - c).abs() < 0.5, "k {k} fps {fps} ends at {c}");
+            }
+        }
+    }
+
+    #[test]
+    fn spring_takes_the_same_time_at_any_frame_rate() {
+        // 0.2 s of simulated time at 60 and 30 fps lands in the same place.
+        let run = |fps: f32| {
+            let mut c = 0.0f32;
+            for _ in 0..(0.2 * fps) as usize {
+                c = spring(100.0, c, 1.0 / fps, 1024.0);
+            }
+            c
+        };
+        assert!((run(60.0) - run(30.0)).abs() < 1.0, "{} vs {}", run(60.0), run(30.0));
+    }
 }

@@ -333,25 +333,7 @@ impl Canvas {
             let (mut su, mut sv, mut sw, mut sh) = (g.start_u, g.start_v, w, g.v_size);
             let mut visible = true;
             if clip {
-                visible = gx + w > 0 && gx as f32 <= self.clip_x && sh + gy > 0 && gy as f32 <= self.clip_y;
-                if visible {
-                    if gx < 0 {
-                        su -= gx;
-                        sw += gx;
-                        gx = 0;
-                    }
-                    if gy < 0 {
-                        sv -= gy;
-                        sh += gy;
-                        gy = 0;
-                    }
-                    if self.clip_x < (sw + gx) as f32 {
-                        sw = (self.clip_x - gx as f32) as i32;
-                    }
-                    if self.clip_y < (sh + gy) as f32 {
-                        sh = (self.clip_y - gy as f32) as i32;
-                    }
-                }
+                (visible, gx, gy, su, sv, sw, sh) = clip_glyph(gx, gy, su, sv, sw, sh, self.font_scale_x, self.font_scale_y, self.clip_x, self.clip_y);
             }
             if visible && sw > 0 && sh > 0 {
                 let size = sizer.material_size(&page);
@@ -527,6 +509,37 @@ impl Canvas {
     }
 }
 
+/// Clips one glyph (at screen position `gx, gy` relative to the region origin, texel rectangle `su, sv, sw, sh`) to a region of
+/// `clip_x` x `clip_y` screen units. The region is in screen units, the glyph in texels: with a font scale the glyph covers
+/// texels * scale on the screen, so that is what must fit (comparing texels cut a 0.4-scaled weapon selector label to the part of its
+/// height that fits the region at scale 1; a scale of 1 behaves as before). Returns (visible, gx, gy, su, sv, sw, sh).
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+fn clip_glyph(mut gx: i32, mut gy: i32, mut su: i32, mut sv: i32, mut sw: i32, mut sh: i32, scale_x: f32, scale_y: f32, clip_x: f32, clip_y: f32) -> (bool, i32, i32, i32, i32, i32, i32) {
+    let (sx, sy) = (scale_x.max(0.001), scale_y.max(0.001));
+    let visible = gx as f32 + sw as f32 * sx > 0.0 && gx as f32 <= clip_x && sh as f32 * sy + gy as f32 > 0.0 && gy as f32 <= clip_y;
+    if visible {
+        if gx < 0 {
+            let cut = ((-gx) as f32 / sx).ceil() as i32;
+            su += cut;
+            sw -= cut;
+            gx = 0;
+        }
+        if gy < 0 {
+            let cut = ((-gy) as f32 / sy).ceil() as i32;
+            sv += cut;
+            sh -= cut;
+            gy = 0;
+        }
+        if clip_x < sw as f32 * sx + gx as f32 {
+            sw = ((clip_x - gx as f32) / sx) as i32;
+        }
+        if clip_y < sh as f32 * sy + gy as f32 {
+            sh = ((clip_y - gy as f32) / sy) as i32;
+        }
+    }
+    (visible, gx, gy, su, sv, sw, sh)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -617,6 +630,25 @@ mod tests {
         let (xl, yl) = c.str_len("abcdefghij");
         assert_eq!(xl, 40.0);
         assert_eq!(yl, 32.0);
+    }
+
+    /// A scaled font is clipped by the size it covers on the screen, not by its texel size (the weapon selector's labels).
+    #[test]
+    fn glyph_clip_uses_the_scaled_size() {
+        // 8x16 texels at 0.5: 4x8 px at y=10 in a region 20 high fits entirely.
+        let r = clip_glyph(0, 10, 0, 0, 8, 16, 0.5, 0.5, 100.0, 20.0);
+        assert_eq!(r, (true, 0, 10, 0, 0, 8, 16));
+        // At y=18 only 2 of the 8 px fit: a quarter of the texels (4 of 16).
+        let r = clip_glyph(0, 18, 0, 0, 8, 16, 0.5, 0.5, 100.0, 20.0);
+        assert_eq!(r, (true, 0, 18, 0, 0, 8, 4));
+        // Left edge: 2 px outside at 0.5 = 4 texels cut.
+        let r = clip_glyph(-2, 0, 10, 0, 8, 16, 0.5, 0.5, 100.0, 20.0);
+        assert_eq!(r, (true, 0, 0, 14, 0, 4, 16));
+        // Scale 1 keeps the texel arithmetic: 16 texels at y=10 in a region 20 high leave 10.
+        let r = clip_glyph(0, 10, 0, 0, 8, 16, 1.0, 1.0, 100.0, 20.0);
+        assert_eq!(r, (true, 0, 10, 0, 0, 8, 10));
+        // Entirely outside.
+        assert!(!clip_glyph(0, 25, 0, 0, 8, 16, 0.5, 0.5, 100.0, 20.0).0);
     }
 
     #[test]

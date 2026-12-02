@@ -71,6 +71,19 @@ fn wheel_steps(scroll: &AccumulatedMouseScroll) -> f32 {
         bevy::input::mouse::MouseScrollUnit::Line => scroll.delta.y,
         bevy::input::mouse::MouseScrollUnit::Pixel => scroll.delta.y / 20.0,
     };
+    if lines != 0.0 {
+        // What the wheel really sends (a high-resolution wheel or a touchpad sends many small values per notch): the first events of a run
+        // go to the log, to tell a jumpy selector from a jumpy device (`P2GAME_WHEEL_LOG=0` silences it).
+        thread_local! {
+            static LOGGED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+        }
+        LOGGED.with(|n| {
+            if n.get() < 200 && std::env::var("P2GAME_WHEEL_LOG").map_or(true, |v| v != "0") {
+                n.set(n.get() + 1);
+                println!("wheel: {:?} {:.3} (raw y {:.3})", scroll.unit, lines, scroll.delta.y);
+            }
+        });
+    }
     ACC.with(|a| {
         let mut acc = a.get();
         if lines != 0.0 && acc * lines < 0.0 {
