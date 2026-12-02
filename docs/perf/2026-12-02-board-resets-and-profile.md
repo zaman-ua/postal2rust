@@ -43,3 +43,17 @@ No difference: do not make it permanent.
 `P2GAME_ATTACH_SLICE` default 3 vs 1: frame p50 31.4/32.3 vs 31.8/32.6 ms, p95 43.7/45.4 vs 43.1/44.2, hitches 7/9 vs 8/9;
 game phase `anim` 4.10/4.11 vs 4.95/5.10 ms. The gain is real but small in this quiet scene (few NPCs); the PC bench on the
 user's save (many NPCs) shows -11% instructions per tick.
+
+## Slow frames: what they really are (2026-12-02, after fixing the `hitch:` log)
+
+- The old `hitch:` trigger (Bevy `time.delta`) is half a frame out of phase with the phase counters, so most "slow frames" in steady
+  play were reported one frame late with normal phases. `hitch:` now triggers on the wall clock between checks and prints the thread's
+  CPU time: steady-play frames longer than 80 ms are script spikes (frame 1299: wall 64 ms, game 48 ms, script 28 ms), not stalls.
+- The real 100-200 ms stalls are in the first ~15 s after the load: `wall:draw_frame` 60-160 ms with thread CPU only ~40 ms, i.e. the
+  main thread waiting for the GL thread, which uploads each texture on its first draw (`gles: slow texture upload` lines, new in the
+  log): 512x512 RGBA8 with 10 mips 9-12 ms, 256x256 5-7 ms, 1024x1024 28-80 ms (UI atlases at load); a turn that reveals several new
+  skins uploads 5-10 of them in one frame. After the first interactive frame a 105 s walk still has ~60-80 such uploads.
+- Tried: send the textures/mesh of undrawn meshes within 120 m ahead of time (one new image per frame, every 8th frame per mesh):
+  hitches 10/6 vs 15/4, GL-wait hitches 4/3 vs 5/3, p50 31.6/30.7 vs 30.5/29.3 ms, slow uploads 79/76 vs 63/59: no gain (uploads are
+  needed anyway, the early ones come all at once at the first view), reverted. Idea not tried: warm frames that bypass culling right
+  after the scene is built (costs load time), or compressed/halved skins.
