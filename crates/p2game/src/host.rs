@@ -721,8 +721,12 @@ impl GameHost {
             }
             d
         };
+        thread_local!(static FRAME: Cell<u64> = const { Cell::new(0) });
+        let frame = FRAME.with(|f| f.replace(f.get().wrapping_add(1)));
+        let view = crate::ai::attach_view(vm);
         let mut order: Vec<(usize, ObjId)> = self.anims.borrow().iter()
             .filter(|(a, x)| x.inst.attachments().next().is_some() && vm.objects.get(**a).is_some_and(|o| !o.deleted))
+            .filter(|(a, _)| !view.as_ref().is_some_and(|v| crate::ai::attachments_idle(vm, **a, frame, v)))
             .map(|(&a, _)| (depth(vm, a), a)).collect();
         order.sort_unstable();
         let mut ids = Vec::new();

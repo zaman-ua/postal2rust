@@ -280,6 +280,60 @@ fn local_view(vm: &Vm) -> Option<(ObjId, Option<ObjId>, Vec3, Vec3, f32)> {
     Some((pc, pawn, loc, rot_dir(rot), half.cos()))
 }
 
+/// What [`attachments_idle`] needs of the player's view, taken once per frame.
+pub(crate) struct AttachView {
+    now: f32,
+    pawn: Option<ObjId>,
+    eye: Vec3,
+    fwd: Vec3,
+    cos_half: f32,
+}
+
+pub(crate) fn attach_view(vm: &Vm) -> Option<AttachView> {
+    let (_, pawn, eye, fwd, cos_half) = local_view(vm)?;
+    Some(AttachView { now: level_time(vm), pawn, eye, fwd, cos_half })
+}
+
+/// Bone attachments (heads, hats, held weapons) of a pawn the player cannot be looking at are placed on every
+/// `P2GAME_ATTACH_SLICE`-th frame only (default 3, 1 = every frame). Idle means all of: the pawn has not been seen for
+/// `P2GAME_ATTACH_STALE` seconds (default 2, by `LastRenderTime`), it is farther than 15 m, and it is outside the camera's
+/// view cone (with the margin the "rendered" test uses). A pawn that is in view, near, or just seen is always current, so
+/// nothing on screen lags; the player's own pawn is never skipped (the third-person view draws its weapon).
+pub(crate) fn attachments_idle(vm: &Vm, a: ObjId, frame: u64, view: &AttachView) -> bool {
+    static CFG: std::sync::OnceLock<(u64, f32)> = std::sync::OnceLock::new();
+    let (n, stale) = *CFG.get_or_init(|| {
+        let n = std::env::var("P2GAME_ATTACH_SLICE").ok().and_then(|s| s.parse().ok()).unwrap_or(3u64);
+        let st = std::env::var("P2GAME_ATTACH_STALE").ok().and_then(|s| s.parse().ok()).unwrap_or(2.0f32);
+        (n, st)
+    });
+    if n <= 1 {
+        return false;
+    }
+    // The pawn this attachment tree hangs on: the actor itself or up the Base chain (hat -> head -> body).
+    let mut root = a;
+    for _ in 0..4 {
+        if is_a(vm, root, "Pawn") {
+            break;
+        }
+        match obj(vm, root, prop!("Base")) {
+            Some(b) => root = b,
+            None => return false,
+        }
+    }
+    if !is_a(vm, root, "Pawn") || Some(root) == view.pawn {
+        return false;
+    }
+    if view.now - pf(vm, root, prop!("LastRenderTime"), -1e9) < stale {
+        return false;
+    }
+    let d = Vec3::from(vm.actor_loc(root)) - view.eye;
+    let dist = d.length();
+    if dist < 750.0 || view.fwd.dot(d / dist) >= view.cos_half {
+        return false;
+    }
+    frame.wrapping_add(root as u64) % n != 0
+}
+
 /// `CanSee`: within SightRadius, inside PeripheralVision and in line of sight.
 pub fn can_see(vm: &Vm, viewer: ObjId, other: ObjId) -> bool {
     let vp = if is_a(vm, viewer, "Controller") { obj(vm, viewer, prop!("Pawn")) } else { Some(viewer) };
