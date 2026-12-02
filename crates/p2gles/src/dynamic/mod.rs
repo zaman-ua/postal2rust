@@ -91,6 +91,8 @@ impl Dynamic {
     /// Uploads a mesh, or replaces the contents of the one already known by `id`. HUD and particle
     /// meshes change every frame, so their GL objects are kept and only the data is sent again.
     pub fn add_packed(&mut self, gl: &glow::Context, id: u64, packed: &PackedMesh) {
+        let started = std::time::Instant::now();
+        let _slow = scopeguard_slow(started, "mesh", id, format!("{} indices", packed.count));
         unsafe {
             if let Some(mesh) = self.meshes.get_mut(&id) {
                 // Changed once: expect it to keep changing.
@@ -113,6 +115,9 @@ impl Dynamic {
         if t.mips.is_empty() || t.width == 0 || t.height == 0 {
             return;
         }
+        let started = std::time::Instant::now();
+        let slow = scopeguard_slow(started, "texture", id, format!("{}x{} {:?}, {} mips", t.width, t.height, t.format, t.mips.len()));
+        let _slow = slow;
         unsafe {
             let tex = match t.format {
                 PixelFormat::Rgba8 => Some(upload_tex(gl, t.width, t.height, &t.mips, t.repeat, self.aniso)),
@@ -157,6 +162,30 @@ impl Dynamic {
         let dead: Vec<u64> = self.textures.keys().filter(|k| !textures.contains(k)).copied().collect();
         for k in dead {
             self.remove_tex(gl, k);
+        }
+    }
+}
+
+/// Logs an upload that held the GL thread for more than 4 ms (`P2GLES_SLOW_UPLOAD_MS`) when it goes out of scope: the
+/// first draw of a new character skin or prop stalls the frame by that much, which showed up as a hitch.
+fn scopeguard_slow(started: std::time::Instant, what: &'static str, id: u64, detail: String) -> SlowUpload {
+    SlowUpload { started, what, id, detail }
+}
+
+struct SlowUpload {
+    started: std::time::Instant,
+    what: &'static str,
+    id: u64,
+    detail: String,
+}
+
+impl Drop for SlowUpload {
+    fn drop(&mut self) {
+        static LIMIT: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
+        let limit = *LIMIT.get_or_init(|| std::env::var("P2GLES_SLOW_UPLOAD_MS").ok().and_then(|s| s.parse().ok()).unwrap_or(4.0));
+        let ms = self.started.elapsed().as_secs_f64() * 1000.0;
+        if ms > limit {
+            println!("gles: slow {} upload {} ({}) took {ms:.1} ms", self.what, self.id, self.detail);
         }
     }
 }
