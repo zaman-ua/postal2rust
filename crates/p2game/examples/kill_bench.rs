@@ -24,8 +24,10 @@ fn bench_kill(game: &mut Game, pawn: usize, from: usize, dmg: usize) {
     let _ = vm.call(cls, Some(pawn), "TakeDamage", vec![Value::Int(dmg as i32), Value::Object(Some(from)), Value::Vector([loc[0], loc[1], loc[2] + 40.0]), Value::Vector([0.0, 0.0, 0.0]), Value::Class(Some(dc))]);
 }
 
+/// `P2_KILL_DMG=BatonDamage` (default `ShotGunDamage`): the damage class that kills.
 fn dmg_class(vm: &mut uscript::vm::Vm) -> usize {
-    vm.find_class_by_name("ShotGunDamage").expect("ShotGunDamage")
+    let name = std::env::var("P2_KILL_DMG").unwrap_or_else(|_| "ShotGunDamage".into());
+    vm.find_class_by_name(&name).expect("damage class")
 }
 
 fn main() {

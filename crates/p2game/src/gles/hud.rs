@@ -35,12 +35,19 @@ fn texture(t: TexImage) -> Texture {
     let mut mips = Vec::with_capacity(t.levels as usize);
     let mut off = 0usize;
     for level in 0..t.levels {
-        let (w, h) = ((t.width >> level).max(1) as usize, (t.height >> level).max(1) as usize);
-        let Some(mip) = t.data.get(off..off + w * h * 4) else { break };
+        let (w, h) = ((t.width >> level).max(1), (t.height >> level).max(1));
+        let size = t.bc.map_or(w as usize * h as usize * 4, |bc| bc.level_bytes(w, h));
+        let Some(mip) = t.data.get(off..off + size) else { break };
         mips.push(mip.to_vec());
-        off += w * h * 4;
+        off += size;
     }
-    Texture { width: t.width, height: t.height, format: PixelFormat::Rgba8, mips, repeat: !t.clamp_u }
+    let format = match t.bc {
+        None => PixelFormat::Rgba8,
+        Some(p2canvas::batch::Bc::Bc1) => PixelFormat::Bc1,
+        Some(p2canvas::batch::Bc::Bc2) => PixelFormat::Bc2,
+        Some(p2canvas::batch::Bc::Bc3) => PixelFormat::Bc3,
+    };
+    Texture { width: t.width, height: t.height, format, mips, repeat: !t.clamp_u }
 }
 
 impl Gles {

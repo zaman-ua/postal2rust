@@ -625,6 +625,8 @@ fn load_scene(
     sim.reload = false;
     // Before any skin or prop texture is read (the dynamic-mesh baker runs ahead on its own thread): p2gles takes DXT as it is.
     p2anim::rig::set_bc_passthrough(crate::gles::enabled() && std::env::var_os("P2GAME_DYN_BC_OFF").is_none());
+    // The same for the HUD's textures (the direct route only; the Bevy canvas plugin wants RGBA8).
+    p2canvas::batch::set_bc_passthrough(crate::gles::hud::direct() && std::env::var_os("P2GAME_HUD_BC_OFF").is_none());
     snap.before = Some(existing.iter().collect());
     let gpu_bc = bc.as_ref().is_some_and(|s| s.0.contains(CompressedImageFormats::BC));
     println!("render: gpu_bc {gpu_bc}");

@@ -34,8 +34,38 @@ pub struct BatchMaterial {
     pub blend: Blend,
 }
 
-/// A decoded canvas texture: RGBA8 sRGB, mip levels largest first, concatenated.
+/// Block-compressed texture data kept as the package has it (see [`set_bc_passthrough`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Bc {
+    Bc1,
+    Bc2,
+    Bc3,
+}
+
+impl Bc {
+    /// Bytes of one 4x4 block.
+    pub fn block_bytes(self) -> usize {
+        if self == Bc::Bc1 { 8 } else { 16 }
+    }
+
+    /// Bytes of a `w`x`h` level.
+    pub fn level_bytes(self, w: u32, h: u32) -> usize {
+        w.div_ceil(4) as usize * h.div_ceil(4) as usize * self.block_bytes()
+    }
+}
+
+static BC_PASSTHROUGH: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Lets [`load_image`] hand DXT1/3/5 textures over undecoded (`TexImage::bc`): a 1024x1024 sheet is 1 MB instead of 4, and the
+/// GL thread's upload of it is a fraction of the ~50 ms the RGBA8 copy took (a HUD page appearing in the middle of a fight).
+/// Only for adapters that take block-compressed data (the GLES host); the Bevy plugin decodes everything.
+pub fn set_bc_passthrough(on: bool) {
+    BC_PASSTHROUGH.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// A decoded canvas texture: RGBA8 sRGB, mip levels largest first, concatenated (`bc`: the package's DXT blocks, same layout).
 pub struct TexImage {
+    pub bc: Option<Bc>,
     pub width: u32,
     pub height: u32,
     pub levels: u32,
@@ -119,10 +149,31 @@ pub fn load_image(tex_obj: &Obj, nearest: bool) -> Option<TexImage> {
     let mut data = Vec::new();
     let mut levels = 0u32;
     let (mut ew, mut eh) = (w, h);
+    let bc = match tex.format {
+        upkg::texture::TexFormat::Dxt1 => Some(Bc::Bc1),
+        upkg::texture::TexFormat::Dxt3 => Some(Bc::Bc2),
+        upkg::texture::TexFormat::Dxt5 => Some(Bc::Bc3),
+        _ => None,
+    }
+    .filter(|_| BC_PASSTHROUGH.load(std::sync::atomic::Ordering::Relaxed) && w % 4 == 0 && h % 4 == 0);
     for level in 0..tex.mips.len() {
         let m = &tex.mips[level];
         if m.width != ew || m.height != eh {
             break;
+        }
+        if let Some(bc) = bc {
+            let need = bc.level_bytes(ew, eh);
+            if m.data.len() < need {
+                break;
+            }
+            data.extend_from_slice(&m.data[..need]);
+            levels += 1;
+            if ew == 1 && eh == 1 {
+                break;
+            }
+            ew = (ew / 2).max(1);
+            eh = (eh / 2).max(1);
+            continue;
         }
         let Ok((_, _, px)) = tex.decode_rgba(level) else { break };
         data.extend_from_slice(&px);
@@ -136,7 +187,7 @@ pub fn load_image(tex_obj: &Obj, nearest: bool) -> Option<TexImage> {
     if levels == 0 {
         return None;
     }
-    Some(TexImage { width: w, height: h, levels, data, clamp_u: tex.props.byte("UClampMode") == Some(1), clamp_v: tex.props.byte("VClampMode") == Some(1), nearest })
+    Some(TexImage { bc, width: w, height: h, levels, data, clamp_u: tex.props.byte("UClampMode") == Some(1), clamp_v: tex.props.byte("VClampMode") == Some(1), nearest })
 }
 
 type MatKey = (String, usize, u8, bool);

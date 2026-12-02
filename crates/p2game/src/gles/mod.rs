@@ -19,7 +19,7 @@ mod assets;
 mod bake;
 mod collect;
 mod frame;
-mod hud;
+pub(crate) mod hud;
 mod view;
 
 pub(crate) use bake::{bake_world, classify_baked, queue_bake, LevelBake};
