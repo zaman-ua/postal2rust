@@ -2,6 +2,7 @@
 //! The `p2gles` binary is a standalone fly-through viewer; `p2game` drives [`bridge`] (frame
 //! protocol, render thread) on top of [`renderer::Renderer`] and [`dynamic`].
 
+pub mod adapt;
 pub mod bridge;
 pub mod dynamic;
 mod program;

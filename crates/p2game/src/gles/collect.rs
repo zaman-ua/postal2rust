@@ -193,7 +193,10 @@ fn shading(mat: &Material, mesh: &Mesh) -> (Blend, f32, Light, [f32; 4]) {
 /// 0 = draw everything) are skipped; as a fraction of the half screen height that is `px * 2 / view_h`.
 fn min_screen_radius(view_h: f32) -> f32 {
     static PX: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
-    *PX.get_or_init(|| std::env::var("P2GAME_MIN_PX").ok().and_then(|s| s.parse::<f32>().ok()).unwrap_or(2.0)) * 2.0 / view_h.max(1.0)
+    let px = *PX.get_or_init(|| std::env::var("P2GAME_MIN_PX").ok().and_then(|s| s.parse::<f32>().ok()).unwrap_or(2.0));
+    // With the GL thread behind (`p2gles::adapt`), up to 6 more pixels: a far prop under ~16 px across is not worth its draw call.
+    let px = if px > 0.0 { px + 6.0 * p2gles::adapt::pressure() } else { px };
+    px * 2.0 / view_h.max(1.0)
 }
 
 impl SceneMeshes<'_, '_> {

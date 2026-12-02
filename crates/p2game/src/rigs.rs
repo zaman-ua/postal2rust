@@ -37,13 +37,16 @@ pub struct VmRig {
 /// Distances (metres, DrawScale 1) beyond which a rig draws its LOD 1, 2, 3 mesh. The meshes ship
 /// four levels (about 2200, 1550, 780 and 215 faces for a pedestrian) and the full one is far more
 /// than a few pixels need. `P2GAME_LOD_SCALE` multiplies them (0 = always the full mesh).
-fn lod_distances() -> &'static [f32; 3] {
+fn lod_distances() -> [f32; 3] {
     static D: std::sync::OnceLock<[f32; 3]> = std::sync::OnceLock::new();
-    D.get_or_init(|| {
+    let d = D.get_or_init(|| {
         let k: f32 = std::env::var("P2GAME_LOD_SCALE").ok().and_then(|s| s.parse().ok()).unwrap_or(1.0);
         let k = if k <= 0.0 { f32::INFINITY } else { k };
         [12.0 * k, 25.0 * k, 45.0 * k]
-    })
+    });
+    // With the GL thread behind (`p2gles::adapt`) the coarser meshes come up to half as far (the full one is ~10x a LOD 3's faces).
+    let k = 1.0 - 0.5 * p2gles::adapt::pressure();
+    [d[0] * k, d[1] * k, d[2] * k]
 }
 
 /// The level for a rig `dist` metres away that shows `current`: 10% hysteresis against flicker.

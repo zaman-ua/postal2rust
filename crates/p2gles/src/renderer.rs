@@ -101,11 +101,12 @@ struct Draw {
 const LOD_MIN_DIST: f32 = 60.0;
 
 /// Triangles smaller than this many square pixels on screen are left out of chunks farther than [`LOD_MIN_DIST`]
-/// (`P2GLES_TRI_PX`, 0 = draw everything). At 100-400 m about every third triangle of a town view is under a pixel: it adds the
-/// GL thread's time per triangle and next to nothing to the picture.
+/// (`P2GLES_TRI_PX`, default 1, 0 = draw everything); [`crate::adapt`] raises it by up to 5 when the GL thread is behind. At 100-400 m
+/// about every third triangle of a town view is under a pixel: it adds the GL thread's time per triangle and next to nothing to the
+/// picture.
 fn tri_px() -> f32 {
     static V: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
-    *V.get_or_init(|| std::env::var("P2GLES_TRI_PX").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(0.0))
+    *V.get_or_init(|| std::env::var("P2GLES_TRI_PX").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(1.0))
 }
 
 /// Indices to draw of a chunk whose triangle areas (largest first) are `areas`, seen from `dist` metres with a focal length of
@@ -588,7 +589,7 @@ impl Renderer {
         let planes = [r3 + r0, r3 - r0, r3 + r1, r3 - r1, r3 + r2, r3 - r2];
         let fog_end = self.fog.1;
         // Thinning of far chunks (see `tri_px`): the screen's focal length in pixels turns a distance into the area of a pixel.
-        let (tri_px, lod_min) = (tri_px(), tri_lod_min());
+        let (tri_px, lod_min) = (if tri_px() > 0.0 { tri_px() + 5.0 * crate::adapt::pressure() } else { 0.0 }, tri_lod_min());
         let focal_px = (r1.truncate().length() * size.1 as f32 * 0.5).max(1.0);
         let lod_count = |d: &Draw| -> i32 {
             if tri_px <= 0.0 || d.areas.is_empty() {

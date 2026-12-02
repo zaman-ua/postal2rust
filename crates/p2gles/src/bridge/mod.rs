@@ -165,6 +165,8 @@ pub struct Backend {
     skip: Vec<String>,
     /// `P2GAME_GLES_CENSUS=1`: what the dynamic meshes are made of (diagnostic only).
     census: Option<Census>,
+    /// Detail that follows the GL thread's frame time (see [`crate::adapt`]).
+    adapt: crate::adapt::Controller,
 }
 
 /// Dynamic triangles by distance band and skinning, plus the heaviest meshes, over 5 s.
@@ -258,7 +260,7 @@ impl Backend {
         }
         let gl = load_gl(&s.display);
         let dynamic = Dynamic::new(&gl);
-        Ok(Backend { gl, ctx, surface: s.surface, display: s.display, renderer: None, dynamic, scaled: ScaledTarget::from_env(), size: s.size, skip: std::env::var("P2GAME_GLES_SKIP").unwrap_or_default().split(',').map(str::to_string).filter(|x| !x.is_empty()).collect(), census: std::env::var_os("P2GAME_GLES_CENSUS").map(|_| Census::new()), phases: std::env::var_os("P2GAME_GLES_PHASES").map(|_| Phases::new()) })
+        Ok(Backend { gl, ctx, surface: s.surface, display: s.display, renderer: None, dynamic, scaled: ScaledTarget::from_env(), size: s.size, skip: std::env::var("P2GAME_GLES_SKIP").unwrap_or_default().split(',').map(str::to_string).filter(|x| !x.is_empty()).collect(), census: std::env::var_os("P2GAME_GLES_CENSUS").map(|_| Census::new()), phases: std::env::var_os("P2GAME_GLES_PHASES").map(|_| Phases::new()), adapt: Default::default() })
     }
 
     fn execute(&mut self, cmd: Cmd) -> Option<Done> {
@@ -332,7 +334,9 @@ impl Backend {
             p.add(5, t.elapsed().as_secs_f64() * 1000.0, 0, 0);
             p.frame_done();
         }
-        Done { drawn, busy: start.elapsed(), capture }
+        let busy = start.elapsed();
+        self.adapt.update(busy.as_secs_f32() * 1000.0);
+        Done { drawn, busy, capture }
     }
 
     /// Draws every camera's pass in order, at the 3D resolution, leaving the window framebuffer

@@ -40,12 +40,13 @@ impl FrameStats {
         let ms = per_frame(elapsed);
         let wait = if threaded { format!(", main thread waited {:.2} ms for it", per_frame(self.wait)) } else { String::new() };
         println!(
-            "gles: {ms:.1} ms/frame ({:.0} fps), {} draws, {} tris; ECS collect {:.2} ms, GL draw+swap {:.2} ms{wait} (per frame)",
+            "gles: {ms:.1} ms/frame ({:.0} fps), {} draws, {} tris; ECS collect {:.2} ms, GL draw+swap {:.2} ms{wait} (per frame); detail given up {:.2}",
             1000.0 / ms,
             self.drawn.draws,
             self.drawn.tris,
             per_frame(self.collect),
-            per_frame(self.render)
+            per_frame(self.render),
+            p2gles::adapt::pressure()
         );
         self.window_start = Instant::now();
         self.window_frames = 0;
