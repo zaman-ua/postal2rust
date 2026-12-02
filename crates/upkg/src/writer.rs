@@ -9,6 +9,8 @@
 use crate::package::{ObjRef, PACKAGE_TAG};
 use std::collections::HashMap;
 
+type Map<K, V> = HashMap<K, V, foldhash::fast::FixedState>;
+
 pub const VERSION: u16 = 118;
 pub const LICENSEE: u16 = 2;
 
@@ -136,11 +138,11 @@ pub struct ExportEntry {
 #[derive(Default)]
 pub struct PackageWriter {
     names: Vec<String>,
-    name_index: HashMap<String, usize>,
+    name_index: Map<String, usize>,
     /// Exact spelling -> index (fast path of [`PackageWriter::name`]).
-    name_exact: HashMap<String, usize>,
+    name_exact: Map<String, usize>,
     imports: Vec<ImportEntry>,
-    import_index: HashMap<(String, String, i32, String), usize>,
+    import_index: Map<(String, String, i32, String), usize>,
     pub exports: Vec<ExportEntry>,
     pub package_flags: u32,
 }

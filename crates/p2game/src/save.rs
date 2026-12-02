@@ -42,6 +42,11 @@ use crate::boot::Game;
 use crate::host::GameHost;
 use crate::level::{Level, LevelStats};
 use std::collections::{BTreeMap, HashMap, HashSet};
+
+/// Hash collections of the save writer: lookups only (nothing iterates them), so a fast fixed hasher replaces SipHash
+/// (24% of building a save).
+type Map<K, V> = HashMap<K, V, foldhash::fast::FixedState>;
+type Set<K> = HashSet<K, foldhash::fast::FixedState>;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use upkg::writer::{Bytes, PackageWriter, RF_HAS_STACK, RF_LOAD, T_ARRAY, T_BOOL, T_BYTE, T_FLOAT, T_INT, T_NAME, T_OBJECT, T_STR, T_STRUCT, raw_ref, write_none, write_tag};
@@ -97,8 +102,8 @@ pub fn write_save(game: &Game, slot_name: &str) -> (Vec<u8>, String, SaveStats) 
 pub fn write_save_with(game: &Game, slot_name: &str, use_cache: bool) -> (Vec<u8>, String, SaveStats) {
     let vm = &game.world.vm;
     let lap0 = std::time::Instant::now();
-    let mut res_cache: HashMap<String, i32> = HashMap::new();
-    let mut pkg_index: HashMap<String, Option<PkgIndex>> = HashMap::new();
+    let mut res_cache: Map<String, i32> = Map::default();
+    let mut pkg_index: Map<String, Option<PkgIndex>> = Map::default();
     let mut st = SaveStats::default();
     let mut w = PackageWriter::new();
     let mut sidecar = String::new();
@@ -106,7 +111,7 @@ pub fn write_save_with(game: &Game, slot_name: &str, use_cache: bool) -> (Vec<u8
 
     // Objects to write: LevelInfo, MyLevel, actors, then referenced non-actor objects.
     let mut order: Vec<ObjId> = Vec::new();
-    let mut seen: HashSet<ObjId> = HashSet::new();
+    let mut seen: Set<ObjId> = Set::default();
     let li = game.level.level_info;
     let xlevel = game.level.xlevel;
     for o in li.into_iter().chain(xlevel) {
@@ -135,9 +140,9 @@ pub fn write_save_with(game: &Game, slot_name: &str, use_cache: bool) -> (Vec<u8
     }
     let lap_order = lap0.elapsed();
     // Names must be unique per outer; make them so (spawned actors share class-based names).
-    let mut used: HashSet<String> = HashSet::new();
-    let mut names: HashMap<ObjId, String> = HashMap::new();
-    let mut counters: HashMap<String, usize> = HashMap::new();
+    let mut used: Set<String> = Set::default();
+    let mut names: Map<ObjId, String> = Map::default();
+    let mut counters: Map<String, usize> = Map::default();
     for &o in &order {
         let base = match vm.get_prop(o, "Name") {
             Some(Value::Name(n)) if !n.is_empty() && !n.eq_ignore_ascii_case("None") => n.clone(),
@@ -153,7 +158,7 @@ pub fn write_save_with(game: &Game, slot_name: &str, use_cache: bool) -> (Vec<u8
     }
     let lap_names = lap0.elapsed();
     // Exports (indices fixed before properties so references can be written).
-    let mut export_of: HashMap<ObjId, usize> = HashMap::new();
+    let mut export_of: Map<ObjId, usize> = Map::default();
     let level_ref = xlevel.map(|x| ObjRef::Export(order.iter().position(|&o| o == x).unwrap()));
     for &o in &order {
         let c = vm.objects[o].class;
@@ -261,7 +266,7 @@ fn stmt_offset(vm: &Vm, sf: uscript::vm::FieldId, idx: usize) -> Option<u32> {
 }
 
 /// Text encoding of a value for the sidecar (latent arguments).
-fn encode_value(vm: &Vm, v: &Value, names: &HashMap<ObjId, String>) -> String {
+fn encode_value(vm: &Vm, v: &Value, names: &Map<ObjId, String>) -> String {
     match v {
         Value::Void => "v".into(),
         Value::Byte(b) => format!("b{b}"),
@@ -282,23 +287,23 @@ fn encode_value(vm: &Vm, v: &Value, names: &HashMap<ObjId, String>) -> String {
 
 struct WCx<'a> {
     vm: &'a Vm,
-    names: &'a HashMap<ObjId, String>,
-    export_of: &'a HashMap<ObjId, usize>,
+    names: &'a Map<ObjId, String>,
+    export_of: &'a Map<ObjId, usize>,
     w: &'a mut PackageWriter,
     game: &'a Game,
     /// Resource path -> raw import ref, per save (`resolve_path` scans the whole package). `None`
     /// when disabled (`P2GAME_SAVE_NO_CACHE`). Imports are deduplicated, so this cannot change the
     /// bytes written.
-    res_cache: Option<&'a mut HashMap<String, i32>>,
+    res_cache: Option<&'a mut Map<String, i32>>,
     /// Per package: lowercase export name -> export indices in table order (for [`resolve_indexed`]).
-    pkg_index: &'a mut HashMap<String, Option<PkgIndex>>,
+    pkg_index: &'a mut Map<String, Option<PkgIndex>>,
 }
 
-type PkgIndex = (std::sync::Arc<Package>, HashMap<String, Vec<usize>>);
+type PkgIndex = (std::sync::Arc<Package>, Map<String, Vec<usize>>);
 
 /// `host::resolve_path(lib, path, None)` through a name index: the same candidates in the same
 /// order, so the same result, without scanning every export per lookup.
-fn resolve_indexed(lib: &upkg::library::Library, index: &mut HashMap<String, Option<PkgIndex>>, path: &str) -> Option<(String, String)> {
+fn resolve_indexed(lib: &upkg::library::Library, index: &mut Map<String, Option<PkgIndex>>, path: &str) -> Option<(String, String)> {
     // Package contents never change for a path, so the answer is kept across saves.
     if let Some(r) = CLASS_OF.with(|c| c.borrow().get(path).cloned()) {
         return r;
@@ -310,17 +315,17 @@ fn resolve_indexed(lib: &upkg::library::Library, index: &mut HashMap<String, Opt
 
 thread_local! {
     /// Resource path -> (class, class package) as [`resolve_indexed`] found it.
-    static CLASS_OF: std::cell::RefCell<HashMap<String, Option<(String, String)>>> = std::cell::RefCell::new(HashMap::new());
+    static CLASS_OF: std::cell::RefCell<Map<String, Option<(String, String)>>> = std::cell::RefCell::new(Map::default());
 }
 
-fn resolve_indexed_uncached(lib: &upkg::library::Library, index: &mut HashMap<String, Option<PkgIndex>>, path: &str) -> Option<(String, String)> {
+fn resolve_indexed_uncached(lib: &upkg::library::Library, index: &mut Map<String, Option<PkgIndex>>, path: &str) -> Option<(String, String)> {
     let parts: Vec<&str> = path.split('.').collect();
     let (pkg_name, rest) = parts.split_first()?;
     let leaf = rest.last()?;
     let groups: Vec<&str> = rest[..rest.len() - 1].iter().rev().copied().collect();
     let entry = index.entry(pkg_name.to_ascii_lowercase()).or_insert_with(|| {
         lib.package(pkg_name).map(|pkg| {
-            let mut by_name: HashMap<String, Vec<usize>> = HashMap::new();
+            let mut by_name: Map<String, Vec<usize>> = Map::default();
             for (i, e) in pkg.exports.iter().enumerate() {
                 by_name.entry(pkg.name(e.name).to_ascii_lowercase()).or_default().push(i);
             }
@@ -644,9 +649,9 @@ pub fn level_url_map(pkg: &Package) -> Option<String> {
 #[derive(Default)]
 struct Sidecar {
     map: Option<String>,
-    code: HashMap<String, (String, usize)>,
-    latent: HashMap<String, (String, u16, f32, Vec<String>)>,
-    disabled: HashMap<String, u64>,
+    code: Map<String, (String, usize)>,
+    latent: Map<String, (String, u16, f32, Vec<String>)>,
+    disabled: Map<String, u64>,
 }
 
 fn read_sidecar(path: &Path) -> Sidecar {
