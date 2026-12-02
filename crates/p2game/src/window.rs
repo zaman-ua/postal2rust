@@ -797,6 +797,12 @@ fn tick_script(time: Res<Time>, keys: Res<ButtonInput<KeyCode>>, ui: Res<crate::
         }
     }
     sim.game.drain_log(false);
+    // `P2GAME_AUTOLOAD=N`: loads save slot N at script frame 40 (measure the view of a player's save on the board without the menu).
+    if sim.frames == 40 {
+        if let Some(n) = std::env::var("P2GAME_AUTOLOAD").ok().and_then(|s| s.trim().parse::<i32>().ok()) {
+            p2game::save::request_load(n);
+        }
+    }
     // SaveGame / LoadGame console commands (a load replaces the level: rebuild the scene).
     let t_save = std::time::Instant::now();
     for l in p2game::save::process_requests(&mut sim.game) {
