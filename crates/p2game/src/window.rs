@@ -1197,6 +1197,27 @@ pub(crate) fn wall_lap(name: &'static str) {
 
 /// From the end of the last frame's draw to the start of the main `Update` chain (winit, `First`,
 /// `PreUpdate`). `NonSend` keeps it on the main thread, where the marks and timers live.
+/// CPU time used by the calling thread, in milliseconds (Linux; 0 elsewhere).
+fn thread_cpu_ms() -> f64 {
+    #[cfg(target_os = "linux")]
+    {
+        #[repr(C)]
+        struct Timespec {
+            sec: std::ffi::c_long,
+            nsec: std::ffi::c_long,
+        }
+        unsafe extern "C" {
+            fn clock_gettime(clk: i32, tp: *mut Timespec) -> i32;
+        }
+        let mut ts = Timespec { sec: 0, nsec: 0 };
+        // CLOCK_THREAD_CPUTIME_ID
+        if unsafe { clock_gettime(3, &mut ts) } == 0 {
+            return ts.sec as f64 * 1000.0 + ts.nsec as f64 * 1e-6;
+        }
+    }
+    0.0
+}
+
 fn update_start(_main: NonSend<Sim>) {
     wall_lap("wall:pre_update");
 }
@@ -1344,12 +1365,18 @@ fn report(
         static HITCH: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
         let limit = *HITCH.get_or_init(|| std::env::var("P2GAME_HITCH_MS").ok().and_then(|s| s.parse().ok()).unwrap_or(80.0));
         let dt = time.delta_secs() * 1000.0;
+        // Wall clock between this check and the previous one, and the thread's CPU time over the same span: a long frame
+        // whose CPU time is short was waiting (or descheduled), one whose wall time is short is only Bevy's `Time` lying.
+        thread_local!(static PREV: std::cell::Cell<Option<(std::time::Instant, f64)>> = const { std::cell::Cell::new(None) });
+        let now_t = std::time::Instant::now();
+        let cpu_now = thread_cpu_ms();
+        let (wall_ms, cpu_ms) = PREV.with(|p| p.replace(Some((now_t, cpu_now)))).map_or((0.0, 0.0), |(t, c)| ((now_t - t).as_secs_f64() * 1000.0, cpu_now - c));
         if fr.interactive && limit > 0.0 && dt > limit {
             let sum: f64 = lap.iter().map(|p| p.1).sum();
             let list = lap.iter().filter(|p| p.1 >= 0.5).map(|(n, ms)| format!("{n} {ms:.1}")).collect::<Vec<_>>().join("  ");
             let sys = SYS_LAP.with(|t| std::mem::take(&mut *t.borrow_mut()));
             let sys_list = sys.iter().filter(|p| p.1 >= 3.0).map(|(n, ms)| format!("{n} {ms:.0}")).collect::<Vec<_>>().join("  ");
-            println!("hitch: frame {} took {dt:.0} ms, game phases {sum:.1} ms [{list}]  systems [{sys_list}]", sim.frames);
+            println!("hitch: frame {} took {dt:.0} ms (wall {wall_ms:.0}, thread cpu {cpu_ms:.0}), game phases {sum:.1} ms [{list}]  systems [{sys_list}]", sim.frames);
         } else {
             SYS_LAP.with(|t| t.borrow_mut().clear());
         }
