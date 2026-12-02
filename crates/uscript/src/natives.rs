@@ -344,13 +344,20 @@ fn color_scale(c: &Value, k: f32) -> Value {
 /// `Object.RotatorSpringInterp` is exactly that), tuned for ~60 fps. At 30 fps with the weapon selector's k = 1024 that is 1.14 of the
 /// distance: the row jumps past its target and rings, and from k * dt^2 = 2 on it diverges (a lag spike flings the selector off
 /// screen). Same smoothing time at any frame rate instead: the per-call fraction at 60 fps, `f0`, compounded over `dt / (1/60)`
-/// calls; at 60 fps it is the engine's fraction exactly.
-fn spring(dest: f32, cur: f32, dt: f32, k: f32) -> f32 {
+/// calls; at 60 fps and `slow` = 1 it is the engine's fraction exactly. `slow` stretches the motion (the user found the selector
+/// row's slide too sharp: 2.5 times slower, `P2GAME_SPRING_SLOW`; only the weapon selector calls the native).
+fn spring_with(dest: f32, cur: f32, dt: f32, k: f32, slow: f32) -> f32 {
     const DT0: f32 = 1.0 / 60.0;
     let k = if k == 0.0 { 2048.0 } else { k };
     let f0 = (k * DT0 * DT0).clamp(0.0, 0.95);
-    let a = 1.0 - (1.0 - f0).powf((dt / DT0).max(0.0));
+    let a = 1.0 - (1.0 - f0).powf((dt / DT0 / slow.max(0.1)).max(0.0));
     cur + (dest - cur) * a
+}
+
+fn spring(dest: f32, cur: f32, dt: f32, k: f32) -> f32 {
+    static SLOW: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
+    let slow = *SLOW.get_or_init(|| std::env::var("P2GAME_SPRING_SLOW").ok().and_then(|v| v.parse().ok()).unwrap_or(2.5));
+    spring_with(dest, cur, dt, k, slow)
 }
 
 /// Looks up a property value as text (`GetPropertyText`).
@@ -635,17 +642,17 @@ fn load_object(vm: &mut Vm, a: &mut A, load: bool) -> Result<Value> {
 
 #[cfg(test)]
 mod spring_tests {
-    use super::spring;
+    use super::{spring, spring_with};
 
     #[test]
     fn spring_is_the_engines_at_60_fps() {
         let (d, c, dt) = (100.0f32, 0.0f32, 1.0 / 60.0);
         for k in [512.0f32, 1024.0, 2048.0] {
             let engine = c + (d - c) * k * dt * dt;
-            assert!((spring(d, c, dt, k) - engine).abs() < 1e-3, "k {k}");
+            assert!((spring_with(d, c, dt, k, 1.0) - engine).abs() < 1e-3, "k {k}");
         }
         // k = 0 means 2048.
-        assert_eq!(spring(1.0, 0.0, 1.0 / 60.0, 0.0), spring(1.0, 0.0, 1.0 / 60.0, 2048.0));
+        assert_eq!(spring_with(1.0, 0.0, 1.0 / 60.0, 0.0, 1.0), spring_with(1.0, 0.0, 1.0 / 60.0, 2048.0, 1.0));
     }
 
     #[test]
@@ -653,7 +660,7 @@ mod spring_tests {
         for k in [1024.0f32, 2048.0] {
             for fps in [120.0f32, 60.0, 30.0, 20.0, 10.0, 4.0, 1.0] {
                 let (d, mut c) = (100.0f32, 0.0f32);
-                for _ in 0..200 {
+                for _ in 0..400 {
                     let n = spring(d, c, 1.0 / fps, k);
                     assert!(n >= c && n <= d, "k {k} fps {fps}: {c} -> {n}");
                     c = n;
@@ -665,14 +672,30 @@ mod spring_tests {
 
     #[test]
     fn spring_takes_the_same_time_at_any_frame_rate() {
-        // 0.2 s of simulated time at 60 and 30 fps lands in the same place.
+        // 0.3 s of simulated time at 60 and 30 fps lands in the same place.
         let run = |fps: f32| {
             let mut c = 0.0f32;
-            for _ in 0..(0.2 * fps) as usize {
-                c = spring(100.0, c, 1.0 / fps, 1024.0);
+            for _ in 0..(0.3 * fps) as usize {
+                c = spring_with(100.0, c, 1.0 / fps, 1024.0, 2.5);
             }
             c
         };
         assert!((run(60.0) - run(30.0)).abs() < 1.0, "{} vs {}", run(60.0), run(30.0));
+    }
+
+    #[test]
+    fn slow_stretches_the_motion() {
+        // Time to cover 90% of the distance at 30 fps, in frames.
+        let frames = |slow: f32| {
+            let mut c = 0.0f32;
+            let mut n = 0;
+            while c < 90.0 && n < 1000 {
+                c = spring_with(100.0, c, 1.0 / 30.0, 1024.0, slow);
+                n += 1;
+            }
+            n
+        };
+        let (a, b) = (frames(1.0), frames(2.5));
+        assert!(b as f32 >= a as f32 * 2.0 && (b as f32) <= a as f32 * 3.0, "{a} -> {b} frames");
     }
 }
