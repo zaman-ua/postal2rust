@@ -62,15 +62,18 @@ impl Shape {
         type Feat = (Vec<Vec3>, Vec<Vec3>);
         static BOX: std::sync::OnceLock<Feat> = std::sync::OnceLock::new();
         static CYL: std::sync::OnceLock<Feat> = std::sync::OnceLock::new();
+        // The face axes are normalised here, with the arithmetic the separating-axis test applies to any axis (`a / sqrt(|a|^2)`), so
+        // the test does not repeat it for them on every triangle.
+        let unit = |a: Vec3| a / a.length_squared().sqrt();
         let f = match self {
-            Shape::Box(_) => BOX.get_or_init(|| (vec![Vec3::X, Vec3::Y, Vec3::Z], vec![Vec3::X, Vec3::Y, Vec3::Z])),
+            Shape::Box(_) => BOX.get_or_init(|| (vec![unit(Vec3::X), unit(Vec3::Y), unit(Vec3::Z)], vec![Vec3::X, Vec3::Y, Vec3::Z])),
             Shape::Cylinder { .. } => CYL.get_or_init(|| {
                 let half = std::f32::consts::PI / CYL_SIDES as f32;
                 // Side normals point between vertices; ring edges run perpendicular to them.
-                let mut faces = vec![Vec3::Z];
+                let mut faces = vec![unit(Vec3::Z)];
                 let mut edges = vec![Vec3::Z];
                 for (c, s) in cyl_dirs(half).into_iter().take(CYL_SIDES / 2) {
-                    faces.push(Vec3::new(c, s, 0.0));
+                    faces.push(unit(Vec3::new(c, s, 0.0)));
                     edges.push(Vec3::new(-s, c, 0.0));
                 }
                 (faces, edges)
@@ -78,7 +81,20 @@ impl Shape {
         };
         (&f.0, &f.1)
     }
+
+    /// [`Self::radius_along`] of each (normalised) face axis of [`Self::features`]: they only depend on the shape's size, so a trace
+    /// computes them once instead of once per triangle.
+    pub(crate) fn face_radii(&self, faces: &[Vec3]) -> [f32; MAX_FACES] {
+        let mut r = [0.0; MAX_FACES];
+        for (i, f) in faces.iter().enumerate() {
+            r[i] = self.radius_along(*f);
+        }
+        r
+    }
 }
+
+/// Most face axes of any shape (the cylinder prism: top and bottom, and half the sides).
+pub(crate) const MAX_FACES: usize = 1 + CYL_SIDES / 2;
 
 /// `max over the prism's vertex directions d of |a.x * d.0 + a.y * d.1|`, the horizontal half width of the prism along
 /// (a.x, a.y). Same value, bit for bit, as taking the maximum over all `CYL_SIDES` directions (`cyl_max_abs_ref`), but
@@ -206,7 +222,7 @@ pub fn sweep_box_tri(c: Vec3, e: Vec3, d: Vec3, tri: &[Vec3; 3]) -> Option<TriHi
 /// Sweeps `shape` (centred at `c`) by `d` against triangle `tri`.
 pub fn sweep_shape_tri(c: Vec3, shape: &Shape, d: Vec3, tri: &[Vec3; 3]) -> Option<TriHit> {
     let (faces, sedges) = shape.features();
-    sweep_impl(c, shape, &faces, &sedges, d, tri, f32::INFINITY)
+    sweep_impl(c, shape, faces, &shape.face_radii(faces), sedges, d, tri, f32::INFINITY)
 }
 
 /// Same as [`sweep_shape_tri`] with the shape features precomputed (hot loop).
@@ -215,15 +231,16 @@ pub fn sweep_shape_tri(c: Vec3, shape: &Shape, d: Vec3, tri: &[Vec3; 3]) -> Opti
 /// would be later than it cannot become the nearest, so the test stops at the first axis that already puts the entry beyond `limit`
 /// (and then answers `None`). The nearest hit of a trace is the same, bit for bit; only triangles behind it are skipped sooner.
 #[inline]
-pub(crate) fn sweep_impl(c: Vec3, shape: &Shape, faces: &[Vec3], sedges: &[Vec3], d: Vec3, tri: &[Vec3; 3], limit: f32) -> Option<TriHit> {
-    sweep_core(c, shape, faces, sedges, d, tri, true, limit)
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn sweep_impl(c: Vec3, shape: &Shape, faces: &[Vec3], face_r: &[f32], sedges: &[Vec3], d: Vec3, tri: &[Vec3; 3], limit: f32) -> Option<TriHit> {
+    sweep_core(c, shape, faces, face_r, sedges, d, tri, true, limit)
 }
 
 /// `prefilter` skips the 16+ separating axes for triangles whose plane the shape never reaches during
 /// the sweep (almost every candidate of a long line trace). The test only rejects what the full test
 /// would reject (conservative margin), so the results are bit-identical; `false` runs the full test.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn sweep_core(c: Vec3, shape: &Shape, faces: &[Vec3], sedges: &[Vec3], d: Vec3, tri: &[Vec3; 3], prefilter: bool, limit: f32) -> Option<TriHit> {
+pub(crate) fn sweep_core(c: Vec3, shape: &Shape, faces: &[Vec3], face_r: &[f32], sedges: &[Vec3], d: Vec3, tri: &[Vec3; 3], prefilter: bool, limit: f32) -> Option<TriHit> {
     let v = [tri[0] - c, tri[1] - c, tri[2] - c];
     let edges = [v[1] - v[0], v[2] - v[1], v[0] - v[2]];
     let n = edges[0].cross(edges[1]);
@@ -270,17 +287,12 @@ pub(crate) fn sweep_core(c: Vec3, shape: &Shape, faces: &[Vec3], sedges: &[Vec3]
     let mut min_pen = f32::INFINITY;
     let mut pen_n = Vec3::ZERO;
 
-    // Returns false as soon as the axis proves the pair never overlaps during the sweep.
-    let mut axis = |a: Vec3| -> bool {
-        let l2 = a.length_squared();
-        if l2 < 1e-12 {
-            return true;
-        }
-        let a = a / l2.sqrt();
+    // Returns false as soon as the axis proves the pair never overlaps during the sweep. `a` is a unit vector and `r` the shape's
+    // half width along it.
+    let mut axis_unit = |a: Vec3, r: f32| -> bool {
         let (p0, p1, p2) = (v[0].dot(a), v[1].dot(a), v[2].dot(a));
         let tmin = p0.min(p1).min(p2);
         let tmax = p0.max(p1).max(p2);
-        let r = shape.radius_along(a);
         let s = d.dot(a);
         // Penetration at t = 0 if overlapping: push along -a by (r - tmin) or along +a by (tmax + r).
         let (o_pos, o_neg) = (r - tmin, tmax + r);
@@ -308,21 +320,35 @@ pub(crate) fn sweep_core(c: Vec3, shape: &Shape, faces: &[Vec3], sedges: &[Vec3]
         enter <= exit && enter <= 1.0 && exit >= 0.0 && enter <= limit
     };
 
-    if !axis(n) {
+    // An axis that is not unit length yet: normalised (and the shape's width along it taken) here; a vanishing one separates nothing.
+    macro_rules! axis {
+        ($v:expr) => {{
+            let a: Vec3 = $v;
+            let l2 = a.length_squared();
+            if l2 < 1e-12 {
+                true
+            } else {
+                let a = a / l2.sqrt();
+                axis_unit(a, shape.radius_along(a))
+            }
+        }};
+    }
+    if !axis!(n) {
         return None;
     }
-    for b in faces {
-        if !axis(*b) {
+    // The shape's face axes are unit already, with their widths.
+    for (b, r) in faces.iter().zip(face_r) {
+        if !axis_unit(*b, *r) {
             return None;
         }
     }
     for ed in &edges {
         for b in sedges {
-            if !axis(ed.cross(*b)) {
+            if !axis!(ed.cross(*b)) {
                 return None;
             }
         }
-        if !axis(n.cross(*ed)) {
+        if !axis!(n.cross(*ed)) {
             return None;
         }
     }
@@ -386,20 +412,190 @@ mod tests {
                 (c, d, shape)
             };
             let (faces, sedges) = shape.features();
-            let full = sweep_core(c, &shape, &faces, &sedges, d, &tri, false, f32::INFINITY);
-            let fast = sweep_core(c, &shape, &faces, &sedges, d, &tri, true, f32::INFINITY);
+            let face_r = shape.face_radii(faces);
+            let full = sweep_core(c, &shape, faces, &face_r, sedges, d, &tri, false, f32::INFINITY);
+            let fast = sweep_core(c, &shape, faces, &face_r, sedges, d, &tri, true, f32::INFINITY);
             let key = |h: &Option<TriHit>| h.map(|h| (h.t.to_bits(), h.normal.to_array().map(f32::to_bits), h.start_solid, h.depth.to_bits()));
             assert_eq!(key(&full), key(&fast), "differs for {shape:?} c {c} d {d} tri {tri:?}");
             hits += full.is_some() as u32;
             skipped += full.is_none() as u32;
             // With a `limit` (the time of a nearer hit already found): the same hit when it is not later than the limit, none when it is.
             for limit in [0.0, 0.1, 0.5, 0.99, 1.0, f32::INFINITY] {
-                let lim = sweep_core(c, &shape, &faces, &sedges, d, &tri, true, limit);
+                let lim = sweep_core(c, &shape, faces, &face_r, sedges, d, &tri, true, limit);
                 let want = full.filter(|h| h.t <= limit);
                 assert_eq!(key(&lim), key(&want), "limit {limit} differs for {shape:?} c {c} d {d} tri {tri:?}");
             }
         }
         assert!(hits > 1000 && skipped > 1000, "the test must cover both outcomes ({hits} hits, {skipped} misses)");
+    }
+
+    /// The face axes as they were before they were normalised once: raw, normalised by the test for every triangle.
+    fn raw_faces(shape: &Shape) -> Vec<Vec3> {
+        match shape {
+            Shape::Box(_) => vec![Vec3::X, Vec3::Y, Vec3::Z],
+            Shape::Cylinder { .. } => {
+                let mut f = vec![Vec3::Z];
+                for (c, s) in cyl_dirs(std::f32::consts::PI / CYL_SIDES as f32).into_iter().take(CYL_SIDES / 2) {
+                    f.push(Vec3::new(c, s, 0.0));
+                }
+                f
+            }
+        }
+    }
+
+    /// The separating-axis test before the face axes and their widths were precomputed (kept verbatim as the reference).
+    #[allow(clippy::too_many_arguments)]
+    fn sweep_ref(c: Vec3, shape: &Shape, faces: &[Vec3], sedges: &[Vec3], d: Vec3, tri: &[Vec3; 3], prefilter: bool, limit: f32) -> Option<TriHit> {
+        let v = [tri[0] - c, tri[1] - c, tri[2] - c];
+        let edges = [v[1] - v[0], v[2] - v[1], v[0] - v[2]];
+        let n = edges[0].cross(edges[1]);
+        if n.length_squared() < 1e-10 {
+            return None;
+        }
+        if prefilter {
+            // Signed distances of the start and end centres from the triangle's plane, times |n|, against the
+            // shape's reach along the normal (also times |n|). Both beyond the reach on one side: no contact.
+            let p = v[0].dot(n);
+            let sn = d.dot(n);
+            // Most candidates are far from the swept shape's reach: a cheap upper bound of the reach already rejects them, with the
+            // same answer as the exact one (a bound at least as large can only reject what the exact value rejects).
+            let rb = shape.radius_bound(n);
+            let reach_b = rb + 1e-3 * (p.abs() + sn.abs() + rb);
+            if (p > reach_b && p - sn > reach_b) || (p < -reach_b && p - sn < -reach_b) {
+                return None;
+            }
+            let rn = shape.radius_along(n);
+            let reach = rn + 1e-3 * (p.abs() + sn.abs() + rn);
+            if (p > reach && p - sn > reach) || (p < -reach && p - sn < -reach) {
+                return None;
+            }
+            // A line (no extent): where it crosses the plane it must be inside the triangle. Rejects only
+            // when the crossing is outside an edge by more than 1e-3 of the triangle's scale, far beyond
+            // what the full test's rounding could accept.
+            if matches!(shape, Shape::Box(e) if *e == Vec3::ZERO) {
+                let (nn, dd) = (n.length_squared(), d.length_squared());
+                if sn * sn > 1e-12 * nn * dd {
+                    let q = d * (p / sn);
+                    for i in 0..3 {
+                        let (e, w) = (edges[i], q - v[i]);
+                        let cc = e.cross(w).dot(n);
+                        if cc < 0.0 && cc * cc > 1e-6 * nn * e.length_squared() * (w.length_squared() + e.length_squared()) {
+                            return None;
+                        }
+                    }
+                }
+            }
+        }
+        let mut enter = f32::NEG_INFINITY;
+        let mut exit = f32::INFINITY;
+        let mut enter_n = Vec3::ZERO;
+        let mut min_pen = f32::INFINITY;
+        let mut pen_n = Vec3::ZERO;
+    
+        // Returns false as soon as the axis proves the pair never overlaps during the sweep.
+        let mut axis = |a: Vec3| -> bool {
+            let l2 = a.length_squared();
+            if l2 < 1e-12 {
+                return true;
+            }
+            let a = a / l2.sqrt();
+            let (p0, p1, p2) = (v[0].dot(a), v[1].dot(a), v[2].dot(a));
+            let tmin = p0.min(p1).min(p2);
+            let tmax = p0.max(p1).max(p2);
+            let r = shape.radius_along(a);
+            let s = d.dot(a);
+            // Penetration at t = 0 if overlapping: push along -a by (r - tmin) or along +a by (tmax + r).
+            let (o_pos, o_neg) = (r - tmin, tmax + r);
+            if o_pos < o_neg {
+                if o_pos < min_pen {
+                    min_pen = o_pos;
+                    pen_n = -a;
+                }
+            } else if o_neg < min_pen {
+                min_pen = o_neg;
+                pen_n = a;
+            }
+            if s.abs() < 1e-9 {
+                return tmin <= r && tmax >= -r;
+            }
+            let t1 = (tmin - r) / s;
+            let t2 = (tmax + r) / s;
+            let (te, tx) = if t1 < t2 { (t1, t2) } else { (t2, t1) };
+            if te > enter {
+                enter = te;
+                enter_n = if s > 0.0 { -a } else { a };
+            }
+            exit = exit.min(tx);
+            // `enter` only grows along the axes: beyond `limit` now means beyond it at the end (and then `t = enter > limit >= 0`).
+            enter <= exit && enter <= 1.0 && exit >= 0.0 && enter <= limit
+        };
+    
+        if !axis(n) {
+            return None;
+        }
+        for b in faces {
+            if !axis(*b) {
+                return None;
+            }
+        }
+        for ed in &edges {
+            for b in sedges {
+                if !axis(ed.cross(*b)) {
+                    return None;
+                }
+            }
+            if !axis(n.cross(*ed)) {
+                return None;
+            }
+        }
+        if enter > exit || enter > 1.0 || exit < 0.0 {
+            return None;
+        }
+        if enter < 0.0 {
+            // Overlapping at the start. Moving out along the push-out direction is allowed.
+            if d.dot(pen_n) > 0.0 {
+                return None;
+            }
+            return Some(TriHit { t: 0.0, normal: pen_n, start_solid: true, depth: min_pen.max(0.0) });
+        }
+        Some(TriHit { t: enter, normal: enter_n, start_solid: false, depth: 0.0 })
+    }
+
+    /// Precomputing the normalised face axes and their widths changes no result, bit for bit (hit, miss, time, normal, depth).
+    #[test]
+    fn precomputed_face_axes_match_the_previous_test() {
+        let mut seed = 5u64;
+        let (mut hits, mut misses) = (0, 0);
+        for i in 0..200_000 {
+            let mut p = |s: &mut u64, k: f32| Vec3::new((rnd(s) - 0.5) * k, (rnd(s) - 0.5) * k, (rnd(s) - 0.5) * k);
+            let tri = if i % 7 == 0 {
+                // A floor-like triangle the shape rests on, the case most of the game's traces meet.
+                let z = (rnd(&mut seed) - 0.5) * 60.0;
+                [Vec3::new(-300.0, -300.0, z), Vec3::new(300.0, -250.0, z + (rnd(&mut seed) - 0.5) * 8.0), Vec3::new(0.0, 320.0, z)]
+            } else {
+                [p(&mut seed, 400.0), p(&mut seed, 400.0), p(&mut seed, 400.0)]
+            };
+            let c = p(&mut seed, 200.0);
+            let d = if i % 3 == 0 { p(&mut seed, 20.0) } else if i % 3 == 1 { Vec3::new((rnd(&mut seed) - 0.5) * 120.0, (rnd(&mut seed) - 0.5) * 120.0, -(rnd(&mut seed) * 300.0)) } else { p(&mut seed, 600.0) };
+            let shape = match i % 4 {
+                0 => Shape::POINT,
+                1 => Shape::Box(Vec3::new(10.0 + rnd(&mut seed) * 30.0, 10.0 + rnd(&mut seed) * 30.0, 20.0 + rnd(&mut seed) * 40.0)),
+                _ => Shape::Cylinder { radius: 10.0 + rnd(&mut seed) * 30.0, half_height: 20.0 + rnd(&mut seed) * 60.0 },
+            };
+            let (faces, sedges) = shape.features();
+            let face_r = shape.face_radii(faces);
+            let raw = raw_faces(&shape);
+            let limit = if i % 5 == 0 { rnd(&mut seed) } else { f32::INFINITY };
+            let key = |h: &Option<TriHit>| h.map(|h| (h.t.to_bits(), h.normal.to_array().map(f32::to_bits), h.start_solid, h.depth.to_bits()));
+            for prefilter in [true, false] {
+                let new = sweep_core(c, &shape, faces, &face_r, sedges, d, &tri, prefilter, limit);
+                let old = sweep_ref(c, &shape, &raw, sedges, d, &tri, prefilter, limit);
+                assert_eq!(key(&new), key(&old), "differs for {shape:?} c {c} d {d} tri {tri:?} prefilter {prefilter} limit {limit}");
+                hits += new.is_some() as u32;
+                misses += new.is_none() as u32;
+            }
+        }
+        assert!(hits > 5000 && misses > 5000, "the test must cover both outcomes ({hits} hits, {misses} misses)");
     }
 
     fn floor() -> [Vec3; 3] {

@@ -391,11 +391,12 @@ impl World {
         let d = end - start;
         let ext = shape.extent();
         let (faces, sedges) = shape.features();
+        let face_r = shape.face_radii(faces);
         let mut best: Option<Hit> = None;
         // Index of the triangle `best` came from (terrain cells: `u32::MAX`, after every world triangle).
         let mut best_idx = u32::MAX;
         let consider = |idx: u32, tri: &[Vec3; 3], src: Source, mat: u32, best: &mut Option<Hit>, best_idx: &mut u32| {
-            if let Some(h) = sweep_impl(start, shape, &faces, &sedges, d, tri, best.as_ref().map_or(f32::INFINITY, |b| b.t)) {
+            if let Some(h) = sweep_impl(start, shape, faces, &face_r, sedges, d, tri, best.as_ref().map_or(f32::INFINITY, |b| b.t)) {
                 // The nearest contact; at the same time a start-solid one wins (the deeper first), and then the lower triangle index,
                 // so that the answer does not depend on the order the tree reports triangles in.
                 let better = match best {

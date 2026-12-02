@@ -59,10 +59,11 @@ impl TriMesh {
             return None;
         }
         let (faces, sedges) = shape.features();
+        let face_r = shape.face_radii(faces);
         let mut best: Option<MeshHit> = None;
         let mut best_idx = u32::MAX;
         self.bvh.get_or_init(|| Bvh::build(&self.tris)).query(&qb, |i| {
-            if let Some(h) = sweep_impl(start, shape, &faces, &sedges, d, &self.tris[i as usize], best.map_or(f32::INFINITY, |b| b.t)) {
+            if let Some(h) = sweep_impl(start, shape, faces, &face_r, sedges, d, &self.tris[i as usize], best.map_or(f32::INFINITY, |b| b.t)) {
                 // As in `World::trace`: the nearest contact, then start-solid (deeper first), then the lower triangle index.
                 let better = match best {
                     None => true,
