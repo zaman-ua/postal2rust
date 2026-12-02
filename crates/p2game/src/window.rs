@@ -623,6 +623,8 @@ fn load_scene(
         return; // wait for the GL context (created in PreUpdate once the window exists)
     }
     sim.reload = false;
+    // Before any skin or prop texture is read (the dynamic-mesh baker runs ahead on its own thread): p2gles takes DXT as it is.
+    p2anim::rig::set_bc_passthrough(crate::gles::enabled() && std::env::var_os("P2GAME_DYN_BC_OFF").is_none());
     snap.before = Some(existing.iter().collect());
     let gpu_bc = bc.as_ref().is_some_and(|s| s.0.contains(CompressedImageFormats::BC));
     println!("render: gpu_bc {gpu_bc}");

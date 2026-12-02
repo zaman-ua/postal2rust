@@ -7,6 +7,17 @@ use glow::HasContext;
 use p2scene::scene::{Blend, MeshData, PixelFormat, SceneData};
 use std::collections::HashMap;
 
+/// Anisotropic filtering level for mip-mapped textures: `P2GLES_ANISO=N` (default 4; 0 or 1 = off). On the Mali-G31 board 4x costs
+/// nothing measurable (pilot walk p50 34.2 against 34.3 ms without) and keeps ground and walls sharp at a slant; 8x was no better.
+fn aniso_level() -> Option<f32> {
+    static A: std::sync::OnceLock<Option<f32>> = std::sync::OnceLock::new();
+    *A.get_or_init(|| {
+        let v = std::env::var("P2GLES_ANISO").ok().and_then(|v| v.trim().parse::<f32>().ok()).unwrap_or(4.0);
+        (v > 1.0).then_some(v)
+    })
+}
+
+
 const NONE: u32 = u32::MAX;
 
 #[repr(C)]
@@ -206,7 +217,7 @@ pub(crate) unsafe fn upload_bc(gl: &glow::Context, w: u32, h: u32, fmt: PixelFor
         gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAX_LEVEL, n - 1);
         gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MIN_FILTER, if n > 1 { glow::LINEAR_MIPMAP_LINEAR } else { glow::LINEAR } as i32);
         if n > 1
-            && let Some(a) = std::env::var("P2GLES_ANISO").ok().and_then(|v| v.parse::<f32>().ok()).filter(|_| aniso)
+            && let Some(a) = aniso_level().filter(|_| aniso)
         {
             gl.tex_parameter_f32(glow::TEXTURE_2D, 0x84FE, a);
         }
@@ -253,9 +264,8 @@ pub(crate) unsafe fn upload_tex(gl: &glow::Context, w: u32, h: u32, mips: &[&[u8
         } else {
             gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MIN_FILTER, glow::LINEAR as i32);
         }
-        // Anisotropic filtering costs up to 8 texture fetches per pixel: opt-in (P2GLES_ANISO=N).
         if (n > 1 || gen_mips)
-            && let Some(a) = std::env::var("P2GLES_ANISO").ok().and_then(|v| v.parse::<f32>().ok()).filter(|_| aniso)
+            && let Some(a) = aniso_level().filter(|_| aniso)
         {
             gl.tex_parameter_f32(glow::TEXTURE_2D, 0x84FE, a); // TEXTURE_MAX_ANISOTROPY_EXT
         }

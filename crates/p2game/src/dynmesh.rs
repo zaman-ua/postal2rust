@@ -10,7 +10,7 @@
 use bevy::asset::RenderAssetUsages;
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
-use p2anim::rig::{c_mat, make_image, to_bevy};
+use p2anim::rig::{c_mat, texture_image, to_bevy};
 use p2game::host::{actor_world, resolve_path};
 use std::collections::{HashMap, HashSet};
 
@@ -237,28 +237,7 @@ impl DynMeshTracker {
             let tex = read_texture(&t.pkg, t.export).ok()?;
             // Shader Opacity texture (window glass): its alpha replaces the diffuse's.
             let op = opacity.and_then(|o| read_texture(&o.pkg, o.export).ok()?.decode_rgba(0).ok());
-            let (w, h) = (tex.mips.first()?.width, tex.mips.first()?.height);
-            let mut data = Vec::new();
-            let mut levels = 0u32;
-            let (mut ew, mut eh) = (w, h);
-            for level in 0..tex.mips.len() {
-                let m = &tex.mips[level];
-                if m.width != ew || m.height != eh {
-                    break;
-                }
-                let Ok((_, _, mut px)) = tex.decode_rgba(level) else { break };
-                if let Some((sw, sh, src)) = &op {
-                    upkg::texture::merge_alpha(&mut px, ew, eh, src, *sw, *sh);
-                }
-                data.extend_from_slice(&px);
-                levels += 1;
-                if ew == 1 && eh == 1 {
-                    break;
-                }
-                ew = (ew / 2).max(1);
-                eh = (eh / 2).max(1);
-            }
-            (levels > 0).then(|| images.add(make_image(w, h, levels, data)))
+            texture_image(&tex, op.as_ref()).map(|img| images.add(img))
         });
         self.textures.insert(key, h.clone());
         h

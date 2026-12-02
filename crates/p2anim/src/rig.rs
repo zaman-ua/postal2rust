@@ -329,29 +329,9 @@ impl RigCache {
         }
         let h = lib.material_texture(mat).and_then(|mi| mi.texture).and_then(|t| {
             let tex = read_texture(&t.pkg, t.export).ok()?;
-            let (w, h) = (tex.mips.first()?.width, tex.mips.first()?.height);
-            let mut data = Vec::new();
-            let mut levels = 0u32;
-            let (mut ew, mut eh) = (w, h);
-            for level in 0..tex.mips.len() {
-                let m = &tex.mips[level];
-                if m.width != ew || m.height != eh {
-                    break;
-                }
-                let Ok((_, _, px)) = tex.decode_rgba(level) else { break };
-                data.extend_from_slice(&px);
-                levels += 1;
-                if ew == 1 && eh == 1 {
-                    break;
-                }
-                ew = (ew / 2).max(1);
-                eh = (eh / 2).max(1);
-            }
-            if levels == 0 {
-                return None;
-            }
+            let img = texture_image(&tex, None)?;
             self.stats.textures += 1;
-            Some(images.add(make_image(w, h, levels, data)))
+            Some(images.add(img))
         });
         self.textures.insert(key, h.clone());
         h
@@ -599,6 +579,72 @@ pub fn make_image(w: u32, h: u32, levels: u32, px: Vec<u8>) -> Image {
     sampler.set_anisotropic_filter(16);
     img.sampler = ImageSampler::Descriptor(sampler);
     img
+}
+
+static BC_PASSTHROUGH: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Lets block-compressed (DXT) skins and prop textures go to the renderer as they are, which then keeps them compressed on the
+/// GPU: 4-8x less to upload (a 512x512 skin took ~10 ms of the GL thread as RGBA8 and a quarter of that compressed), to hold and to
+/// fetch. Only for renderers that take BC data (the `P2GAME_GLES` host); otherwise everything is decoded to RGBA8.
+pub fn set_bc_passthrough(on: bool) {
+    BC_PASSTHROUGH.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The GPU image of a package texture: its block-compressed mips untouched when allowed (and no opacity texture has to be merged
+/// into the alpha), else every mip decoded to RGBA8.
+pub fn texture_image(tex: &upkg::texture::Texture<'_>, opacity: Option<&(u32, u32, Vec<u8>)>) -> Option<Image> {
+    use upkg::texture::TexFormat;
+    let (w, h) = (tex.mips.first()?.width, tex.mips.first()?.height);
+    let bc = match tex.format {
+        TexFormat::Dxt1 => Some(TextureFormat::Bc1RgbaUnormSrgb),
+        TexFormat::Dxt3 => Some(TextureFormat::Bc2RgbaUnormSrgb),
+        TexFormat::Dxt5 => Some(TextureFormat::Bc3RgbaUnormSrgb),
+        _ => None,
+    };
+    if let (true, None, Some(format), true) = (BC_PASSTHROUGH.load(std::sync::atomic::Ordering::Relaxed), opacity, bc, w % 4 == 0 && h % 4 == 0 && w > 0) {
+        let mut data = Vec::new();
+        let mut levels = 0u32;
+        let (mut ew, mut eh) = (w, h);
+        for m in &tex.mips {
+            let need = tex.format.data_size(ew, eh).unwrap_or(usize::MAX);
+            if m.width != ew || m.height != eh || m.data.len() < need {
+                break;
+            }
+            data.extend_from_slice(&m.data[..need]);
+            levels += 1;
+            if ew == 1 && eh == 1 {
+                break;
+            }
+            ew = (ew / 2).max(1);
+            eh = (eh / 2).max(1);
+        }
+        if levels > 0 {
+            let mut img = make_image(w, h, levels, data);
+            img.texture_descriptor.format = format;
+            return Some(img);
+        }
+    }
+    let mut data = Vec::new();
+    let mut levels = 0u32;
+    let (mut ew, mut eh) = (w, h);
+    for level in 0..tex.mips.len() {
+        let m = &tex.mips[level];
+        if m.width != ew || m.height != eh {
+            break;
+        }
+        let Ok((_, _, mut px)) = tex.decode_rgba(level) else { break };
+        if let Some((sw, sh, src)) = opacity {
+            upkg::texture::merge_alpha(&mut px, ew, eh, src, *sw, *sh);
+        }
+        data.extend_from_slice(&px);
+        levels += 1;
+        if ew == 1 && eh == 1 {
+            break;
+        }
+        ew = (ew / 2).max(1);
+        eh = (eh / 2).max(1);
+    }
+    (levels > 0).then(|| make_image(w, h, levels, data))
 }
 
 /// Resolves "Package.Name" to an object, for command-line overrides.
