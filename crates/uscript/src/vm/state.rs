@@ -163,6 +163,15 @@ impl Vm {
 
     /// The `auto state` of a class (most derived first).
     pub fn auto_state(&mut self, class: ClassId) -> Option<FieldId> {
+        if let Some(r) = self.auto_states.get(&class) {
+            return *r;
+        }
+        let found = self.find_auto_state(class);
+        self.auto_states.insert(class, found);
+        found
+    }
+
+    fn find_auto_state(&mut self, class: ClassId) -> Option<FieldId> {
         let mut c = Some(class);
         while let Some(ci) = c {
             let f = self.classes[ci].field;

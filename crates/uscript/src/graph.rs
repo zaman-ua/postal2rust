@@ -74,6 +74,26 @@ impl ScriptPackage {
         let Some(s) = o.struct_data() else { return out };
         let mut cur = s.children;
         while let ObjRef::Export(i) = cur {
+            // A list longer than the package has objects can only be a cycle: take the checking walk instead.
+            if out.len() > self.objects.len() {
+                return self.children_checked(owner);
+            }
+            out.push(i);
+            cur = match &self.objects[i] {
+                Some(o) => o.next(),
+                None => ObjRef::Null,
+            };
+        }
+        out
+    }
+
+    /// [`Self::children`] that stops at the first repeated child (quadratic; only for damaged packages with a cyclic list).
+    fn children_checked(&self, owner: usize) -> Vec<usize> {
+        let mut out = Vec::new();
+        let Some(Some(o)) = self.objects.get(owner) else { return out };
+        let Some(s) = o.struct_data() else { return out };
+        let mut cur = s.children;
+        while let ObjRef::Export(i) = cur {
             if out.len() > 100_000 || out.contains(&i) {
                 break;
             }

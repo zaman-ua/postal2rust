@@ -775,6 +775,8 @@ pub struct Vm {
     func_lookup: FastMap<(ClassId, u64), Option<FieldId>>,
     state_lookup: FastMap<(FieldId, u64), Option<FieldId>>,
     state_by_name: FastMap<(ClassId, u64), Option<FieldId>>,
+    /// `auto_state` per class (a class's states never change once loaded).
+    auto_states: FastMap<ClassId, Option<FieldId>>,
     resolve_cache: FastMap<(usize, i32), Option<FieldId>>,
     /// Class-typed default values waiting for their class to be loaded.
     pending_class_defaults: Vec<(ClassId, usize, Vec<DefSeg>, FieldId)>,
@@ -875,6 +877,7 @@ impl Vm {
             func_lookup: FastMap::default(),
             state_lookup: FastMap::default(),
             state_by_name: FastMap::default(),
+            auto_states: FastMap::default(),
             resolve_cache: FastMap::default(),
             pending_class_defaults: Vec::new(),
             pending_class_subobjects: Vec::new(),
