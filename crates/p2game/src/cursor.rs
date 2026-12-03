@@ -8,6 +8,7 @@
 //!   [`p2game::host::quit_requested`]; this closes the app (window, audio, process).
 
 use crate::ui::UiInput;
+use crate::draw::testhooks::automated_input;
 use bevy::prelude::*;
 use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow};
 
@@ -52,17 +53,8 @@ fn release_os_clip() {
     }
 }
 
-/// Scripted/automated runs drive input themselves; never grab the user's real mouse there
-/// (`P2GAME_GRAB=1` forces the lock on for tests of the lock itself).
-fn automated() -> bool {
-    if std::env::var_os("P2GAME_GRAB").is_some() {
-        return false;
-    }
-    ["P2GAME_NO_GRAB", "P2GAME_EXEC", "P2GAME_PILOT", "P2GAME_REAL", "P2GAME_HOLD", "P2GAME_SHOTS", "P2GAME_EXIT", "P2GAME_DEMO_GOTO", "P2GAME_DEMO_LOOK"].iter().any(|v| std::env::var_os(v).is_some())
-}
-
 fn cursor_lock(ui: Option<Res<UiInput>>, dev: Option<Res<crate::devmenu::DevState>>, mut windows: Query<(&Window, &mut CursorOptions), With<PrimaryWindow>>, mut auto: Local<Option<bool>>) {
-    let auto = *auto.get_or_insert_with(automated);
+    let auto = *auto.get_or_insert_with(automated_input);
     let Ok((win, mut cur)) = windows.single_mut() else { return };
     let dev_open = dev.is_some_and(|d| d.open || d.editor);
     let look = ui.is_some_and(|u| u.game_look && !u.captured);

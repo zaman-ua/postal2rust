@@ -15,7 +15,7 @@ use crate::draw::hud::DirectHud;
 use crate::draw::pilot::{Pilot, PilotInput};
 use crate::draw::report::{add_sys_time, FrameReport};
 use crate::draw::stats::{top_down, FrameStats};
-use crate::draw::testhooks::TestHooks;
+use crate::draw::testhooks::{automated_input, TestHooks, TimedRun};
 use crate::draw::video::{self, FrameLimiter};
 use crate::session;
 use crate::Args;
@@ -119,6 +119,9 @@ pub(super) struct App {
     grabbed: bool,
     shots: Shots,
     hooks: TestHooks,
+    timed: TimedRun,
+    /// A scripted run: the user's mouse is never grabbed.
+    automated: bool,
     /// `P2GAME_PILOT`, and the input it made this frame.
     pilot: Option<Pilot>,
     piloted: Vec<PilotInput>,
@@ -171,6 +174,8 @@ impl App {
             grabbed: false,
             shots: Shots { screenshot: shot, ..Shots::default() },
             hooks: TestHooks::default(),
+            timed: TimedRun::from_args(),
+            automated: automated_input(),
             pilot,
             piloted: Vec::new(),
             view_npc,
@@ -260,7 +265,13 @@ impl App {
         p2game::viewport::set_size(w, h);
         let hooked = self.hooks.run(&mut self.game);
         self.shots.queued.extend(hooked.shots);
-        if hooked.exit {
+        let timed_out = self.timed.run(&self.game, self.started.elapsed().as_secs_f32());
+        // `quit` / `exit` from the menus or the console.
+        let quit = p2game::host::quit_requested();
+        if quit && !events.exiting() {
+            println!("quit: exit requested by script, closing");
+        }
+        if hooked.exit || timed_out || quit {
             events.exit();
         }
         let ui = Instant::now();
@@ -270,17 +281,20 @@ impl App {
         if let Some((x, y)) = out.mouse_warp {
             let _ = screen.window.set_cursor_position(winit::dpi::PhysicalPosition::new(x, y));
         }
-        if out.game_look != self.grabbed {
-            self.grabbed = out.game_look;
+        // While the focused window's game owns the mouse (first-person look) the cursor is locked
+        // and hidden; menus, the console and losing focus release it.
+        let grab = !self.automated && screen.window.has_focus() && out.game_look && !out.captured;
+        if grab != self.grabbed {
+            self.grabbed = grab;
             let window = &screen.window;
-            if self.grabbed {
+            if grab {
                 if window.set_cursor_grab(CursorGrabMode::Locked).is_err() {
                     let _ = window.set_cursor_grab(CursorGrabMode::Confined);
                 }
             } else {
                 let _ = window.set_cursor_grab(CursorGrabMode::None);
             }
-            window.set_cursor_visible(false);
+            window.set_cursor_visible(!grab);
         }
         draw_scene_titles(w as i32, h as i32);
         add_sys_time("ui_frame", ui.elapsed().as_secs_f64() * 1000.0);

@@ -15,6 +15,51 @@ thread_local! {
     static TRACK_FROM: std::cell::Cell<usize> = const { std::cell::Cell::new(usize::MAX) };
 }
 
+/// Scripted/automated runs drive input themselves; never grab the user's real mouse there
+/// (`P2GAME_GRAB=1` forces the lock on for tests of the lock itself).
+pub(crate) fn automated_input() -> bool {
+    if std::env::var_os("P2GAME_GRAB").is_some() {
+        return false;
+    }
+    ["P2GAME_NO_GRAB", "P2GAME_EXEC", "P2GAME_PILOT", "P2GAME_REAL", "P2GAME_HOLD", "P2GAME_SHOTS", "P2GAME_EXIT", "P2GAME_DEMO_GOTO", "P2GAME_DEMO_LOOK"].iter().any(|v| std::env::var_os(v).is_some())
+}
+
+/// The timed options of a run: `--travel-after SECS URL[,URL2,...]` requests a level change every
+/// SECS seconds, through the list in order (load/travel stress and leak test); `--profile-secs N`
+/// ends the run after N seconds (the frame reports come every 5 s).
+pub(crate) struct TimedRun {
+    every: f32,
+    travels: Vec<String>,
+    /// Travels requested so far.
+    travelled: usize,
+    length: Option<f32>,
+}
+
+impl TimedRun {
+    pub(crate) fn from_args() -> TimedRun {
+        let args: Vec<String> = std::env::args().collect();
+        let after = |name: &str, n: usize| args.iter().position(|a| a == name).and_then(|i| args.get(i + n));
+        let every = after("--travel-after", 1).and_then(|s| s.parse::<f32>().ok());
+        let travels = match (every, after("--travel-after", 2)) {
+            (Some(_), Some(urls)) => urls.split(',').filter(|s| !s.is_empty()).map(str::to_string).collect(),
+            _ => Vec::new(),
+        };
+        TimedRun { every: every.unwrap_or(0.0), travels, travelled: 0, length: after("--profile-secs", 1).and_then(|s| s.parse().ok()) }
+    }
+
+    /// Call once per frame with the seconds the window has been running: requests the travel that
+    /// is due and returns true when the run is over.
+    pub(crate) fn run(&mut self, game: &Game, elapsed: f32) -> bool {
+        if let Some(url) = self.travels.get(self.travelled)
+            && elapsed > self.every * (self.travelled + 1) as f32
+        {
+            *game.host.pending_travel.borrow_mut() = Some(url.clone());
+            self.travelled += 1;
+        }
+        self.length.is_some_and(|l| elapsed > l)
+    }
+}
+
 /// What the hooks ask of the window this frame.
 #[derive(Default)]
 pub(crate) struct Wanted {

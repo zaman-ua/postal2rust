@@ -13,6 +13,7 @@
 use crate::Args;
 use crate::draw::movers::{map_placement, Follow};
 use crate::draw::report::{add_sys_time, FrameReport};
+use crate::draw::testhooks::TimedRun;
 use bevy::image::{CompressedImageFormatSupport, CompressedImageFormats};
 use bevy::input::mouse::AccumulatedMouseMotion;
 use bevy::math::{Affine3A, Mat3, Vec3};
@@ -105,8 +106,6 @@ pub(crate) struct FlyCam {
 struct Frames {
     n: u32,
     start: Option<std::time::Instant>,
-    /// Travels requested by `--travel-after`.
-    travels: u32,
     report: FrameReport,
 }
 
@@ -1133,31 +1132,9 @@ fn report(
     }
 }
 
-fn capture(mut commands: Commands, args: Res<WinArgs>, mut fr: ResMut<Frames>, mut exit: MessageWriter<AppExit>, time: Res<Time>, sim: NonSend<Sim>, mut travelled: Local<bool>) {
-    // `--travel-after SECS URL[,URL2,...]`: requests a level change every SECS seconds, through
-    // the list in order (load/travel stress and leak test).
-    if !*travelled {
-        let a: Vec<String> = std::env::args().collect();
-        *travelled = true;
-        if let Some(i) = a.iter().position(|x| x == "--travel-after") {
-            if let (Some(secs), Some(urls)) = (a.get(i + 1).and_then(|s| s.parse::<f32>().ok()), a.get(i + 2)) {
-                let urls: Vec<&str> = urls.split(',').filter(|s| !s.is_empty()).collect();
-                let k = fr.travels as usize;
-                if k < urls.len() {
-                    *travelled = false;
-                    if time.elapsed_secs() > secs * (k + 1) as f32 {
-                        fr.travels += 1;
-                        sim.request_travel(urls[k]);
-                    }
-                }
-            }
-        }
-    }
-    // `--profile-secs N`: run N seconds (frame-time reports every 5 s), then quit.
-    if let Some(secs) = std::env::args().skip_while(|a| a != "--profile-secs").nth(1).and_then(|s| s.parse::<f32>().ok()) {
-        if time.elapsed_secs() > secs {
-            exit.write(AppExit::Success);
-        }
+fn capture(mut commands: Commands, args: Res<WinArgs>, mut fr: ResMut<Frames>, mut exit: MessageWriter<AppExit>, time: Res<Time>, sim: NonSend<Sim>, mut timed: Local<Option<TimedRun>>) {
+    if timed.get_or_insert_with(TimedRun::from_args).run(&sim.game, time.elapsed_secs()) {
+        exit.write(AppExit::Success);
     }
     let Some(path) = &args.screenshot else { return };
     fr.n += 1;
