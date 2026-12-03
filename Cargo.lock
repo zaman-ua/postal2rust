@@ -4215,6 +4215,7 @@ dependencies = [
  "p2nav",
  "p2physics",
  "p2save",
+ "p2scene",
  "p2sound",
  "p2view",
  "raw-window-handle",

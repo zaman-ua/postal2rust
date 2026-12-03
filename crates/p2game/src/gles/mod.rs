@@ -9,7 +9,6 @@
 //!
 //! - [`bake`]: which level geometry goes into the static world buffers, and when;
 //! - [`collect`]: the ECS read into p2gles draw lists (cameras, meshes, particles);
-//! - [`hud`]: the HUD and menus straight from the canvas queue;
 //! - [`assets`]: which Bevy meshes and images have GPU copies;
 //! - [`frame`]: the per-frame system that ties them together;
 //! - [`p2gles::bridge`]: the GL side (frame protocol, render thread, lower-resolution 3D);
@@ -19,11 +18,9 @@ mod assets;
 mod bake;
 mod collect;
 mod frame;
-pub(crate) mod hud;
 mod view;
 
 pub(crate) use bake::{bake_world, classify_baked, queue_bake, LevelBake};
-pub(crate) use hud::direct as hud_direct;
 pub(crate) use view::{fog_end, projection, View};
 
 use bevy::prelude::*;
@@ -34,6 +31,12 @@ use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 use std::collections::HashSet;
 
 
+/// Whether the HUD takes the direct route (the default with p2gles).
+pub(crate) fn hud_direct() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| enabled() && std::env::var_os("P2GAME_GLES_HUD_BEVY").is_none())
+}
+
 pub fn enabled() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("P2GAME_GLES").is_some_and(|v| v != "0"))
@@ -43,8 +46,8 @@ pub fn enabled() -> bool {
 pub struct Gles {
     link: backend::Link,
     assets: assets::Resident,
-    stats: frame::FrameStats,
-    hud: hud::DirectHud,
+    stats: crate::draw::stats::FrameStats,
+    hud: crate::draw::hud::DirectHud,
     /// Screenshot entities waiting for the frame being drawn.
     capturing: Vec<Entity>,
     /// Frames held back in a row while a level's world waits to be baked.

@@ -1,72 +1,20 @@
 //! The per-frame system: collect from the ECS and hand the frame to the backend.
 
-use super::backend::{CameraFrame, Cmd, Done, Drawn, Frame};
+use super::backend::{CameraFrame, Cmd, Done, Frame};
 use super::bake::PendingBake;
 use super::collect::{Cameras, Hud, Pass, SceneMeshes};
 use super::Gles;
 use bevy::prelude::*;
 use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured};
 use bevy::window::PrimaryWindow;
-use std::time::{Duration, Instant};
-
-/// Timing report, printed every 5 s.
-pub(super) struct FrameStats {
-    frames: u64,
-    window_start: Instant,
-    window_frames: u32,
-    collect: Duration,
-    wait: Duration,
-    render: Duration,
-    drawn: Drawn,
-}
-
-impl Default for FrameStats {
-    fn default() -> Self {
-        FrameStats { frames: 0, window_start: Instant::now(), window_frames: 0, collect: Duration::ZERO, wait: Duration::ZERO, render: Duration::ZERO, drawn: Drawn::default() }
-    }
-}
-
-impl FrameStats {
-    fn record(&mut self, collect: Duration, wait: Duration, threaded: bool) {
-        self.frames += 1;
-        self.window_frames += 1;
-        self.collect += collect;
-        self.wait += wait;
-        let elapsed = self.window_start.elapsed();
-        if elapsed.as_secs() < 5 {
-            return;
-        }
-        let frames = self.window_frames as f64;
-        let per_frame = |d: Duration| d.as_secs_f64() * 1000.0 / frames;
-        let ms = per_frame(elapsed);
-        let wait = if threaded { format!(", main thread waited {:.2} ms for it", per_frame(self.wait)) } else { String::new() };
-        println!(
-            "gles: {ms:.1} ms/frame ({:.0} fps), {} draws, {} tris (behind walls: {} chunks, {} meshes); ECS collect {:.2} ms, GL draw+swap {:.2} ms{wait} (per frame); detail given up {:.2}",
-            1000.0 / ms,
-            self.drawn.draws,
-            self.drawn.tris,
-            self.drawn.hidden.0,
-            self.drawn.hidden.1,
-            per_frame(self.collect),
-            per_frame(self.render),
-            p2gles::adapt::pressure()
-        );
-        self.window_start = Instant::now();
-        self.window_frames = 0;
-        self.collect = Duration::ZERO;
-        self.wait = Duration::ZERO;
-        self.render = Duration::ZERO;
-    }
-}
+use std::time::Instant;
 
 impl Gles {
     /// Takes in the answer to a drawn frame.
     fn finished(&mut self, done: Done, commands: &mut Commands) {
-        self.stats.render += done.busy;
-        self.stats.drawn = done.drawn;
+        self.stats.drawn(&done);
         let Some((width, height, pixels)) = done.capture else { return };
-        // Rows come bottom-up.
-        let flipped = pixels.chunks_exact((width * 4) as usize).rev().flatten().copied().collect();
+        let flipped = crate::draw::stats::top_down(&pixels, width);
         let image = Image::new(
             bevy::render::render_resource::Extent3d { width, height, depth_or_array_layers: 1 },
             bevy::render::render_resource::TextureDimension::D2,
@@ -117,7 +65,7 @@ pub(super) fn draw_frame(
     let mut passes: Vec<Pass> = cams.iter().map(|_| Pass::default()).collect();
     scene.collect_meshes(&cams, gles, &meshes, &images, &mut passes, window.physical_height() as f32);
     scene.collect_particles(&cams, gles, &meshes, &images, &mut passes);
-    let canvas = if super::hud_direct() { gles.direct_hud(&mut hud.canvas.0, &hud.assets.db) } else { hud.collect(gles, &meshes, &images) };
+    let canvas = if super::hud_direct() { gles.hud.draws(&mut gles.link, &mut hud.canvas.0, &hud.assets.db) } else { hud.collect(gles, &meshes, &images) };
     let lighting = cameras.lighting();
     let collected = start.elapsed();
 

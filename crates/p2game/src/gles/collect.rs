@@ -12,7 +12,7 @@ use bevy::mesh::skinning::{SkinnedMesh, SkinnedMeshInverseBindposes};
 use bevy::prelude::*;
 use bevy::sprite_render::MeshMaterial2d;
 use p2canvas::render::CanvasMaterial;
-use p2gles::dynamic::{Blend, CanvasBlend, CanvasDraw, Draw, Env, Light, ParticleDraw};
+use p2gles::dynamic::{Blend, CanvasDraw, Draw, Env, Light, ParticleDraw};
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -330,7 +330,7 @@ impl SceneMeshes<'_, '_> {
     }
 }
 
-/// HUD and menus: p2canvas batches, either straight from the canvas queue ([`super::hud`]) or
+/// HUD and menus: p2canvas batches, either straight from the canvas queue ([`crate::draw::hud`]) or
 /// from the Bevy meshes p2canvas made of it (`P2GAME_GLES_HUD_BEVY=1`).
 #[derive(SystemParam)]
 pub(super) struct Hud<'w, 's> {
@@ -361,34 +361,8 @@ impl Hud<'_, '_> {
                     let handle = handle.as_ref()?;
                     gles.upload_image(handle.id(), images.get(handle)?).then(|| aid(handle.id()))
                 });
-                Some(canvas_draw(aid(mesh2d.0.id()), textures, &material.uniform_data, material.blend))
+                Some(crate::draw::hud::canvas_draw(aid(mesh2d.0.id()), textures, &material.uniform_data, material.blend))
             })
             .collect()
-    }
-}
-
-pub(super) fn canvas_draw(mesh: u64, tex: [Option<u64>; 3], d: &p2canvas::batch::CanvasUniformData, blend: p2canvas::eval::Blend) -> CanvasDraw {
-    use p2canvas::eval::Blend as B;
-    CanvasDraw {
-        mesh,
-        tex,
-        tint: d.tint,
-        slot_color: d.slot_colors,
-        xu: d.xforms.map(|x| [x.m[0], x.m[1], x.t[0], 0.0]),
-        xv: d.xforms.map(|x| [x.m[2], x.m[3], x.t[1], 0.0]),
-        kinds: d.kinds.map(|k| k as i32),
-        ops: d.ops.map(|o| o as i32),
-        modulate: d.modulate,
-        alpha_test: d.alpha_test,
-        blend: match blend {
-            B::Opaque => CanvasBlend::Opaque,
-            B::Alpha => CanvasBlend::Alpha,
-            B::Translucent => CanvasBlend::Translucent,
-            B::Modulate => CanvasBlend::Modulate,
-            B::AlphaModulate => CanvasBlend::AlphaModulate,
-            B::Darken => CanvasBlend::Darken,
-            B::Brighten => CanvasBlend::Brighten,
-            B::Invisible => CanvasBlend::Invisible,
-        },
     }
 }

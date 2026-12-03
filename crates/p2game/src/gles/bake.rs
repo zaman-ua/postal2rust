@@ -81,7 +81,7 @@ pub(crate) fn bake_world(mut commands: Commands, mut sim: NonSendMut<Sim>, pendi
     let Some(PendingBake { level, .. }) = pending.take() else { return };
     let vm = &sim.game.world.vm;
     let flag = |o: ObjId, name: &str| vm.get_prop(o, name).is_some_and(|v| v.as_bool());
-    let keep = |export: usize| !level.movers.contains(&export) && level.by_export.get(&export).is_some_and(|&o| !vm.objects[o].deleted && flag(o, "bStatic") && !flag(o, "bHidden"));
+    let keep = |export: usize| !level.movers.contains(&export) && level.by_export.get(&export).is_some_and(|&o| crate::draw::level::stays_baked(vm, o));
     let skip: HashSet<usize> = level.data.instances.iter().map(|i| i.export).filter(|&e| !keep(e)).collect();
     if std::env::var_os("P2GAME_BAKE_REPORT").is_some() {
         // Why each static mesh stays a dynamic entity: (class, mover, deleted, bStatic, bHidden) -> count.

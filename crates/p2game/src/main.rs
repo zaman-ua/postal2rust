@@ -28,6 +28,8 @@ static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 mod launch;
 mod sampler;
+#[cfg(any(feature = "legacy-bevy", feature = "native-gles"))]
+mod draw;
 #[cfg(feature = "legacy-bevy")]
 mod cinema_view;
 #[cfg(feature = "legacy-bevy")]
