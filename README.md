@@ -2,6 +2,8 @@
 
 # Postal 2 Rust · Handheld
 
+**English** · [Русский](README.ru.md)
+
 **POSTAL 2 on cheap ARM boards and handhelds, without Bevy.**<br>
 Based on [lukaisimcard/postal2rust](https://github.com/lukaisimcard/postal2rust), with its own OpenGL ES renderer and a lot of speed work.
 
