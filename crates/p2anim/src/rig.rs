@@ -17,37 +17,12 @@ use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use std::collections::HashMap;
 use std::sync::Arc;
-use upkg::ObjRef;
 use upkg::library::{Library, Obj};
-use upkg::skeletal::{SkeletalMesh, read_mesh_animation, read_skeletal_mesh};
+use upkg::skeletal::read_mesh_animation;
 use upkg::texture::read_texture;
 
-pub use crate::space::{UU_PER_M, actor_mat, c_mat, rotator_mat, to_bevy};
-
-/// Decoded mesh data needed per frame.
-pub struct RigData {
-    pub mesh: SkeletalMesh,
-    pub skeleton: Arc<Skeleton>,
-    /// Mesh space to actor space (LodMesh scale / origin / rotation).
-    pub mesh_xform: Mat4,
-}
-
-impl RigData {
-    pub fn bone(&self, name: &str) -> Option<usize> {
-        self.skeleton.bone(name)
-    }
-
-    /// Bind-pose mesh-space bone matrices.
-    pub fn bind_world(&self) -> Vec<Mat4> {
-        let s = &self.skeleton;
-        let mut w: Vec<Mat4> = Vec::with_capacity(s.len());
-        for b in 0..s.len() {
-            let l = s.ref_pose[b].mat();
-            w.push(if b == 0 || s.parents[b] == b { l } else { w[s.parents[b]] * l });
-        }
-        w
-    }
-}
+use crate::model::{self, Pixels, SkinAlpha, SkinSection, rig_model, skin_alpha, static_geometry};
+pub use crate::model::{RigData, UU_PER_M, actor_mat, c_mat, rotator_mat, set_bc_passthrough, to_bevy};
 
 /// GPU resources for one (mesh, skins) combination, shared between instances.
 pub struct RigAsset {
@@ -188,102 +163,22 @@ pub fn animate_characters(time: Res<Time>, mut chars: Query<(Entity, &mut Charac
     }
 }
 
-/// Alpha handling of a skin material as UE2 draws it: alpha-tested only when the material asks for
-/// it (Shader OB_Masked / AlphaTest, Opacity = Diffuse, a bMasked texture, or a blending wrapper),
-/// else opaque. Texture alpha alone is not coverage: xPatchTex.BaliShad (the butterfly
-/// knife) uses BaliTex's alpha (under 128 everywhere) as its SpecularityMask, so a blanket alpha
-/// test cut the whole knife away.
+/// [`skin_alpha`] as Bevy's alpha mode.
 pub fn skin_alpha_mode(lib: &Library, mat: &Obj) -> AlphaMode {
-    let Some(info) = lib.material_texture(mat) else { return AlphaMode::Mask(0.5) };
-    let tex_masked = info.texture.as_ref().and_then(|t| read_texture(&t.pkg, t.export).ok()).is_some_and(|t| t.masked);
-    // Blending wrappers keep the alpha test the rigs always used (no sorting for skinned parts).
-    if info.blended || info.masked || tex_masked {
-        AlphaMode::Mask(0.5)
-    } else {
-        AlphaMode::Opaque
+    match skin_alpha(lib, mat) {
+        SkinAlpha::Mask => AlphaMode::Mask(0.5),
+        SkinAlpha::Opaque => AlphaMode::Opaque,
     }
 }
 
-/// The skinned meshes of one level of detail, one per material that has faces: (material, mesh).
-fn lod_meshes(lod: &upkg::skeletal::LodModel) -> Vec<(usize, Mesh)> {
-    // Per-point top-4 influences.
-    let mut infl: Vec<Vec<(f32, u16)>> = vec![Vec::new(); lod.points.len()];
-    for i in &lod.influences {
-        infl[i.point as usize].push((i.weight, i.bone));
-    }
-    let (joint_idx, joint_w): (Vec<[u16; 4]>, Vec<[f32; 4]>) = infl
-        .iter_mut()
-        .map(|v| {
-            v.sort_by(|a, b| b.0.total_cmp(&a.0));
-            v.truncate(4);
-            let sum: f32 = v.iter().map(|x| x.0).sum::<f32>().max(1e-6);
-            let mut idx = [0u16; 4];
-            let mut w = [0f32; 4];
-            for (k, &(wt, b)) in v.iter().enumerate() {
-                idx[k] = b;
-                w[k] = wt / sum;
-            }
-            if v.is_empty() {
-                w[0] = 1.0;
-            }
-            (idx, w)
-        })
-        .unzip();
-
-    let pos: Vec<Vec3> = lod.points.iter().map(|&p| to_bevy(p)).collect();
-    let centroid = pos.iter().copied().sum::<Vec3>() / pos.len().max(1) as f32;
-    // The Y/Z swap mirrors the mesh, so pick the winding that makes faces point outward.
-    let mut outward = 0.0;
-    for f in &lod.faces {
-        let [a, b, cc] = f.wedges.map(|w| pos[lod.wedges[w as usize].point as usize]);
-        outward += (b - a).cross(cc - a).dot((a + b + cc) / 3.0 - centroid);
-    }
-    let flip = outward < 0.0;
-    let tri = |f: &upkg::skeletal::Face| if flip { [f.wedges[0], f.wedges[2], f.wedges[1]] } else { f.wedges };
-    let mut pnorm = vec![Vec3::ZERO; pos.len()];
-    for f in &lod.faces {
-        let [a, b, cc] = tri(f).map(|w| lod.wedges[w as usize].point as usize);
-        let n = (pos[b] - pos[a]).cross(pos[cc] - pos[a]);
-        for p in [a, b, cc] {
-            pnorm[p] += n;
-        }
-    }
-
-    let nmat = lod.faces.iter().map(|f| f.material as usize + 1).max().unwrap_or(1);
-    let mut out = Vec::new();
-    for mat in 0..nmat {
-        let faces: Vec<&upkg::skeletal::Face> = lod.faces.iter().filter(|f| f.material as usize == mat).collect();
-        if faces.is_empty() {
-            continue;
-        }
-        let mut remap = vec![u32::MAX; lod.wedges.len()];
-        let (mut p, mut n, mut uv, mut ji, mut jw, mut idx) = (vec![], vec![], vec![], vec![], vec![], vec![]);
-        for f in &faces {
-            for w in tri(f) {
-                let w = w as usize;
-                if remap[w] == u32::MAX {
-                    remap[w] = p.len() as u32;
-                    let we = lod.wedges[w];
-                    let pt = we.point as usize;
-                    p.push(pos[pt].to_array());
-                    n.push(pnorm[pt].normalize_or_zero().to_array());
-                    uv.push(we.uv);
-                    ji.push(joint_idx[pt]);
-                    jw.push(joint_w[pt]);
-                }
-                idx.push(remap[w]);
-            }
-        }
-        let bevy_mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD)
-            .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, p)
-            .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, n)
-            .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uv)
-            .with_inserted_attribute(Mesh::ATTRIBUTE_JOINT_INDEX, VertexAttributeValues::Uint16x4(ji))
-            .with_inserted_attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT, jw)
-            .with_inserted_indices(Indices::U32(idx));
-        out.push((mat, bevy_mesh));
-    }
-    out
+fn bevy_mesh(s: SkinSection) -> Mesh {
+    Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, s.positions)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, s.normals)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, s.uvs)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_JOINT_INDEX, VertexAttributeValues::Uint16x4(s.joints))
+        .with_inserted_attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT, s.weights)
+        .with_inserted_indices(Indices::U32(s.indices))
 }
 
 pub struct RigAssets<'a> {
@@ -378,53 +273,27 @@ impl RigCache {
     }
 
     fn build_rig(&mut self, lib: &Library, assets: &mut RigAssets, mesh_obj: &Obj, skins: &[Option<Obj>]) -> Option<RigAsset> {
-        let mesh = read_skeletal_mesh(&mesh_obj.pkg, mesh_obj.export).ok()?;
-        let lod = mesh.lods.first()?;
-        if lod.faces.is_empty() {
-            return None;
-        }
-        let skeleton = Arc::new(Skeleton::from_mesh(&mesh));
-        let mesh_xform = skeleton.mesh_xform;
-        let data = RigData { mesh, skeleton, mesh_xform };
-        let bind_world = data.bind_world();
-        let c = c_mat();
-        let ci = c.inverse();
-        let inv: Vec<Mat4> = bind_world.iter().map(|m| c * m.inverse() * ci).collect();
-        let inv_bind = assets.bindposes.add(SkinnedMeshInverseBindposes::from(inv));
-
-        let mesh = &data.mesh;
-        let mut parts = Vec::new();
-        let mut part_mats = Vec::new();
-        for (mat, bevy_mesh) in lod_meshes(&mesh.lods[0]) {
-            // Material: explicit skin, else the mesh's own Skins property, else its texture list.
-            let mat_obj = skins.get(mat).cloned().flatten().or_else(|| {
-                let r = mesh.props.object_at("Skins", mat as u32).filter(|o| *o != ObjRef::Null).or_else(|| mesh.textures.get(mat).copied())?;
-                lib.resolve(&mesh_obj_pkg(lib, mesh_obj), r)
-            });
-            let tex = mat_obj.as_ref().and_then(|m| self.texture(lib, assets.images, m));
-            let alpha_mode = mat_obj.as_ref().map(|m| skin_alpha_mode(lib, m)).unwrap_or(AlphaMode::Opaque);
-            let material = assets.materials.add(StandardMaterial {
-                base_color: if tex.is_some() { Color::WHITE } else { Color::srgb(0.7, 0.6, 0.5) },
-                base_color_texture: tex,
-                alpha_mode,
-                perceptual_roughness: 0.9,
-                reflectance: 0.1,
-                ..default()
-            });
-            parts.push((assets.meshes.add(bevy_mesh), material));
-            part_mats.push(mat);
-        }
-        // Coarser levels share the parts' materials.
-        let lods = mesh
-            .lods
-            .iter()
-            .skip(1)
-            .map(|l| {
-                let mut built: HashMap<usize, Mesh> = lod_meshes(l).into_iter().collect();
-                part_mats.iter().map(|m| built.remove(m).map(|mesh| assets.meshes.add(mesh))).collect()
+        let model = rig_model(lib, mesh_obj, skins)?;
+        let inv_bind = assets.bindposes.add(SkinnedMeshInverseBindposes::from(model.inverse_bind));
+        let parts: Vec<_> = model
+            .parts
+            .into_iter()
+            .map(|(mat_obj, section)| {
+                let tex = mat_obj.as_ref().and_then(|m| self.texture(lib, assets.images, m));
+                let alpha_mode = mat_obj.as_ref().map(|m| skin_alpha_mode(lib, m)).unwrap_or(AlphaMode::Opaque);
+                let material = assets.materials.add(StandardMaterial {
+                    base_color: if tex.is_some() { Color::WHITE } else { Color::srgb(0.7, 0.6, 0.5) },
+                    base_color_texture: tex,
+                    alpha_mode,
+                    perceptual_roughness: 0.9,
+                    reflectance: 0.1,
+                    ..default()
+                });
+                (assets.meshes.add(bevy_mesh(section)), material)
             })
             .collect();
-        Some(RigAsset { data: Arc::new(data), parts, inv_bind, lods })
+        let lods = model.lods.into_iter().map(|l| l.into_iter().map(|s| s.map(|s| assets.meshes.add(bevy_mesh(s)))).collect()).collect();
+        Some(RigAsset { data: Arc::new(model.data), parts, inv_bind, lods })
     }
 
     /// Spawns joints and skinned sections for a rig and creates its animation instance with every
@@ -519,25 +388,19 @@ impl RigCache {
             return false;
         }
         let Ok(sm) = upkg::staticmesh::read_static_mesh(&mesh_obj.pkg, mesh_obj.export) else { return false };
-        // Static mesh vertices are in actor units; convert per vertex with the same C as bones,
-        // so the attachment Transform (C * M * C^-1) composes correctly.
-        let pos: Vec<[f32; 3]> = sm.positions.iter().map(|p| to_bevy(*p).to_array()).collect();
-        let nrm: Vec<[f32; 3]> = sm.normals.iter().map(|n| Vec3::new(n[0], n[2], n[1]).normalize_or_zero().to_array()).collect();
-        let uvs = if sm.uvs.len() == pos.len() { sm.uvs.clone() } else { vec![[0.0; 2]; pos.len()] };
+        let geo = static_geometry(&sm);
         if std::env::var_os("P2ANIM_DEBUG").is_some() {
             let w = ch.attachment_world(id);
-            eprintln!("attach {} sections={} verts={} bounds={:?}..{:?} world={:?}", mesh_obj.name(), sm.sections.len(), pos.len(), sm.bounds_min, sm.bounds_max, w.map(|m| m.w_axis));
+            eprintln!("attach {} sections={} verts={} bounds={:?}..{:?} world={:?}", mesh_obj.name(), sm.sections.len(), geo.positions.len(), sm.bounds_min, sm.bounds_max, w.map(|m| m.w_axis));
         }
-        for (s, _) in sm.sections.iter().enumerate() {
-            // The Y/Z swap mirrors geometry: reverse the winding.
-            let idx: Vec<u32> = sm.section_indices(s).chunks(3).flat_map(|t| [t[0] as u32, t[2] as u32, t[1] as u32]).collect();
+        for (s, idx) in geo.sections.into_iter().enumerate() {
             if idx.is_empty() {
                 continue;
             }
             let m = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD)
-                .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, pos.clone())
-                .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, nrm.clone())
-                .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uvs.clone())
+                .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, geo.positions.clone())
+                .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, geo.normals.clone())
+                .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, geo.uvs.clone())
                 .with_inserted_indices(Indices::U32(idx));
             let mat_obj = skins.get(s).cloned().flatten().or_else(|| sm.materials.get(s).and_then(|r| lib.resolve(&mesh_obj.pkg, *r)));
             let tex = mat_obj.as_ref().and_then(|o| self.texture(lib, assets.images, o));
@@ -558,11 +421,6 @@ impl RigCache {
     }
 }
 
-/// The package a mesh's own references resolve against.
-fn mesh_obj_pkg(_lib: &Library, o: &Obj) -> Arc<upkg::Package> {
-    o.pkg.clone()
-}
-
 pub fn make_image(w: u32, h: u32, levels: u32, px: Vec<u8>) -> Image {
     let mut img = Image::new_uninit(Extent3d { width: w, height: h, depth_or_array_layers: 1 }, TextureDimension::D2, TextureFormat::Rgba8UnormSrgb, RenderAssetUsages::RENDER_WORLD);
     img.data = Some(px);
@@ -581,70 +439,18 @@ pub fn make_image(w: u32, h: u32, levels: u32, px: Vec<u8>) -> Image {
     img
 }
 
-static BC_PASSTHROUGH: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-/// Lets block-compressed (DXT) skins and prop textures go to the renderer as they are, which then keeps them compressed on the
-/// GPU: 4-8x less to upload (a 512x512 skin took ~10 ms of the GL thread as RGBA8 and a quarter of that compressed), to hold and to
-/// fetch. Only for renderers that take BC data (the `P2GAME_GLES` host); otherwise everything is decoded to RGBA8.
-pub fn set_bc_passthrough(on: bool) {
-    BC_PASSTHROUGH.store(on, std::sync::atomic::Ordering::Relaxed);
-}
-
-/// The GPU image of a package texture: its block-compressed mips untouched when allowed (and no opacity texture has to be merged
-/// into the alpha), else every mip decoded to RGBA8.
+/// [`model::texture_image`] as a Bevy image.
 pub fn texture_image(tex: &upkg::texture::Texture<'_>, opacity: Option<&(u32, u32, Vec<u8>)>) -> Option<Image> {
-    use upkg::texture::TexFormat;
-    let (w, h) = (tex.mips.first()?.width, tex.mips.first()?.height);
-    let bc = match tex.format {
-        TexFormat::Dxt1 => Some(TextureFormat::Bc1RgbaUnormSrgb),
-        TexFormat::Dxt3 => Some(TextureFormat::Bc2RgbaUnormSrgb),
-        TexFormat::Dxt5 => Some(TextureFormat::Bc3RgbaUnormSrgb),
-        _ => None,
+    let t = model::texture_image(tex, opacity)?;
+    let format = match t.pixels {
+        Pixels::Rgba8 => TextureFormat::Rgba8UnormSrgb,
+        Pixels::Bc1 => TextureFormat::Bc1RgbaUnormSrgb,
+        Pixels::Bc2 => TextureFormat::Bc2RgbaUnormSrgb,
+        Pixels::Bc3 => TextureFormat::Bc3RgbaUnormSrgb,
     };
-    if let (true, None, Some(format), true) = (BC_PASSTHROUGH.load(std::sync::atomic::Ordering::Relaxed), opacity, bc, w % 4 == 0 && h % 4 == 0 && w > 0) {
-        let mut data = Vec::new();
-        let mut levels = 0u32;
-        let (mut ew, mut eh) = (w, h);
-        for m in &tex.mips {
-            let need = tex.format.data_size(ew, eh).unwrap_or(usize::MAX);
-            if m.width != ew || m.height != eh || m.data.len() < need {
-                break;
-            }
-            data.extend_from_slice(&m.data[..need]);
-            levels += 1;
-            if ew == 1 && eh == 1 {
-                break;
-            }
-            ew = (ew / 2).max(1);
-            eh = (eh / 2).max(1);
-        }
-        if levels > 0 {
-            let mut img = make_image(w, h, levels, data);
-            img.texture_descriptor.format = format;
-            return Some(img);
-        }
-    }
-    let mut data = Vec::new();
-    let mut levels = 0u32;
-    let (mut ew, mut eh) = (w, h);
-    for level in 0..tex.mips.len() {
-        let m = &tex.mips[level];
-        if m.width != ew || m.height != eh {
-            break;
-        }
-        let Ok((_, _, mut px)) = tex.decode_rgba(level) else { break };
-        if let Some((sw, sh, src)) = opacity {
-            upkg::texture::merge_alpha(&mut px, ew, eh, src, *sw, *sh);
-        }
-        data.extend_from_slice(&px);
-        levels += 1;
-        if ew == 1 && eh == 1 {
-            break;
-        }
-        ew = (ew / 2).max(1);
-        eh = (eh / 2).max(1);
-    }
-    (levels > 0).then(|| make_image(w, h, levels, data))
+    let mut img = make_image(t.width, t.height, t.levels, t.data);
+    img.texture_descriptor.format = format;
+    Some(img)
 }
 
 /// Resolves "Package.Name" to an object, for command-line overrides.

@@ -4,10 +4,12 @@
 //!   animation natives call.
 //! - [`notify`]: decoding of `AnimNotify_*` objects.
 //! - [`character`]: appearance from class defaults.
+//! - [`model`]: decoded geometry, skins and textures, for any renderer.
 //! - [`space`]: Unreal <-> render space conversions (glam only).
 //! - `rig` (feature `bevy`): GPU-skinned Bevy spawning driven by [`runtime::AnimInstance`].
 
 pub mod character;
+pub mod model;
 pub mod notify;
 pub mod notify_host;
 pub mod ragdoll;

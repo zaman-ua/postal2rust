@@ -914,7 +914,7 @@ fn fp_weapon(
                 || vm.field(child, prop!("Base")).and_then(Value::as_obj) != Some(parent)
                 || vm.field(child, prop!("AttachmentBone")).is_none_or(Value::is_none_name)
                 || vm.field(child, prop!("bHidden")).is_some_and(Value::as_bool)
-                || !matches!(vm.field(child, prop!("DrawType")), Some(Value::Byte(crate::rigs::DT_MESH)))
+                || !matches!(vm.field(child, prop!("DrawType")), Some(Value::Byte(crate::draw::characters::DT_MESH)))
                 || wanted.iter().any(|&(actor, _)| actor == child)
             {
                 continue;

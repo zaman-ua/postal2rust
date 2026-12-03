@@ -341,7 +341,7 @@ pub fn spawn_scene_with(
     // World BSP: one entity per (material, lightmap) batch. Lightmapped batches use the baked
     // material (diffuse * (lightmap + zone ambient)); the rest are lit dynamically. Atlases that
     // are essentially black (not computed for this map's lights) fall back to dynamic lighting.
-    let ambient = data.zone.as_ref().map(|z| [z.ambient[0] * z.ambient_brightness, z.ambient[1] * z.ambient_brightness, z.ambient[2] * z.ambient_brightness]).unwrap_or([0.0; 3]);
+    let ambient = p2scene::light::level_ambient(data.zone.as_ref());
     let usable: Vec<bool> = data
         .lightmaps
         .iter()
@@ -432,27 +432,7 @@ pub fn spawn_scene_with(
     // All of an actor's sections merge or none do: front ends pair entities with instances in order.
     let unmergeable: std::collections::HashSet<usize> = if plan.is_some() && !no_merge { data.instances.iter().filter(|i| !section_ok(i)).map(|i| i.export).collect() } else { Default::default() };
     for inst in &data.instances {
-        let lit_colors = inst.light.as_ref().filter(|_| baked).and_then(|colors| {
-            let src = &data.meshes[inst.mesh as usize];
-            if src.source.is_empty() || src.source.iter().any(|&v| v as usize >= colors.len()) {
-                if std::env::var_os("P2VIEW_BAKE_DEBUG").is_some() {
-                    eprintln!("bake fallback: export {} material {} source {} colors {} max {:?}", inst.export, inst.material, src.source.len(), colors.len(), src.source.iter().max());
-                }
-                return None;
-            }
-            // Baked static meshes add the ambient of the zone they were saved in (UE2), not the
-            // LevelInfo's: suburbs-3 trees sit in the terrain zone (102, warm), the level is 23.
-            // Scaled 0.65 to match the original's leaf brightness on the suburbs-3 start view.
-            let k: f32 = std::env::var("P2VIEW_MESH_AMB").ok().and_then(|v| v.parse().ok()).unwrap_or(0.65);
-            let za = if std::env::var_os("P2VIEW_MESH_LEVEL_AMB").is_some() { ambient } else { inst.zone_ambient.map(|a| a.map(|v| v * k)).unwrap_or(ambient) };
-            // AmbientGlow is a 0-255 brightness but the baked stream is modulate-2x (128 = 1.0), so
-            // it adds half: suburbs-3 trailer_dude (glow 36) day 118 -> 100 (orig 100), night
-            // 89 -> 71 (orig 66) at 1.0 -> 0.5. P2VIEW_SMI_GLOW_SCALE=1 = full glow as before.
-            let gk: f32 = std::env::var("P2VIEW_SMI_GLOW_SCALE").ok().and_then(|v| v.parse().ok()).unwrap_or(0.5);
-            let g = inst.glow * gk;
-            let amb = [za[0] + g, za[1] + g, za[2] + g];
-            Some(src.source.iter().map(|&v| baked::vertex_light(colors[v as usize], amb)).collect::<Vec<_>>())
-        });
+        let lit_colors = baked.then(|| p2scene::light::instance_light(&data.meshes[inst.mesh as usize], inst, ambient)).flatten();
         let lit = lit_colors.as_ref().map(|c| {
             let src = &data.meshes[inst.mesh as usize];
             let md = scene::MeshData { positions: src.positions.clone(), normals: src.normals.clone(), uvs: src.uvs.clone(), indices: src.indices.clone(), colors: c.clone(), ..Default::default() };
@@ -496,7 +476,7 @@ pub fn spawn_scene_with(
         p.tex_anims = tex_anims.clone();
     }
     baked::attach_vertex_lit(commands, vertex_lit);
-    commands.insert_resource(crate::zones::ZoneGraph::new(&data.portals, data.bsp.clone()));
+    commands.insert_resource(crate::zones::ZoneGraph(p2scene::zones::ZoneGraph::new(&data.portals, data.bsp.clone())));
     lap("static meshes");
 
     outdoor::spawn_outdoor(

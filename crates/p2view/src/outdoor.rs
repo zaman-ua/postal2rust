@@ -289,13 +289,7 @@ pub fn spawn_outdoor(commands: &mut Commands, s: OutdoorSpawn, build_mesh: fn(&M
                     sky_mat(world, inst.material)
                 } else {
                     let src = world.resource::<Assets<StandardMaterial>>().get(&materials[inst.material as usize]).cloned().unwrap_or_default();
-                    // Lit by its own zone (the SkyZoneInfo), not the level's: ngt-suburbs-3's
-                    // LevelInfo ambient is brightness 23, hue 0, saturation 0 (pure red), which
-                    // tinted the blue-grey zo_red_cloudbowl into red blotches over the stars. The
-                    // sky zone there has no ambient, so the cloud layer only darkens the stars.
-                    let own = if std::env::var_os("P2VIEW_SKY_LEVEL_AMBIENT").is_some() { sky_ambient } else { inst.zone_ambient.unwrap_or([0.0; 3]) };
-                    let a = [own[0] + inst.glow, own[1] + inst.glow, own[2] + inst.glow];
-                    let l = crate::baked::vertex_light([0; 4], a);
+                    let l = p2scene::light::sky_instance_light(inst, sky_ambient);
                     let c = src.base_color.to_linear();
                     let base_color = Color::linear_rgba(c.red * l[0], c.green * l[1], c.blue * l[2], c.alpha);
                     world.resource_mut::<Assets<StandardMaterial>>().add(StandardMaterial { unlit: true, fog_enabled: false, base_color, ..src })

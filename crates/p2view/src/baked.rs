@@ -11,9 +11,7 @@ use bevy::shader::ShaderRef;
 
 const BAKED_SHADER: Handle<Shader> = uuid_handle!("2c7d9a41-5b8e-4f13-a6d2-91e0c4b7f358");
 
-/// Scale applied to baked static mesh vertex colours before the gamma conversion
-/// (UE2 modulate-2x: colour 128 = full brightness).
-pub const VERTEX_LIGHT_SCALE: f32 = 2.0;
+pub use p2scene::light::{VERTEX_LIGHT_SCALE, vertex_light};
 
 pub struct BakedPlugin;
 
@@ -68,13 +66,6 @@ pub fn lightmap_image(l: &LightmapData) -> Image {
         ..default()
     });
     img
-}
-
-/// Converts a baked vertex colour (RGBA8, modulate-2x) plus the zone's ambient light (same 0-255
-/// scale; UE2 adds it at runtime) to a linear light factor.
-pub fn vertex_light(c: [u8; 4], ambient: [f32; 3]) -> [f32; 4] {
-    let f = |v: u8, a: f32| (((v as f32 + a) / 255.0).min(1.0) * VERTEX_LIGHT_SCALE).powf(2.2);
-    [f(c[0], ambient[0]), f(c[1], ambient[1]), f(c[2], ambient[2]), 1.0]
 }
 
 /// A BSP batch to draw with its lightmap.

@@ -569,7 +569,7 @@ fn load_scene(
     }
     sim.reload = false;
     // Before any skin or prop texture is read (the dynamic-mesh baker runs ahead on its own thread): p2gles takes DXT as it is.
-    p2anim::rig::set_bc_passthrough(crate::gles::enabled() && std::env::var_os("P2GAME_DYN_BC_OFF").is_none());
+    p2anim::model::set_bc_passthrough(crate::gles::enabled() && std::env::var_os("P2GAME_DYN_BC_OFF").is_none());
     // The same for the HUD's textures (the direct route only; the Bevy canvas plugin wants RGBA8).
     p2canvas::batch::set_bc_passthrough(crate::gles::hud_direct() && std::env::var_os("P2GAME_HUD_BC_OFF").is_none());
     snap.before = Some(existing.iter().collect());
@@ -989,7 +989,7 @@ fn frame_npc(args: Res<WinArgs>, sim: NonSend<Sim>, mut done: Local<bool>, mut c
     if *done || sim.rigs.is_empty() {
         return;
     }
-    let Some((loc, rot)) = crate::rigs::pick_npc(&sim.game.world.vm, &sim.rigs, n) else { return };
+    let Some((loc, rot)) = sim.rigs.pick_npc(&sim.game.world.vm, n) else { return };
     let Ok((mut tf, mut fc)) = cam.single_mut() else { return };
     *done = true;
     let yaw = rot[1] as f32 * std::f32::consts::TAU / 65536.0;

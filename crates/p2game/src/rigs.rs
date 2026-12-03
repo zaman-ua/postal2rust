@@ -7,7 +7,7 @@
 //! separate actors that the host moves to their bones, so they follow automatically. Actors
 //! spawned by script at runtime are picked up as they appear; destroyed or hidden ones are hidden.
 
-use uscript::prop;
+use crate::draw::characters::{bounds, draw_scale, mesh_to_world, pick_lod, render_hidden, Rigs, Watch};
 use crate::gles::View;
 use bevy::mesh::skinning::SkinnedMeshInverseBindposes;
 use bevy::prelude::*;
@@ -15,12 +15,13 @@ use bevy::tasks::ComputeTaskPool;
 use p2anim::runtime::AnimInstance;
 use uscript::vm::FastMap;
 use p2anim::rig::{RigAssets, RigCache, c_mat};
-use p2game::host::{ActorAnim, GameHost, resolve_path, skel_actor_world};
-use std::collections::{HashMap, HashSet};
+use p2game::host::{ActorAnim, GameHost};
+use std::collections::HashSet;
+use upkg::library::Obj;
+use uscript::prop;
 use uscript::vm::{ObjId, Value, Vm};
 
-/// `EDrawType::DT_Mesh`.
-pub(crate) const DT_MESH: u8 = 2;
+pub type RigTracker = crate::draw::characters::RigTracker<Entity>;
 
 /// A rig posed from a VM actor's animation instance.
 #[derive(Component)]
@@ -32,34 +33,6 @@ pub struct VmRig {
     pub asset: std::sync::Arc<p2anim::rig::RigAsset>,
     /// Level of detail the sections currently show (0 = full).
     pub lod: std::sync::atomic::AtomicU8,
-}
-
-/// Distances (metres, DrawScale 1) beyond which a rig draws its LOD 1, 2, 3 mesh. The meshes ship
-/// four levels (about 2200, 1550, 780 and 215 faces for a pedestrian) and the full one is far more
-/// than a few pixels need. `P2GAME_LOD_SCALE` multiplies them (0 = always the full mesh).
-fn lod_distances() -> [f32; 3] {
-    static D: std::sync::OnceLock<[f32; 3]> = std::sync::OnceLock::new();
-    let d = D.get_or_init(|| {
-        let k: f32 = std::env::var("P2GAME_LOD_SCALE").ok().and_then(|s| s.parse().ok()).unwrap_or(1.0);
-        let k = if k <= 0.0 { f32::INFINITY } else { k };
-        [12.0 * k, 25.0 * k, 45.0 * k]
-    });
-    // With the GL thread behind (`p2gles::adapt`) the coarser meshes come up to half as far (the full one is ~10x a LOD 3's faces).
-    let k = 1.0 - 0.5 * p2gles::adapt::pressure();
-    [d[0] * k, d[1] * k, d[2] * k]
-}
-
-/// The level for a rig `dist` metres away that shows `current`: 10% hysteresis against flicker.
-fn pick_lod(dist: f32, current: usize, levels: usize) -> usize {
-    let d = lod_distances();
-    let mut lod = 0;
-    for (k, &edge) in d.iter().enumerate().take(levels.saturating_sub(1)) {
-        let edge = if current > k { edge * 0.9 } else { edge * 1.1 };
-        if dist > edge {
-            lod = k + 1;
-        }
-    }
-    lod
 }
 
 /// With p2gles, the world matrices of a skeleton's joints, kept on its first joint: p2gles reads
@@ -84,107 +57,42 @@ pub(crate) fn detach_joints(commands: &mut Commands, joints: &[Entity]) -> bool 
     true
 }
 
-/// Signature of an actor's `Skins` array (resource paths), to notice script skin swaps
-/// (burn victims, damage skins) without resolving materials every frame.
-fn skins_sig(vm: &Vm, a: ObjId) -> u64 {
-    use std::hash::{Hash, Hasher};
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    if let Some(Value::Array(s)) = vm.get_prop(a, "Skins") {
-        for v in s {
-            v.as_resource().unwrap_or("").hash(&mut h);
+/// The Bevy side of the rigs: entities for the joints and sections under one carrying [`VmRig`].
+struct Spawner<'a, 'w, 's, 'q, 'qs, 'd, 'as_> {
+    commands: &'a mut Commands<'w, 's>,
+    host: &'a GameHost,
+    existing: &'a Query<'q, 'qs, &'d VmRig>,
+    cache: &'a mut RigCache,
+    assets: &'a mut RigAssets<'as_>,
+}
+
+impl Rigs for Spawner<'_, '_, '_, '_, '_, '_, '_> {
+    type Rig = Entity;
+
+    fn create(&mut self, actor: ObjId, mesh: &Obj, skins: &[Option<Obj>]) -> Option<Entity> {
+        let rig = self.cache.rig(&self.host.lib, self.assets, mesh, skins)?;
+        let (joints, sections) = rig.spawn_entities(self.commands);
+        detach_joints(self.commands, &joints);
+        Some(self.commands.spawn((VmRig { actor, joints, sections, asset: rig.clone(), lod: std::sync::atomic::AtomicU8::new(0) }, Transform::IDENTITY, Visibility::default())).id())
+    }
+
+    fn remove(&mut self, rig: Entity) {
+        if let Ok(parts) = self.existing.get(rig) {
+            for &part in parts.joints.iter().chain(&parts.sections) {
+                self.commands.entity(part).try_despawn();
+            }
+            self.commands.entity(rig).try_despawn();
         }
     }
-    h.finish()
-}
 
-fn skins_of(vm: &Vm, host: &GameHost, a: ObjId) -> Vec<Option<upkg::library::Obj>> {
-    match vm.get_prop(a, "Skins") {
-        Some(Value::Array(s)) => s.iter().map(|v| v.as_resource().and_then(|p| resolve_path(&host.lib, p, None))).collect(),
-        _ => Vec::new(),
-    }
-}
-
-/// Every 15 frames: rigs whose actor's `Skins` changed get the new materials (same mesh and
-/// skeleton), e.g. `SwapToBurnVictim` turning a corpse charred.
-fn refresh_skins(commands: &mut Commands, host: &GameHost, vm: &Vm, tracker: &mut RigTracker, existing: &Query<&VmRig>, cache: &mut RigCache, assets: &mut RigAssets) {
-    if tracker.frames % 15 != 7 {
-        return;
-    }
-    for (&a, tracked) in &mut tracker.rigs {
-        let sig = skins_sig(vm, a);
-        if sig == tracked.skins {
-            continue;
+    fn reskin(&mut self, rig: &mut Entity, mesh: &Obj, skins: &[Option<Obj>]) -> Option<usize> {
+        let entities = self.existing.get(*rig).ok()?;
+        let asset = self.cache.rig(&self.host.lib, self.assets, mesh, skins)?;
+        for (&section, (_, mat)) in entities.sections.iter().zip(&asset.parts) {
+            self.commands.entity(section).try_insert(MeshMaterial3d(mat.clone()));
         }
-        let Ok(entities) = existing.get(tracked.entity) else { continue };
-        let Some(mesh) = host.anims.borrow().get(&a).map(|x| x.mesh.clone()) else { continue };
-        let skins = skins_of(vm, host, a);
-        let Some(rig) = cache.rig(&host.lib, assets, &mesh.obj, &skins) else { continue };
-        for (&section, (_, mat)) in entities.sections.iter().zip(&rig.parts) {
-            commands.entity(section).try_insert(MeshMaterial3d(mat.clone()));
-        }
-        tracked.skins = sig;
-        if std::env::var_os("P2GAME_RIGS").is_some() {
-            println!("rig {a}: skins changed, {} sections re-skinned", rig.parts.len());
-        }
+        Some(asset.parts.len())
     }
-}
-
-struct TrackedRig {
-    entity: Entity,
-    mesh: String,
-    skins: u64,
-    generation: u64,
-}
-
-#[derive(Default)]
-pub struct RigTracker {
-    rigs: HashMap<ObjId, TrackedRig>,
-    pub failed: usize,
-    /// Highest actor id scanned so far; new actors get higher ids (the object table only grows
-    /// within a level), so each frame only looks at the tail.
-    scanned_max: Option<ObjId>,
-    frames: u32,
-}
-
-impl RigTracker {
-    pub fn len(&self) -> usize {
-        self.rigs.len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.rigs.is_empty()
-    }
-
-    pub fn clear(&mut self) {
-        self.rigs.clear();
-        self.failed = 0;
-        self.scanned_max = None;
-    }
-}
-
-fn rig_mesh(vm: &Vm, a: ObjId) -> Option<&str> {
-    // Skip first-person-only meshes (weapons, hands). The player's own `bOwnerNoSee` body still
-    // gets a rig: the death/behind view shows it, and `ui::hide_own_body` hides it while the
-    // camera looks through the pawn's eyes.
-    if !matches!(vm.field(a, prop!("DrawType")), Some(Value::Byte(DT_MESH))) || vm.field(a, prop!("bOnlyOwnerSee")).is_some_and(Value::as_bool) {
-        return None;
-    }
-    vm.field(a, prop!("Mesh")).and_then(Value::as_resource)
-}
-
-use p2game::ai::render_hidden;
-
-/// A rigged non-player pawn to frame with the camera (`--view-npc`): (location, rotation).
-pub fn pick_npc(vm: &Vm, tracker: &RigTracker, skip: usize) -> Option<([f32; 3], [i32; 3])> {
-    let mut v: Vec<ObjId> = tracker
-        .rigs
-        .keys()
-        .copied()
-        .filter(|&a| !vm.objects[a].deleted && vm.class_is_a(vm.objects[a].class, "Pawn") && vm.get_prop(a, "Controller").and_then(|c| c.as_obj()).is_some_and(|c| !vm.class_is_a(vm.objects[c].class, "PlayerController")))
-        .collect();
-    v.sort();
-    let a = *v.get(skip.min(v.len().saturating_sub(1)))?;
-    Some((vm.actor_loc(a), vm.actor_rot(a)))
 }
 
 /// Removes destroyed or replaced rigs and spawns rigs for actors with a skeletal mesh.
@@ -197,97 +105,12 @@ pub fn spawn_new_rigs(
     cache: &mut RigCache,
     assets: &mut RigAssets,
 ) -> usize {
-    let mut replaced = Vec::new();
-    tracker.rigs.retain(|&a, rig| {
-        let object = vm.objects.get(a).filter(|o| !o.deleted);
-        if object.is_some_and(|o| o.slots.generation() == rig.generation) {
-            return true;
-        }
-        let mesh = object.and_then(|_| rig_mesh(vm, a));
-        if mesh.is_some_and(|path| path.eq_ignore_ascii_case(&rig.mesh)) {
-            rig.generation = vm.objects[a].slots.generation();
-            return true;
-        }
-        if let Ok(parts) = existing.get(rig.entity) {
-            for &part in parts.joints.iter().chain(&parts.sections) {
-                commands.entity(part).try_despawn();
-            }
-            commands.entity(rig.entity).try_despawn();
-        }
-        if mesh.is_some() {
-            replaced.push(a);
-        }
-        false
-    });
-    let mut n = 0;
-    // Newly spawned actors have ids above everything seen; a periodic full pass catches actors
-    // whose Mesh/DrawType script set later.
-    tracker.frames = tracker.frames.wrapping_add(1);
-    let full = tracker.frames % 60 == 1;
-    let first = if full { 0 } else { tracker.scanned_max.map_or(0, |m| vm.actors.partition_point(|&a| a <= m)) };
-    tracker.scanned_max = tracker.scanned_max.max(vm.actors.last().copied());
-    let trace = std::env::var_os("P2GAME_RIGS").is_some();
-    for &a in vm.actors[first..].iter().chain(&replaced) {
-        if vm.objects[a].deleted || tracker.rigs.contains_key(&a) {
-            continue;
-        }
-        let mesh_path = rig_mesh(vm, a);
-        let Some(path) = mesh_path.filter(|_| host.ensure(vm, a)) else {
-            if trace && vm.class_is_a(vm.objects[a].class, "Pawn") {
-                println!(
-                    "skip pawn {a} {}: mesh_actor={} DrawType={:?} Mesh={:?}",
-                    vm.classes[vm.objects[a].class].name,
-                    mesh_path.is_some(),
-                    vm.get_prop(a, "DrawType"),
-                    vm.get_prop(a, "Mesh")
-                );
-            }
-            continue;
-        };
-        let Some(mesh) = host.anims.borrow().get(&a).map(|x| x.mesh.clone()) else { continue };
-        let skins = skins_of(vm, host, a);
-        let Some(rig) = cache.rig(&host.lib, assets, &mesh.obj, &skins) else {
-            tracker.failed += 1;
-            continue;
-        };
-        let (joints, sections) = rig.spawn_entities(commands);
-        detach_joints(commands, &joints);
-        let e = commands.spawn((VmRig { actor: a, joints, sections, asset: rig.clone(), lod: std::sync::atomic::AtomicU8::new(0) }, Transform::IDENTITY, Visibility::default())).id();
-        if trace {
-            let l = vm.actor_loc(a);
-            let owner = vm.get_prop(a, "Owner").and_then(|v| v.as_obj()).map(|o| vm.classes[vm.objects[o].class].name.clone()).unwrap_or_default();
-            println!(
-                "rig {a}: {} mesh {} at ({:.0},{:.0},{:.0}) scale {:?} owner {owner} hidden {}",
-                vm.classes[vm.objects[a].class].name,
-                mesh.path,
-                l[0],
-                l[1],
-                l[2],
-                vm.get_prop(a, "DrawScale"),
-                vm.get_prop(a, "bHidden").is_some_and(|v| v.as_bool())
-            );
-        }
-        tracker.rigs.insert(a, TrackedRig { entity: e, mesh: path.into(), skins: skins_sig(vm, a), generation: vm.objects[a].slots.generation() });
-        n += 1;
-    }
-    refresh_skins(commands, host, vm, tracker, existing, cache, assets);
-    n
+    tracker.sync(host, vm, &mut Spawner { commands, host, existing, cache, assets })
 }
 
-/// Characters get at least this bounding radius (metres): animation reaches past the bind pose.
-const MIN_RADIUS: f32 = 3.0;
-
-/// Whether any camera in `views` could draw the actor's rig. A ragdoll may lie away from its actor,
-/// so it always counts.
-fn in_view(vm: &Vm, a: ObjId, x: &p2game::host::ActorAnim, views: &[View]) -> bool {
-    if x.inst.has_physics_pose() {
-        return true;
-    }
-    let scale = vm.field(a, prop!("DrawScale")).map(|v| v.as_float()).filter(|s| *s > 0.0).unwrap_or(1.0);
-    // Twice the bind pose's reach covers stretched poses.
-    let radius = (x.inst.skeleton.reach() * scale * 2.0 / p2view::scene::UU_PER_M).max(MIN_RADIUS);
-    let center = p2view::scene::to_bevy(vm.actor_loc(a));
-    views.iter().any(|v| v.sees(center, radius))
+/// Whether any camera in `views` could draw the actor's rig.
+fn in_view(vm: &Vm, a: ObjId, x: &ActorAnim, views: &[View]) -> bool {
+    bounds(vm, a, x).is_none_or(|(center, radius)| views.iter().any(|v| v.sees(center, radius)))
 }
 
 /// Fewer stale poses than this are computed on the calling thread: waking workers costs more than
@@ -327,21 +150,12 @@ pub fn pose_rigs(host: &GameHost, vm: &Vm, views: Option<&[View]>, rigs: &Query<
     let c = c_mat();
     let ci = c.inverse();
     let mut anims = host.anims.borrow_mut();
-    // `P2GAME_RIG_WATCH=ClassSubstr`: about once a second, the matching rigs' state.
-    let watch = std::env::var("P2GAME_RIG_WATCH").ok().map(|s| s.to_ascii_lowercase());
-    let tick = vm.level.and_then(|l| vm.field(l, prop!("TimeSeconds"))).map(|v| v.as_float()).unwrap_or(0.0);
-    static WATCH_FRAME: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-    let wf = WATCH_FRAME.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let watch = Watch::frame(vm);
     // Who is drawn first, then their poses (in parallel), then the joint transforms.
     let rigs: Vec<(&VmRig, bool)> = rigs.iter().map(|r| (r, render_hidden(vm, r.actor) || views.is_some_and(|views| anims.get(&r.actor).is_some_and(|x| !in_view(vm, r.actor, x, views))))).collect();
     evaluate_poses(&mut anims, &rigs.iter().filter(|(_, hidden)| !hidden).map(|(r, _)| r.actor).collect());
     for (r, hidden) in rigs {
-        if let Some(w) = &watch {
-            if wf % 60 == 0 && vm.classes[vm.objects[r.actor].class].name.to_ascii_lowercase().contains(w.as_str()) {
-                let sec_vis: Vec<String> = r.sections.iter().filter_map(|&s| vis.get(s).ok().map(|v| format!("{v:?}"))).collect();
-                println!("RIGWATCH t={tick:.2} {} hidden {hidden} loc {:?} anim {} sections {:?}", vm.object_name(r.actor), vm.actor_loc(r.actor), anims.contains_key(&r.actor), sec_vis);
-            }
-        }
+        watch.rig(vm, r.actor, hidden, &anims);
         for &s in &r.sections {
             if let Ok(mut v) = vis.get_mut(s) {
                 let want = if hidden { Visibility::Hidden } else { Visibility::Inherited };
@@ -354,7 +168,7 @@ pub fn pose_rigs(host: &GameHost, vm: &Vm, views: Option<&[View]>, rigs: &Query<
             continue;
         }
         if let Some(views) = views.filter(|_| !r.asset.lods.is_empty()) {
-            let scale = vm.field(r.actor, prop!("DrawScale")).map(|v| v.as_float()).filter(|s| *s > 0.0).unwrap_or(1.0);
+            let scale = draw_scale(vm, r.actor);
             let at = p2view::scene::to_bevy(vm.actor_loc(r.actor));
             let dist = views.iter().map(|v| (v.pos - at).length()).fold(f32::INFINITY, f32::min) / scale;
             let current = r.lod.load(std::sync::atomic::Ordering::Relaxed) as usize;
@@ -379,7 +193,7 @@ pub fn pose_rigs(host: &GameHost, vm: &Vm, views: Option<&[View]>, rigs: &Query<
             }
             continue;
         };
-        let to_world = skel_actor_world(vm, r.actor, x.inst.skeleton.mesh_xform) * x.inst.skeleton.mesh_xform;
+        let to_world = mesh_to_world(vm, r.actor, x);
         if let Some(mut pose) = r.joints.first().and_then(|&j| poses.get_mut(j).ok()) {
             let to_bevy = c * to_world;
             pose.0.clear();
@@ -408,6 +222,7 @@ pub fn rig_assets<'a>(
 mod tests {
     use super::*;
     use bevy::ecs::system::SystemState;
+    use crate::draw::characters::rig_mesh;
     use p2game::{boot::Game, config::BootConfig, level::World as ScriptWorld};
     use std::sync::Arc;
 
@@ -448,12 +263,12 @@ mod tests {
             systems.apply(renderer);
         };
         sync(&mut renderer, vm, &mut tracker);
-        let old = tracker.rigs[&actor].entity;
+        let old = tracker.rigs[&actor].rig;
         let old_parts = renderer.get::<VmRig>(old).unwrap().joints.clone();
         assert!(vm.set_prop(actor, "Mesh", Value::Resource(replacement.clone())));
         sync(&mut renderer, vm, &mut tracker);
         assert_eq!(tracker.rigs[&actor].mesh, replacement);
-        let new = tracker.rigs[&actor].entity;
+        let new = tracker.rigs[&actor].rig;
         assert_ne!(old, new);
         assert!(renderer.get_entity(old).is_err());
         assert!(old_parts.iter().all(|&joint| renderer.get_entity(joint).is_err()));
