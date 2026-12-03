@@ -6,7 +6,9 @@
 //! meshes, the sky, particles and decals, first-person weapons, the video settings, gamepads.
 
 mod app;
+mod characters;
 mod input;
+mod store;
 mod world;
 
 use crate::Args;

@@ -21,7 +21,7 @@ use upkg::library::{Library, Obj};
 use upkg::skeletal::read_mesh_animation;
 use upkg::texture::read_texture;
 
-use crate::model::{self, Pixels, SkinAlpha, SkinSection, rig_model, skin_alpha, static_geometry};
+use crate::model::{self, Pixels, SkinAlpha, SkinPart, SkinSection, rig_model, skin_alpha, static_geometry};
 pub use crate::model::{RigData, UU_PER_M, actor_mat, c_mat, rotator_mat, set_bc_passthrough, to_bevy};
 
 /// GPU resources for one (mesh, skins) combination, shared between instances.
@@ -278,7 +278,7 @@ impl RigCache {
         let parts: Vec<_> = model
             .parts
             .into_iter()
-            .map(|(mat_obj, section)| {
+            .map(|SkinPart { material: mat_obj, section, .. }| {
                 let tex = mat_obj.as_ref().and_then(|m| self.texture(lib, assets.images, m));
                 let alpha_mode = mat_obj.as_ref().map(|m| skin_alpha_mode(lib, m)).unwrap_or(AlphaMode::Opaque);
                 let material = assets.materials.add(StandardMaterial {

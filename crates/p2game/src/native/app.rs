@@ -1,8 +1,11 @@
 //! The window and its frame loop.
 
+use super::characters::Characters;
 use super::input::Input;
+use super::store::Store;
 use super::world::Level;
-use crate::draw::camera::{cinema_rotation, look_rotation, player_fov, DEFAULT_FOV_DEG};
+use crate::draw::characters::OwnBody;
+use crate::draw::camera::{cinema_rotation, facing, look_rotation, looking_along, CameraScript, player_fov, DEFAULT_FOV_DEG};
 use crate::draw::fog::ZoneFog;
 use crate::draw::hud::DirectHud;
 use crate::draw::stats::{top_down, FrameStats};
@@ -58,6 +61,8 @@ pub(super) struct App {
     screen: Option<Screen>,
     input: Input,
     level: Level,
+    store: Store,
+    characters: Characters,
     reload: bool,
     held: u32,
     /// Ticked frames of the world, across levels.
@@ -72,14 +77,20 @@ pub(super) struct App {
     grabbed: bool,
     /// `--screenshot FILE`: capture after `--frames` frames, then quit.
     shot: Option<(PathBuf, u64)>,
+    script: CameraScript,
+    /// `--view-npc N`: a moment into the level (after a `P2GAME_AUTOLOAD`), the camera goes in front
+    /// of an NPC (with `--fly` it stays there).
+    view_npc: Option<usize>,
 }
 
 impl App {
     pub(super) fn new(game: Game, args: &Args, started: Instant) -> App {
         let argv: Vec<String> = std::env::args().collect();
         let shot = argv.iter().position(|a| a == "--screenshot").and_then(|i| argv.get(i + 1)).map(|p| (PathBuf::from(p), args.frames as u64));
+        let view_npc = argv.iter().position(|a| a == "--view-npc").map(|i| argv.get(i + 1).and_then(|s| s.parse().ok()).unwrap_or(0));
         // p2gles takes DXT textures as they are.
         p2canvas::batch::set_bc_passthrough(std::env::var_os("P2GAME_HUD_BC_OFF").is_none());
+        p2anim::model::set_bc_passthrough(std::env::var_os("P2GAME_DYN_BC_OFF").is_none());
         App {
             game,
             root: args.root.clone(),
@@ -87,6 +98,8 @@ impl App {
             screen: None,
             input: Input::default(),
             level: Level::default(),
+            store: Store::default(),
+            characters: Characters::default(),
             reload: true,
             held: 0,
             world_frames: 0,
@@ -99,6 +112,8 @@ impl App {
             stats: FrameStats::default(),
             grabbed: false,
             shot,
+            view_npc,
+            script: CameraScript::from_env(),
         }
     }
 
@@ -141,6 +156,7 @@ impl App {
             let (eye, direction) = self.level.load(&mut self.game, &mut screen.link, self.world_frames);
             self.camera = Camera { eye: eye + Vec3::Y * 1.2, rotation: Quat::from_rotation_y(-(-direction.z).atan2(direction.x) - std::f32::consts::FRAC_PI_2), ..Camera::default() };
             self.zone_fog = ZoneFog::default();
+            self.characters.tracker.clear();
         }
         match session::step(&mut self.game, dt, self.world_frames) {
             session::Step::Held => {}
@@ -199,8 +215,31 @@ impl App {
             self.camera.fog = (start, end, c.map(|v| v as f32 / 255.0));
         }
 
+        if let Some(n) = self.view_npc.filter(|_| self.world_frames > 60)
+            && let Some((location, rotation)) = self.characters.tracker.pick_npc(&self.game.world.vm, n)
+        {
+            self.view_npc = None;
+            (self.camera.eye, self.camera.rotation) = facing(location, rotation);
+        }
+
+        self.script.log(self.world_frames, self.camera.eye, self.camera.rotation * Vec3::NEG_Z);
+        if let Some((position, direction)) = self.script.at(self.world_frames) {
+            (self.camera.eye, self.camera.rotation) = (position, looking_along(direction));
+        }
+
         // The picture.
         let collect = Instant::now();
+        let transform = Mat4::from_rotation_translation(self.camera.rotation, self.camera.eye);
+        let view_proj = View::perspective(self.camera.fov, aspect, NEAR, FAR, transform);
+        let view = View::new(view_proj, self.camera.eye, Some(self.camera.fog.1));
+        let mut meshes = Vec::new();
+        {
+            let host = self.game.host.clone();
+            let vm = &self.game.world.vm;
+            self.characters.sync(&host, vm, &mut self.store, &mut screen.link);
+            let own = OwnBody::hidden(vm, self.game.player_controller, out.player_view);
+            self.characters.draws(&host, vm, &view, own.as_ref(), &mut meshes);
+        }
         let (db, items) = natives::with_context(|ctx| (ctx.db.clone(), std::mem::take(&mut ctx.canvas.items)));
         self.canvas.items = items;
         let hud = self.hud.draws(&mut screen.link, &mut self.canvas, &db);
@@ -217,13 +256,12 @@ impl App {
         self.held = 0;
         self.frames += 1;
         let camera = &self.camera;
-        let transform = Mat4::from_rotation_translation(camera.rotation, camera.eye);
-        let view_proj = View::perspective(camera.fov, aspect, NEAR, FAR, transform);
         let (fog_start, fog_end, fog_color) = camera.fog;
-        let env = Env { fog_start, fog_end, fog_color, ambient: [0.3; 3], sun_dir: Vec3::new(0.3, -1.0, 0.2).normalize(), sun_color: [0.2; 3] };
+        let light = self.level.lighting;
+        let env = Env { fog_start, fog_end, fog_color, ambient: light.ambient, sun_dir: light.sun_direction, sun_color: light.sun_color };
         screen.link.send(Cmd::Frame(Box::new(Frame {
             size: (w, h),
-            cameras: vec![CameraFrame { view_proj, pos: camera.eye, clear: Some(CLEAR), fog: Some(camera.fog), world: true, env, meshes: Vec::new(), particles: Vec::new() }],
+            cameras: vec![CameraFrame { view_proj, pos: camera.eye, clear: Some(CLEAR), fog: Some(camera.fog), world: true, env, meshes, particles: Vec::new() }],
             hud,
             hud_size: (self.canvas.size_x.max(1) as u32, self.canvas.size_y.max(1) as u32),
             grade: None,

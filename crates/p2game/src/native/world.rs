@@ -3,6 +3,8 @@
 use crate::draw::level;
 use p2game::boot::Game;
 use p2gles::bridge::{Cmd, Link};
+use glam::Vec3;
+use p2scene::light;
 use p2scene::scene::{self, SceneData};
 use std::collections::{HashMap, HashSet};
 use uscript::vm::ObjId;
@@ -15,15 +17,46 @@ struct Pending {
     frame: u64,
 }
 
+/// Sun and ambient light for dynamically lit actors, linear.
+#[derive(Clone, Copy)]
+pub(super) struct Lighting {
+    pub(super) ambient: [f32; 3],
+    pub(super) sun_direction: Vec3,
+    pub(super) sun_color: [f32; 3],
+}
+
+impl Default for Lighting {
+    fn default() -> Self {
+        Lighting { ambient: [0.3; 3], sun_direction: Vec3::new(0.3, -1.0, 0.2).normalize(), sun_color: [0.2; 3] }
+    }
+}
+
+impl Lighting {
+    fn of(data: &SceneData) -> Lighting {
+        let exposure = light::exposure();
+        let linear = |c: [f32; 3], k: f32| c.map(|v| light::srgb_to_linear(v) * k);
+        let (ambient, lux) = light::ambient(data.zone.as_ref());
+        // The brightest of the suns lights the actors.
+        let sun = light::sunlights(data.sun.as_ref()).into_iter().max_by(|a, b| a.lux.total_cmp(&b.lux));
+        let fallback = Lighting::default();
+        Lighting {
+            ambient: linear(ambient, lux * exposure),
+            sun_direction: sun.as_ref().map_or(fallback.sun_direction, |s| s.direction.normalize()),
+            sun_color: sun.map_or(fallback.sun_color, |s| linear(s.color, s.lux * exposure / std::f32::consts::PI)),
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Level {
     pending: Option<Pending>,
+    pub(super) lighting: Lighting,
 }
 
 impl Level {
     /// Replaces the level on screen by the game's current one. Returns where the map starts the
     /// camera (render space position and direction). `frame` is the world's frame count.
-    pub(super) fn load(&mut self, game: &mut Game, link: &mut Link, frame: u64) -> (glam::Vec3, glam::Vec3) {
+    pub(super) fn load(&mut self, game: &mut Game, link: &mut Link, frame: u64) -> (Vec3, Vec3) {
         let lib = game.host.lib.clone();
         // After a save load the level package is the save (its actors), but the geometry, terrain
         // and lightmaps are the original map's.
@@ -35,8 +68,9 @@ impl Level {
             .unwrap_or_else(|e| panic!("scene: {e}"));
         println!("load: scene built in {:.2} s", started.elapsed().as_secs_f32());
         link.send(Cmd::DropWorld);
+        self.lighting = Lighting::of(&data);
         let by_export = level::actor_pairs(game, &map).into_iter().collect();
-        let start = if data.spawn_found { data.spawn } else { (glam::Vec3::new(0.0, 10.0, 0.0), glam::Vec3::X) };
+        let start = if data.spawn_found { data.spawn } else { (Vec3::new(0.0, 10.0, 0.0), Vec3::X) };
         // Level-start script (PrepActorsByGroup) runs on the first ticks.
         self.pending = Some(Pending { data, by_export, frame: frame + 2 });
         start

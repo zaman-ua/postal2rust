@@ -146,13 +146,21 @@ pub fn skin_alpha(lib: &Library, mat: &Obj) -> SkinAlpha {
     }
 }
 
+/// A section of the full mesh with the material it is drawn with.
+pub struct SkinPart {
+    /// Material slot of the mesh: what an actor's `Skins` overrides.
+    pub slot: usize,
+    pub material: Option<Obj>,
+    pub section: SkinSection,
+}
+
 /// A skeletal mesh with its skins resolved, ready to become GPU resources.
 pub struct RigModel {
     pub data: RigData,
     /// Inverse bind pose per bone, render space.
     pub inverse_bind: Vec<Mat4>,
-    /// The sections of the full mesh with the material each is drawn with.
-    pub parts: Vec<(Option<Obj>, SkinSection)>,
+    /// The sections of the full mesh.
+    pub parts: Vec<SkinPart>,
     /// Coarser levels of detail: `lods[k][part]` is the section of LOD `k + 1` for `parts[part]`
     /// (`None`: that level has no faces for the part). They share the parts' materials.
     pub lods: Vec<Vec<Option<SkinSection>>>,
@@ -180,7 +188,7 @@ pub fn rig_model(lib: &Library, mesh_obj: &Obj, skins: &[Option<Obj>]) -> Option
             let r = mesh.props.object_at("Skins", mat as u32).filter(|o| *o != ObjRef::Null).or_else(|| mesh.textures.get(mat).copied())?;
             lib.resolve(&mesh_obj.pkg, r)
         });
-        parts.push((material, section));
+        parts.push(SkinPart { slot: mat, material, section });
         part_materials.push(mat);
     }
     let lods = mesh

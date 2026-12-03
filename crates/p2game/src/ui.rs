@@ -9,7 +9,8 @@
 //! While a menu or screen wants the mouse, the OS cursor drives the UWindow cursor and
 //! [`UiInput::captured`] is set so the fly camera stays still.
 
-use p2game::frontend::{draw_scene_titles, player_camera, third_person, FrameInput, Frontend};
+use crate::draw::characters::OwnBody;
+use p2game::frontend::{draw_scene_titles, player_camera, FrameInput, Frontend};
 use crate::window::Sim;
 use bevy::input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll};
 use bevy::prelude::*;
@@ -190,44 +191,14 @@ pub(crate) fn follow_player(mut sim: NonSendMut<Sim>, ui: Res<UiInput>, mut cams
     tf.look_to(Vec3::from(p2game::frontend::view_forward(rot)), Vec3::Y);
 }
 
-/// In first person the player's own body parts (head, glasses, body: separate attached actors in
-/// POSTAL 2, owned through `MyHead`/`Base` rather than `Owner`) are not drawn, as the engine does
-/// for the view target's `bOwnerNoSee` parts.
+/// Hides the player's own body ([`OwnBody`]) while the camera looks through the pawn's eyes.
 pub(crate) fn hide_own_body(sim: NonSend<Sim>, ui: Res<UiInput>, rigs: Query<&crate::rigs::VmRig>, mut vis: Query<&mut Visibility, Without<crate::rigs::VmRig>>) {
-    if !ui.player_view {
-        return;
-    }
     let vm = &sim.game.world.vm;
-    let Some(pc) = sim.game.player_controller else { return };
-    // The behind view shows the Dude's own body.
-    if third_person(vm, pc) {
-        return;
-    }
-    // A running Matinee scene owns the camera: the Dude is filmed from outside (intro
-    // TrailerScene2 / DudeHeadsOut walks him out of the trailer) while his controller's
-    // ViewTarget stays the pawn, so his body must stay visible.
-    if p2game::cinema::cinema().is_some_and(|c| c.view.borrow().is_some()) {
-        return;
-    }
-    let Some(pawn) = vm.get_prop(pc, "Pawn").and_then(|v| v.as_obj()) else { return };
-    let mine = |a: ObjId| {
-        let mut cur = Some(a);
-        for _ in 0..6 {
-            let Some(c) = cur else { return false };
-            if c == pawn {
-                return true;
-            }
-            cur = vm.get_prop(c, "Base").and_then(|v| v.as_obj()).or_else(|| vm.get_prop(c, "Owner").and_then(|v| v.as_obj()));
-        }
-        false
-    };
-    let head = vm.get_prop(pawn, "MyHead").and_then(|v| v.as_obj());
-    for r in rigs.iter() {
-        if r.actor == pawn || head == Some(r.actor) || mine(r.actor) {
-            for &s in &r.sections {
-                if let Ok(mut v) = vis.get_mut(s) {
-                    *v = Visibility::Hidden;
-                }
+    let Some(own) = OwnBody::hidden(vm, sim.game.player_controller, ui.player_view) else { return };
+    for r in rigs.iter().filter(|r| own.contains(vm, r.actor)) {
+        for &s in &r.sections {
+            if let Ok(mut v) = vis.get_mut(s) {
+                *v = Visibility::Hidden;
             }
         }
     }

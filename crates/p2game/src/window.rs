@@ -1204,36 +1204,14 @@ pub(crate) fn cam_rot(yaw: f32, pitch: f32) -> Quat {
 /// `P2GAME_CAM_AT="F:x,y,z,yaw,pitch;..."` (Unreal units, yaw/pitch in Unreal angle units): from
 /// script frame F on, the 3D camera is pinned there. Visual A/B tests take screenshots from the
 /// same viewpoints regardless of where the player walked.
-fn cam_override(sim: NonSend<Sim>, mut cams: Query<&mut Transform, (With<Camera3d>, Without<outdoor::SkyCamera>)>, mut steps: Local<Option<Vec<(u64, [f32; 5])>>>, mut log_every: Local<Option<Option<u64>>>) {
-    let steps = steps.get_or_insert_with(|| {
-        std::env::var("P2GAME_CAM_AT")
-            .unwrap_or_default()
-            .split(';')
-            .filter_map(|s| {
-                let (f, v) = s.split_once(':')?;
-                let v: Vec<f32> = v.split(',').filter_map(|x| x.trim().parse().ok()).collect();
-                let f: u64 = f.trim().parse().ok()?;
-                (v.len() == 5).then(|| (f, [v[0], v[1], v[2], v[3], v[4]]))
-            })
-            .collect()
-    });
-    // `P2GAME_CAM_LOG=N`: every N script frames print the camera pose in `P2GAME_CAM_AT` format
-    // (to pick viewpoints for benchmarks).
-    if let Some(n) = *log_every.get_or_insert_with(|| std::env::var("P2GAME_CAM_LOG").ok().and_then(|s| s.parse::<u64>().ok()).filter(|&n| n > 0)) {
-        if sim.frames % n == 0 {
-            if let Some(tf) = cams.iter().next() {
-                let (p, f) = (tf.translation * scene::UU_PER_M, tf.forward());
-                println!("CAM@{}: {:.0},{:.0},{:.0},{:.0},{:.0}", sim.frames, p.x, p.z, p.y, f.z.atan2(f.x).rem_euclid(std::f32::consts::TAU) / ROT, f.y.asin() / ROT);
-            }
-        }
+fn cam_override(sim: NonSend<Sim>, mut cams: Query<&mut Transform, (With<Camera3d>, Without<outdoor::SkyCamera>)>, mut script: Local<Option<crate::draw::camera::CameraScript>>) {
+    let script = script.get_or_insert_with(crate::draw::camera::CameraScript::from_env);
+    if let Some(tf) = cams.iter().next() {
+        script.log(sim.frames, tf.translation, tf.forward().into());
     }
-    let Some((_, v)) = steps.iter().rev().find(|(f, _)| sim.frames >= *f) else { return };
-    let pos = scene::to_bevy([v[0], v[1], v[2]]);
-    let (yaw, pitch) = (v[3] * ROT, v[4] * ROT);
-    // Unreal yaw turns +X toward +Y; Bevy space maps Unreal (x, y, z) to (x, z, y).
-    let dir = Vec3::new(yaw.cos() * pitch.cos(), pitch.sin(), yaw.sin() * pitch.cos());
+    let Some((position, direction)) = script.at(sim.frames) else { return };
     for mut tf in &mut cams {
-        *tf = Transform::from_translation(pos).looking_to(dir, Vec3::Y);
+        *tf = Transform::from_translation(position).looking_to(direction, Vec3::Y);
     }
 }
 

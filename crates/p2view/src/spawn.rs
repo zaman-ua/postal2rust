@@ -57,8 +57,6 @@ fn srgb(c: [f32; 3]) -> Color {
     Color::srgb(c[0], c[1], c[2])
 }
 
-/// Sun illuminance (lux) per unit of summed LightBrightness.
-const SUN_LUX_PER_BRIGHTNESS: f32 = 10.0;
 /// Point/spot light illuminance at half radius (lux) per unit of LightBrightness.
 const POINT_LUX_PER_BRIGHTNESS: f32 = 2.9;
 
@@ -86,66 +84,26 @@ pub fn spawn_lights(commands: &mut Commands, data: &SceneData) {
             e.insert(fx);
         }
     }
-    match &data.sun {
-        Some(s) => {
-            // Secondary sun directions (the main direction below carries its own group only).
-            let main_dir = s.direction;
-            let sun_scale = std::env::var("P2VIEW_SUN_SCALE").ok().and_then(|v| v.parse().ok()).unwrap_or(1.0f32);
-            let sun2_scale = std::env::var("P2VIEW_SUN2_SCALE").ok().and_then(|v| v.parse().ok()).unwrap_or(1.0f32);
-            let mut main = (s.color, s.brightness);
-            if std::env::var_os("P2VIEW_SUN_DUMP").is_some() {
-                for (d, c, b) in &s.parts {
-                    eprintln!("sun part dir {d:?} colour {c:?} brightness {b}");
-                }
-            }
-            if std::env::var_os("P2VIEW_SUN_MERGE").is_none() {
-                // The group nearest the brightest sun's direction is the main (shadowed) light.
-                let main_idx = s.parts.iter().enumerate().max_by(|a, b| a.1 .0.dot(main_dir).total_cmp(&b.1 .0.dot(main_dir))).map(|(i, _)| i);
-                for (i, (d, c, b)) in s.parts.iter().enumerate() {
-                    if Some(i) == main_idx {
-                        main = (*c, *b);
-                        continue;
-                    }
-                    let dir = if d.y < -0.05 { *d } else { (*d - Vec3::Y * 0.5).normalize() };
-                    commands.spawn((
-                        DirectionalLight { color: srgb(*c), illuminance: SUN_LUX_PER_BRIGHTNESS * b.max(0.0) * sun_scale * sun2_scale, shadow_maps_enabled: false, ..default() },
-                        Transform::IDENTITY.looking_to(dir, Vec3::Y),
-                    ));
-                }
-            }
-            let s = scene::SunData { direction: main_dir, color: main.0, brightness: main.1, parts: vec![] };
-            let dir = if s.direction.y < -0.05 { s.direction } else { Vec3::new(0.3, -0.8, 0.2).normalize() };
-            commands.spawn((
-                // Calibrated against the original suburbs-3 start view (out\render\s3_*.png vs
-                // out\ref\orig_sub3_t35.png). Linear in the summed sun LightBrightness: the
-                // original's night/day terrain ratio (ngt-suburbs-3 68 vs suburbs-3 383) is ~0.19.
-                DirectionalLight { color: srgb(s.color), illuminance: SUN_LUX_PER_BRIGHTNESS * s.brightness.max(0.0) * std::env::var("P2VIEW_SUN_SCALE").ok().and_then(|v| v.parse().ok()).unwrap_or(1.0f32), shadow_maps_enabled: std::env::var_os("P2VIEW_SUN_SHADOWS").is_some(), ..default() },
-                // UE2 has no real-time sun shadows (baked lighting only, pawns get blob/projector
-                // shadows). Terrain receiving them blacked out sunlit roads (Estates, FIDELITY #32).
-                // Two cascades: each cascade re-batches and re-draws every shadow caster, which
-                // cost more than the rest of the opaque pass on outdoor maps with four.
-                bevy::light::CascadeShadowConfigBuilder { num_cascades: 2, maximum_distance: 150.0, first_cascade_far_bound: 30.0, ..default() }.build(),
-                Transform::IDENTITY.looking_to(dir, Vec3::Y),
-            ));
+    let suns = p2scene::light::sunlights(data.sun.as_ref());
+    for (i, sun) in suns.iter().enumerate() {
+        let light = DirectionalLight { color: srgb(sun.color), illuminance: sun.lux, shadow_maps_enabled: false, ..default() };
+        let transform = Transform::IDENTITY.looking_to(sun.direction, if sun.direction.y.abs() > 0.999 { Vec3::X } else { Vec3::Y });
+        if data.sun.is_none() || i + 1 < suns.len() {
+            commands.spawn((light, transform));
+            continue;
         }
-        None => {
-            // Indoor/night maps without a sun: a weak fill light keeps unlit corners readable.
-            let fill: f32 = std::env::var("P2VIEW_FILL_LUX").ok().and_then(|v| v.parse().ok()).unwrap_or(1500.0);
-            commands.spawn((
-                DirectionalLight { illuminance: fill, shadow_maps_enabled: false, ..default() },
-                Transform::from_xyz(0.0, 100.0, 0.0).looking_at(Vec3::new(0.4, 0.0, 0.3), Vec3::Y),
-            ));
-        }
+        // UE2 has no real-time sun shadows (baked lighting only, pawns get blob/projector
+        // shadows). Terrain receiving them blacked out sunlit roads (Estates, FIDELITY #32).
+        // Two cascades: each cascade re-batches and re-draws every shadow caster, which
+        // cost more than the rest of the opaque pass on outdoor maps with four.
+        commands.spawn((
+            DirectionalLight { shadow_maps_enabled: std::env::var_os("P2VIEW_SUN_SHADOWS").is_some(), ..light },
+            bevy::light::CascadeShadowConfigBuilder { num_cascades: 2, maximum_distance: 150.0, first_cascade_far_bound: 30.0, ..default() }.build(),
+            transform,
+        ));
     }
-    // UE2 lights dynamic geometry with the zone ambient in gamma space. With Bevy's default camera
-    // exposure (EV100 9.7) and no tonemapping, a gamma-space light factor g is a linear ambient of
-    // g^2.2 / exposure. g = 1.5 * AmbientBrightness/255 matches the original's suburbs-3 terrain.
-    let exposure = 2f32.powf(-9.7) / 1.2;
-    let (amb_color, amb) = match &data.zone {
-        Some(z) => (srgb(z.dynamic_ambient), (1.5 * z.dynamic_ambient_brightness / 255.0).clamp(0.05, 1.0).powf(2.2) / exposure),
-        None => (Color::WHITE, 700.0),
-    };
-    commands.insert_resource(GlobalAmbientLight { color: amb_color, brightness: amb, ..default() });
+    let (amb_color, amb) = p2scene::light::ambient(data.zone.as_ref());
+    commands.insert_resource(GlobalAmbientLight { color: srgb(amb_color), brightness: amb, ..default() });
 }
 
 /// What [`spawn_scene_data`] created, for front ends that drive actors afterwards.

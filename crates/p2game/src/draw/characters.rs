@@ -285,3 +285,46 @@ impl Watch {
         }
     }
 }
+
+/// In first person the player's own body parts (head, glasses, body: separate attached actors in
+/// POSTAL 2, owned through `MyHead`/`Base` rather than `Owner`) are not drawn, as the engine does
+/// for the view target's `bOwnerNoSee` parts.
+pub(crate) struct OwnBody {
+    pawn: ObjId,
+    head: Option<ObjId>,
+}
+
+impl OwnBody {
+    /// What to leave out while the camera follows the player (`player_view`); None when the body
+    /// is to be seen.
+    pub(crate) fn hidden(vm: &Vm, player: Option<ObjId>, player_view: bool) -> Option<OwnBody> {
+        let pc = player.filter(|_| player_view)?;
+        // The behind view shows the Dude's own body.
+        if p2game::frontend::third_person(vm, pc) {
+            return None;
+        }
+        // A running Matinee scene owns the camera: the Dude is filmed from outside (intro
+        // TrailerScene2 / DudeHeadsOut walks him out of the trailer) while his controller's
+        // ViewTarget stays the pawn, so his body must stay visible.
+        if p2game::cinema::cinema().is_some_and(|c| c.view.borrow().is_some()) {
+            return None;
+        }
+        let pawn = vm.get_prop(pc, "Pawn").and_then(|v| v.as_obj())?;
+        Some(OwnBody { pawn, head: vm.get_prop(pawn, "MyHead").and_then(|v| v.as_obj()) })
+    }
+
+    pub(crate) fn contains(&self, vm: &Vm, a: ObjId) -> bool {
+        if a == self.pawn || self.head == Some(a) {
+            return true;
+        }
+        let mut cur = Some(a);
+        for _ in 0..6 {
+            let Some(c) = cur else { return false };
+            if c == self.pawn {
+                return true;
+            }
+            cur = vm.get_prop(c, "Base").and_then(|v| v.as_obj()).or_else(|| vm.get_prop(c, "Owner").and_then(|v| v.as_obj()));
+        }
+        false
+    }
+}
