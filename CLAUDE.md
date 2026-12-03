@@ -6,7 +6,7 @@ Rust-хост для оригинального UnrealScript POSTAL 2 (VM, св�
 
 ## Где остановились (2026-12-03) — читать первым
 
-**С 2026-12-03 ~16:40 ярлык на плате — сборка без Bevy** (ветка `native-gles`, worktree `../postal2rust-native`, фича `native-gles,handheld`,
+**С 2026-12-03 ~16:40 ярлык на плате — сборка без Bevy** (тогда ветка `native-gles`; с вечера 2026-12-03 единственная ветка — `main`, старые ветки — метки `archive/*`, remote оригинала — `upstream`; фича теперь `arm-board`,
 сборка `docker run --rm -e P2_PROFILE=dist -v $PWD:/w p2-arm-builder /w/build-p2rust-native.sh`, md5 4a2b6bfa…, без PGO);
 `.prev` = сборка с Bevy 78912a2d… (PGO, `logic-perf` + трассеры не входят). Плата: прогулка p50 22,4 / p95 28,6 мс (с Bevy 24,4 / 30,1), памяти ≈200 МБ меньше.
 Не перенесено: отладочный оверлей/меню, `--tour`, `P2GAME_REAL`, свободная камера. Настоящий ввод (клавиатура/мышь winit) на плате проверяет пользователь.
@@ -204,6 +204,6 @@ docker run --rm -e P2_PROFILE=dist -v $PWD:/w p2-arm-builder /w/build-p2rust-fas
 
 - Тесты ядра: `cargo +stable test -p uscript -p p2physics -p p2collide -p p2nav -p p2anim -p p2scene -p p2gles -p p2canvas -p p2fx -p upkg`.
 - Состояние игры: `tick_bench` (хэш `769417601ac1d4f1` при `P2_BENCH_WARMUP=300`, 300 кадров, suburbs-3, `?Game=GameTypes.GameSinglePlayer?SetDay=1`); callgrind — образ `p2-valgrind`.
-- Компиляция оконной сборки (ARM) без полной сборки: `docker run --rm -e P2_SRC=postal2rust-native -e P2_PROFILE=release -e P2_FEATURES=arm-board -v $PWD:/w debian:trixie /w/build-p2rust-check.sh` из `../` (скрипт — `cargo check`, ошибки печатает, `BUILD_OK` без ошибок).
+- Компиляция оконной сборки (ARM) без полной сборки: `docker run --rm -e P2_PROFILE=release -e P2_FEATURES=arm-board -v $PWD:/w debian:trixie /w/build-p2rust-check.sh` из `../` (скрипт — `cargo check`, ошибки печатает, `BUILD_OK` без ошибок).
 - Число draw calls мира без GPU: `target/release/p2gles --game <POSTAL2Editor> --map suburbs-3 --cam x,y,z,yaw,pitch --screenshot f.png` (печатает draws/tris; `P2GLES_HIST=1` — гистограмма чанков).
 - Стоимость UI-кадра: пример `hud_bench` (см. `docs/perf/2026-12-01-baseline-views.md`).
