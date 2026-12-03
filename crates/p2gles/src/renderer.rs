@@ -1,5 +1,6 @@
 //! Scene baking (static geometry -> a few big buffers, spatial chunks) and the GLES 3.0 draw loop.
 
+use crate::occlude::DepthBuffer;
 use crate::program;
 use crate::shaders::{FS, VS};
 use glam::{Mat4, Vec3, Vec4};
@@ -121,6 +122,52 @@ fn tri_lod_min() -> f32 {
     *V.get_or_init(|| std::env::var("P2GLES_TRI_LOD_MIN").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(LOD_MIN_DIST))
 }
 
+/// The large triangles of one opaque chunk, as occluders (largest first).
+struct Occluder {
+    lo: Vec3,
+    hi: Vec3,
+    two_sided: bool,
+    areas: Vec<f32>,
+    tris: Vec<[Vec3; 3]>,
+}
+
+/// Smallest triangle (square metres) kept as an occluder.
+const OCCLUDER_AREA: f32 = 0.5;
+/// A triangle is rasterised as an occluder when it covers about this many pixels of the occlusion
+/// buffer, and at most this many are rasterised per view, nearest chunks first.
+const OCCLUDER_PIXELS: f32 = 20.0;
+const OCCLUDER_BUDGET: u32 = 4000;
+
+fn occluder(two_sided: bool, verts: &[V], idx: &[u32]) -> Option<Occluder> {
+    let mut tris: Vec<(f32, [Vec3; 3])> = idx
+        .chunks_exact(3)
+        .filter_map(|t| {
+            let p = [t[0], t[1], t[2]].map(|i| Vec3::from(verts[i as usize].pos));
+            let area = (p[1] - p[0]).cross(p[2] - p[0]).length() * 0.5;
+            (area >= OCCLUDER_AREA).then_some((area, p))
+        })
+        .collect();
+    if tris.is_empty() {
+        return None;
+    }
+    tris.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let (lo, hi) = tris.iter().flat_map(|t| t.1).fold((Vec3::splat(f32::MAX), Vec3::splat(f32::MIN)), |(lo, hi), p| (lo.min(p), hi.max(p)));
+    Some(Occluder { lo, hi, two_sided, areas: tris.iter().map(|t| t.0).collect(), tris: tris.iter().map(|t| t.1).collect() })
+}
+
+/// `P2GLES_OCCLUDE=0` draws what is behind walls too.
+fn occlusion_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("P2GLES_OCCLUDE").map_or(true, |v| v.trim() != "0"))
+}
+
+/// `P2GLES_OCCLUDE_VERIFY=1`: everything culled as hidden is drawn again, unseen, inside an
+/// occlusion query against the finished depth buffer: any sample that passes was a wrong cull.
+pub fn occlusion_verify() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("P2GLES_OCCLUDE_VERIFY").is_some())
+}
+
 pub struct Options {
     pub chunk: f32,
     pub fog: Option<(f32, f32)>,
@@ -190,12 +237,25 @@ pub struct Renderer {
     /// `P2GLES_SKIP` and `P2GLES_ONE_PROG`.
     skip_passes: [bool; 4],
     one_program: bool,
+    occluders: Vec<Occluder>,
+    /// Leave out what is behind the occluders (see [`crate::occlude`]).
+    pub occlude: bool,
+    /// The view's occlusion buffer, filled by `render` (see [`crate::occlude`]).
+    depth: DepthBuffer,
+    /// Whether `depth` holds the occluders of the last view.
+    occluding: bool,
+    /// (chunks checked, chunks with visible samples) under `P2GLES_OCCLUDE_VERIFY`.
+    pub verified: (u64, u64),
 }
 
 #[derive(Default, Clone, Copy)]
 pub struct Stats {
     pub draws: u32,
     pub tris: u64,
+    /// Chunks in the view cone left out because they are behind occluders.
+    pub hidden: u32,
+    /// Time spent rasterising the occluders, microseconds.
+    pub occlusion_us: u32,
 }
 
 struct Uniforms {
@@ -452,6 +512,7 @@ impl Renderer {
             let mut verts: Vec<V> = Vec::new();
             let mut idx: Vec<u32> = Vec::new();
             let mut draws = Vec::new();
+            let mut occluders = Vec::new();
             let mut total_tris = 0u64;
             for ((key, _, _), mut ch) in keys {
                 if ch.idx.is_empty() {
@@ -469,6 +530,9 @@ impl Renderer {
                     tris.sort_by(|a, b| b.0.total_cmp(&a.0));
                     areas = tris.iter().map(|t| t.0).collect();
                     ch.idx = tris.iter().flat_map(|t| t.1).collect();
+                }
+                if key.pass == Pass::Opaque && key.blend == 0 {
+                    occluders.extend(occluder(key.two_sided, &ch.verts, &ch.idx));
                 }
                 let base = verts.len() as u32;
                 let first = idx.len() as i32;
@@ -577,7 +641,7 @@ impl Renderer {
             let one_program = std::env::var_os("P2GLES_ONE_PROG").is_some();
             let compact = std::env::var("P2GLES_COMPACT").map_or(true, |v| v != "0");
             let stream_ibo = gl.create_buffer().unwrap();
-            Renderer { gl, progs, vao, vbo, shared_ibo, draws, idx_cpu: idx, stream_ibo, stream: Vec::new(), compact, ibos, order, visible_blended: Vec::new(), textures, lightmaps, alphas, white, fog, fog_color, no_cull: opts.no_cull, stats: Stats::default(), us, total_tris, clear: true, skip_passes, one_program }
+            Renderer { gl, progs, vao, vbo, shared_ibo, draws, idx_cpu: idx, stream_ibo, stream: Vec::new(), compact, ibos, order, visible_blended: Vec::new(), textures, lightmaps, alphas, white, fog, fog_color, no_cull: opts.no_cull, stats: Stats::default(), us, total_tris, clear: true, skip_passes, one_program, occluders, occlude: occlusion_on(), depth: DepthBuffer::default(), occluding: false, verified: (0, 0) }
         }
     }
 
@@ -601,19 +665,48 @@ impl Renderer {
             }
             thinned_indices(&d.areas, tri_px, dist, focal_px)
         };
-        let visible = |d: &Draw, no_cull: bool| -> bool {
-            if no_cull {
-                return true;
-            }
-            let near = cam.clamp(d.lo, d.hi);
+        let in_view = |lo: Vec3, hi: Vec3| -> bool {
+            let near = cam.clamp(lo, hi);
             if (near - cam).length_squared() > fog_end * fog_end {
                 return false;
             }
-            for p in &planes {
-                let v = Vec3::new(if p.x >= 0.0 { d.hi.x } else { d.lo.x }, if p.y >= 0.0 { d.hi.y } else { d.lo.y }, if p.z >= 0.0 { d.hi.z } else { d.lo.z });
-                if p.x * v.x + p.y * v.y + p.z * v.z + p.w < 0.0 {
-                    return false;
+            planes.iter().all(|p| {
+                let v = Vec3::new(if p.x >= 0.0 { hi.x } else { lo.x }, if p.y >= 0.0 { hi.y } else { lo.y }, if p.z >= 0.0 { hi.z } else { lo.z });
+                p.x * v.x + p.y * v.y + p.z * v.z + p.w >= 0.0
+            })
+        };
+        // The occlusion buffer of this view: the occluders large enough on screen, nearest first.
+        let mut depth = std::mem::take(&mut self.depth);
+        let occluding = self.occlude && !self.no_cull;
+        let occlusion_start = std::time::Instant::now();
+        if occluding {
+            depth.begin(vp);
+            let focal = (r1.truncate().length() * crate::occlude::HEIGHT as f32 * 0.5).max(1.0);
+            let mut near: Vec<(f32, u32)> = self.occluders.iter().enumerate().filter(|(_, o)| in_view(o.lo, o.hi)).map(|(i, o)| ((cam.clamp(o.lo, o.hi) - cam).length_squared(), i as u32)).collect();
+            near.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+            'occluders: for (d2, i) in near {
+                let o = &self.occluders[i as usize];
+                let n = o.areas.partition_point(|&a| a >= OCCLUDER_PIXELS * d2 / (focal * focal));
+                for t in &o.tris[..n] {
+                    depth.triangle(t, o.two_sided);
+                    if depth.triangles >= OCCLUDER_BUDGET {
+                        break 'occluders;
+                    }
                 }
+            }
+        }
+        let occlusion_us = occlusion_start.elapsed().as_micros() as u32;
+        let mut hidden: Vec<usize> = Vec::new();
+        let mut visible = |i: usize, d: &Draw, no_cull: bool| -> bool {
+            if no_cull {
+                return true;
+            }
+            if !in_view(d.lo, d.hi) {
+                return false;
+            }
+            if occluding && depth.hidden(d.lo, d.hi) {
+                hidden.push(i);
+                return false;
             }
             true
         };
@@ -647,7 +740,7 @@ impl Renderer {
             if !self.skip_passes[Pass::Blended as usize] {
                 let blended = &mut self.visible_blended;
                 blended.clear();
-                blended.extend(self.order[Pass::Blended as usize].iter().copied().filter(|&i| visible(&self.draws[i], no_cull)));
+                blended.extend(self.order[Pass::Blended as usize].iter().copied().filter(|&i| visible(i, &self.draws[i], no_cull)));
                 blended.sort_by(|&a, &b| {
                     let da = (self.draws[a].centre - cam).length_squared();
                     let db = (self.draws[b].centre - cam).length_squared();
@@ -679,7 +772,7 @@ impl Renderer {
                     items.extend(list.iter().map(|&di| Item::One(di, self.draws[di].count)));
                 } else {
                     vis.clear();
-                    vis.extend(list.iter().copied().filter(|&di| visible(&self.draws[di], no_cull)));
+                    vis.extend(list.iter().copied().filter(|&di| visible(di, &self.draws[di], no_cull)));
                     stream.clear();
                     let mut i = 0;
                     while i < vis.len() {
@@ -813,8 +906,67 @@ impl Renderer {
                 }
             }
         }
+        stats.hidden = hidden.len() as u32;
+        stats.occlusion_us = occlusion_us;
         self.stats = stats;
         self.stream = stream;
+        self.depth = depth;
+        self.occluding = occluding;
+        if occlusion_verify() {
+            self.verify_hidden(&hidden);
+        }
+    }
+
+    /// True when the box is behind the occluders of the view last rendered.
+    pub fn hidden(&self, lo: Vec3, hi: Vec3) -> bool {
+        self.occluding && self.depth.hidden(lo, hi)
+    }
+
+    /// See [`occlusion_verify`]. Only depth-writing chunks: layers lie in the surfaces they cover.
+    fn verify_hidden(&mut self, hidden: &[usize]) {
+        let gl = &self.gl;
+        unsafe {
+            gl.color_mask(false, false, false, false);
+            gl.depth_mask(false);
+            gl.depth_func(glow::LESS);
+            gl.disable(glow::BLEND);
+            gl.bind_vertex_array(Some(self.vao));
+            let query = gl.create_query().unwrap();
+            for &i in hidden {
+                let d = &self.draws[i];
+                if !matches!(d.key.pass, Pass::Opaque | Pass::Masked) {
+                    continue;
+                }
+                gl.use_program(Some(self.progs[(d.key.pass == Pass::Masked) as usize]));
+                if d.key.two_sided {
+                    gl.disable(glow::CULL_FACE);
+                } else {
+                    gl.enable(glow::CULL_FACE);
+                }
+                gl.active_texture(glow::TEXTURE0);
+                gl.bind_texture(glow::TEXTURE_2D, Some(*self.textures.get(&d.key.tex).unwrap_or(&self.white)));
+                gl.begin_query(glow::ANY_SAMPLES_PASSED, query);
+                if let Some(b) = self.ibos[i] {
+                    gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(b));
+                    gl.draw_elements(glow::TRIANGLES, d.count, glow::UNSIGNED_INT, 0);
+                } else {
+                    gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, self.shared_ibo);
+                    gl.draw_elements(glow::TRIANGLES, d.count, glow::UNSIGNED_INT, d.first * 4);
+                }
+                gl.end_query(glow::ANY_SAMPLES_PASSED);
+                self.verified.0 += 1;
+                if gl.get_query_parameter_u32(query, glow::QUERY_RESULT) != 0 {
+                    self.verified.1 += 1;
+                    if self.verified.1 <= 40 {
+                        println!("occlude verify: world chunk {i} {:?}..{:?} was visible", d.lo, d.hi);
+                    }
+                }
+            }
+            gl.delete_query(query);
+            gl.color_mask(true, true, true, true);
+            gl.depth_mask(true);
+            gl.depth_func(glow::LEQUAL);
+        }
     }
 
     /// Releases the level's GL objects while their context is current.

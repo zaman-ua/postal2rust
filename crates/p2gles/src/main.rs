@@ -69,6 +69,16 @@ struct Gfx {
     r: renderer::Renderer,
 }
 
+/// Writes GL read-back pixels (RGBA, rows bottom-up) as a PNG.
+fn write_png(path: &std::path::Path, w: u32, h: u32, px: &[u8]) {
+    let flipped: Vec<u8> = px.chunks_exact(w as usize * 4).take(h as usize).rev().flatten().copied().collect();
+    let f = std::fs::File::create(path).expect("create png");
+    let mut enc = png::Encoder::new(std::io::BufWriter::new(f), w, h);
+    enc.set_color(png::ColorType::Rgba);
+    enc.set_depth(png::BitDepth::Eight);
+    enc.write_header().unwrap().write_image_data(&flipped).unwrap();
+}
+
 struct App {
     args: Args,
     data: Option<scene::SceneData>,
@@ -85,9 +95,58 @@ struct App {
     win_draws: u64,
     win_tris: u64,
     shot_done: bool,
+    /// Placed meshes' positions: viewpoints for `P2GLES_OCCLUDE_SWEEP`.
+    spots: Vec<Vec3>,
 }
 
 impl App {
+    /// `P2GLES_OCCLUDE_SWEEP=N`: renders N viewpoints over the map with and without occlusion
+    /// culling and compares the pictures pixel by pixel.
+    fn occlusion_sweep(&mut self, n: usize) {
+        let (w, h) = self.args.res;
+        let (mut differing, mut worst, mut draws, mut hidden, mut tris, mut us) = (0usize, 0usize, [0u64; 2], 0u64, [0u64; 2], 0u64);
+        for k in 0..n {
+            let spot = self.spots[(k * 7919 + 13) % self.spots.len()];
+            self.pos = spot + Vec3::new(1.0, 1.7, 1.0);
+            self.yaw = k as f32 * 2.399;
+            self.pitch = 0.0;
+            let vp = self.view_proj();
+            let pos = self.pos;
+            let g = self.gfx.as_mut().unwrap();
+            let mut shots = Vec::new();
+            for (j, on) in [true, false].into_iter().enumerate() {
+                g.r.occlude = on;
+                g.r.render(vp, pos, (w, h));
+                draws[j] += g.r.stats.draws as u64;
+                tris[j] += g.r.stats.tris;
+                if on {
+                    hidden += g.r.stats.hidden as u64;
+                    us += g.r.stats.occlusion_us as u64;
+                }
+                shots.push(g.r.read_pixels(w, h));
+            }
+            let d = shots[0].chunks_exact(4).zip(shots[1].chunks_exact(4)).filter(|(a, b)| a != b).count();
+            if d > 0 {
+                differing += 1;
+                if d > worst {
+                    worst = d;
+                    println!("view {k}: {d} pixels differ at {pos:?} yaw {:.2}", self.yaw);
+                    if let Some(dir) = std::env::var_os("P2GLES_SWEEP_DUMP") {
+                        // The picture with culling, without it, and the differing pixels in magenta.
+                        let mark: Vec<u8> = shots[0].chunks_exact(4).zip(shots[1].chunks_exact(4)).flat_map(|(a, b)| if a != b { [255, 0, 255, 255] } else { [b[0] / 3, b[1] / 3, b[2] / 3, 255] }).collect();
+                        for (name, px) in [("on", &shots[0]), ("off", &shots[1]), ("diff", &mark)] {
+                            write_png(&PathBuf::from(&dir).join(format!("view{k}-{name}.png")), w, h, px);
+                        }
+                    }
+                }
+            }
+        }
+        let g = self.gfx.as_ref().unwrap();
+        let n64 = n.max(1) as u64;
+        println!("occlusion sweep: {n} views, {differing} differ (worst {worst} pixels); draws {} with, {} without; triangles {} / {}; hidden chunks {} per view; raster {} us per view; verify {:?}",
+            draws[0] / n64, draws[1] / n64, tris[0] / n64, tris[1] / n64, hidden / n64, us / n64, g.r.verified);
+    }
+
     fn view_proj(&self) -> Mat4 {
         let dir = Vec3::new(self.yaw.cos() * self.pitch.cos(), self.pitch.sin(), self.yaw.sin() * self.pitch.cos());
         let (w, h) = self.args.res;
@@ -139,6 +198,7 @@ impl ApplicationHandler for App {
         let data = self.data.take().unwrap();
         let ropts = renderer::Options { chunk: self.args.chunk, fog: self.args.fog, no_cull: self.args.no_cull, skip_exports: Default::default() };
         let r = renderer::Renderer::new(gl, &data, &ropts);
+        self.spots = data.instances.iter().map(|i| i.transform.w_axis.truncate()).collect();
         // Camera.
         match self.args.cam {
             Some(v) => {
@@ -223,20 +283,17 @@ impl App {
         let g = self.gfx.as_mut().unwrap();
         g.r.render(vp, pos, (w, h));
         self.frames += 1;
+        if let Some(n) = std::env::var("P2GLES_OCCLUDE_SWEEP").ok().and_then(|s| s.parse::<usize>().ok()).filter(|_| self.frames == 3) {
+            self.occlusion_sweep(n);
+            el.exit();
+            return;
+        }
         // Screenshot: render a few frames then read back.
         if let Some(path) = self.args.shot.clone()
             && self.frames >= 4 && !self.shot_done
         {
             let px = g.r.read_pixels(w, h);
-            let mut flipped = Vec::with_capacity(px.len());
-            for row in (0..h as usize).rev() {
-                flipped.extend_from_slice(&px[row * w as usize * 4..(row + 1) * w as usize * 4]);
-            }
-            let f = std::fs::File::create(&path).expect("create png");
-            let mut enc = png::Encoder::new(std::io::BufWriter::new(f), w, h);
-            enc.set_color(png::ColorType::Rgba);
-            enc.set_depth(png::BitDepth::Eight);
-            enc.write_header().unwrap().write_image_data(&flipped).unwrap();
+            write_png(&path, w, h, &px);
             println!("screenshot -> {} ({} draws, {} tris)", path.display(), g.r.stats.draws, g.r.stats.tris);
             self.shot_done = true;
             el.exit();
@@ -292,7 +349,7 @@ fn main() {
         win_start: Instant::now(),
         win_draws: 0,
         win_tris: 0,
-        shot_done: false,
+        shot_done: false, spots: Vec::new(),
     };
     el.run_app(&mut app).unwrap();
 }

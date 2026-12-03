@@ -13,7 +13,7 @@ mod view;
 pub use view::View;
 
 use crate::dynamic::{CanvasDraw, Draw, Dynamic, Env, PackedMesh, ParticleDraw, TexIn};
-use crate::renderer::{Options, Renderer};
+use crate::renderer::{occlusion_verify, Options, Renderer};
 use scaled::ScaledTarget;
 use glow::HasContext;
 use glutin::context::{NotCurrentContext, NotCurrentGlContext, PossiblyCurrentContext};
@@ -87,6 +87,8 @@ pub enum Cmd {
 pub struct Drawn {
     pub draws: u32,
     pub tris: u64,
+    /// Left out as hidden behind the level's walls: (world chunks, meshes).
+    pub hidden: (u32, u32),
 }
 
 /// The answer to a [`Cmd::Frame`].
@@ -165,6 +167,8 @@ pub struct Backend {
     skip: Vec<String>,
     /// `P2GAME_GLES_CENSUS=1`: what the dynamic meshes are made of (diagnostic only).
     census: Option<Census>,
+    /// (meshes checked, wrongly culled) under `P2GLES_OCCLUDE_VERIFY`.
+    verified: (u64, u64),
     /// Detail that follows the GL thread's frame time (see [`crate::adapt`]).
     adapt: crate::adapt::Controller,
 }
@@ -260,7 +264,7 @@ impl Backend {
         }
         let gl = load_gl(&s.display);
         let dynamic = Dynamic::new(&gl);
-        Ok(Backend { gl, ctx, surface: s.surface, display: s.display, renderer: None, dynamic, scaled: ScaledTarget::from_env(), size: s.size, skip: std::env::var("P2GAME_GLES_SKIP").unwrap_or_default().split(',').map(str::to_string).filter(|x| !x.is_empty()).collect(), census: std::env::var_os("P2GAME_GLES_CENSUS").map(|_| Census::new()), phases: std::env::var_os("P2GAME_GLES_PHASES").map(|_| Phases::new()), adapt: Default::default() })
+        Ok(Backend { gl, ctx, surface: s.surface, display: s.display, renderer: None, dynamic, scaled: ScaledTarget::from_env(), size: s.size, skip: std::env::var("P2GAME_GLES_SKIP").unwrap_or_default().split(',').map(str::to_string).filter(|x| !x.is_empty()).collect(), census: std::env::var_os("P2GAME_GLES_CENSUS").map(|_| Census::new()), phases: std::env::var_os("P2GAME_GLES_PHASES").map(|_| Phases::new()), adapt: Default::default(), verified: (0, 0) })
     }
 
     fn execute(&mut self, cmd: Cmd) -> Option<Done> {
@@ -379,6 +383,7 @@ impl Backend {
                 }
             }
             let skip_world = self.skip.iter().any(|x| x == "world");
+            let mut behind_walls = Vec::new();
             if let Some(world) = self.renderer.as_mut().filter(|_| cam.world && !skip_world) {
                 if let Some((start, end, color)) = cam.fog {
                     world.fog = (start, end);
@@ -389,6 +394,18 @@ impl Backend {
                 drawn.draws += world.stats.draws;
                 drawn.tris += world.stats.tris;
                 let (d, tr) = (world.stats.draws as u64, world.stats.tris);
+                drawn.hidden.0 += world.stats.hidden;
+                // Meshes behind the walls the world was just culled with (the first-person weapon
+                // is drawn over everything).
+                let dynamic = &self.dynamic;
+                cam.meshes.retain(|m| {
+                    let hidden = !m.overlay && dynamic.world_bounds(m).is_some_and(|(lo, hi)| world.hidden(lo, hi));
+                    if hidden {
+                        behind_walls.push(m.clone());
+                    }
+                    !hidden
+                });
+                drawn.hidden.1 += behind_walls.len() as u32;
                 self.finish_phase(0, t, d, tr);
             }
             if let Some(c) = &mut self.census {
@@ -404,6 +421,14 @@ impl Backend {
             }
             let (d1, t1) = (self.dynamic.draws as u64, self.dynamic.tris);
             self.finish_phase(1, t, d1, t1);
+            if occlusion_verify() && !behind_walls.is_empty() {
+                self.verified.0 += behind_walls.len() as u64;
+                self.verified.1 += self.dynamic.verify_hidden(&self.gl, cam.view_proj, cam.pos, &cam.env, &behind_walls);
+                let world = self.renderer.as_ref().map(|w| w.verified).unwrap_or_default();
+                if self.verified.0 >> 12 != (self.verified.0 - behind_walls.len() as u64) >> 12 {
+                    println!("occlude verify: meshes {:?}, world chunks {world:?} (checked, visible)", self.verified);
+                }
+            }
             let t = Instant::now();
             self.dynamic.render_particles(&self.gl, cam.view_proj, cam.pos, &cam.env, &mut cam.particles);
             let (d2, t2) = (self.dynamic.draws as u64, self.dynamic.tris);

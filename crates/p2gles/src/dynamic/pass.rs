@@ -190,6 +190,35 @@ impl JointTexture {
 }
 
 impl Dynamic {
+    /// The world box a draw's vertices lie in; `None` if unknown.
+    pub fn world_bounds(&self, d: &Draw) -> Option<(Vec3, Vec3)> {
+        self.meshes.get(&d.mesh)?.bounds.world(&d.model, d.joints.as_ref().map(|j| j.as_slice()))
+    }
+
+    /// `P2GLES_OCCLUDE_VERIFY`: draws what was culled, unseen, each inside an occlusion query
+    /// against the finished depth buffer. Returns how many had samples pass: wrong culls.
+    pub fn verify_hidden(&mut self, gl: &glow::Context, vp: Mat4, cam: Vec3, env: &Env, hidden: &[Draw]) -> u64 {
+        let (draws, tris, kinds) = (self.draws, self.tris, self.kinds);
+        let mut wrong = 0;
+        unsafe {
+            gl.color_mask(false, false, false, false);
+            let query = gl.create_query().unwrap();
+            for d in hidden {
+                gl.begin_query(glow::ANY_SAMPLES_PASSED, query);
+                self.render(gl, vp, cam, env, &mut vec![d.clone()]);
+                gl.end_query(glow::ANY_SAMPLES_PASSED);
+                if gl.get_query_parameter_u32(query, glow::QUERY_RESULT) != 0 {
+                    wrong += 1;
+                    println!("occlude verify: mesh {:x} (skinned {}) at {:?} was visible", d.mesh, d.joints.is_some(), self.world_bounds(d));
+                }
+            }
+            gl.delete_query(query);
+            gl.color_mask(true, true, true, true);
+        }
+        (self.draws, self.tris, self.kinds) = (draws, tris, kinds);
+        wrong
+    }
+
     /// Diagnostics (`P2GAME_GLES_CENSUS`): (mesh key, skinned, distance to `cam`, triangles) per draw.
     pub fn census(&self, draws: &[Draw], cam: Vec3) -> Vec<(u64, bool, f32, u64)> {
         draws

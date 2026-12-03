@@ -1,5 +1,6 @@
 //! The vertex layout of `DYN_VS`: packing (no GL, any thread) and upload.
 
+use glam::{Mat4, Vec3};
 use glow::HasContext;
 use std::cell::Cell;
 
@@ -24,6 +25,68 @@ pub struct PackedMesh {
     pub(super) indices: Vec<u8>,
     pub(super) count: i32,
     pub(super) extended_joints: bool,
+    pub(super) bounds: std::sync::Arc<Bounds>,
+}
+
+/// A box given by its centre and half extents.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Box3 {
+    pub(super) centre: Vec3,
+    pub(super) half: Vec3,
+}
+
+impl Box3 {
+    /// The box around this one moved by `m`.
+    fn moved(self, m: &Mat4) -> (Vec3, Vec3) {
+        let c = m.transform_point3(self.centre);
+        let h = m.x_axis.truncate().abs() * self.half.x + m.y_axis.truncate().abs() * self.half.y + m.z_axis.truncate().abs() * self.half.z;
+        (c - h, c + h)
+    }
+}
+
+/// Where a mesh's vertices can end up.
+pub(super) struct Bounds {
+    /// The box of all vertices, in mesh space.
+    whole: Box3,
+    /// Per joint, the box of the vertices it moves; `None` if the weights of some vertex do not
+    /// add up to one (a skinned vertex is then not bound by its joints' boxes).
+    joints: Option<Vec<(u16, Box3)>>,
+}
+
+impl Bounds {
+    fn of(m: &MeshIn) -> Bounds {
+        let boxed = |lo: Vec3, hi: Vec3| Box3 { centre: (lo + hi) * 0.5, half: (hi - lo) * 0.5 };
+        let empty = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
+        let (mut lo, mut hi) = empty;
+        let mut per: std::collections::BTreeMap<u16, (Vec3, Vec3)> = Default::default();
+        let mut normalised = true;
+        for (i, p) in m.pos.iter().enumerate() {
+            let p = Vec3::from(*p);
+            (lo, hi) = (lo.min(p), hi.max(p));
+            let Some(joints) = m.joints.and_then(|a| a.get(i)) else { continue };
+            let weights = m.weights.and_then(|a| a.get(i).copied()).unwrap_or([1.0, 0.0, 0.0, 0.0]);
+            normalised &= (weights.iter().sum::<f32>() - 1.0).abs() < 0.02 && weights.iter().all(|&w| w >= 0.0);
+            for (&j, w) in joints.iter().zip(weights) {
+                if w > 0.0 {
+                    let b = per.entry(j).or_insert(empty);
+                    *b = (b.0.min(p), b.1.max(p));
+                }
+            }
+        }
+        let joints = (m.joints.is_some() && normalised).then(|| per.into_iter().map(|(j, (lo, hi))| (j, boxed(lo, hi))).collect());
+        Bounds { whole: boxed(lo, hi), joints }
+    }
+
+    /// The world box of the mesh as drawn with `model`, or skinned with `joints`; `None` if unknown.
+    pub(super) fn world(&self, model: &Mat4, joints: Option<&[Mat4]>) -> Option<(Vec3, Vec3)> {
+        let Some(joints) = joints else { return Some(self.whole.moved(model)) };
+        let mut out: Option<(Vec3, Vec3)> = None;
+        for &(j, b) in self.joints.as_ref()? {
+            let (lo, hi) = b.moved(joints.get(j as usize)?);
+            out = Some(out.map_or((lo, hi), |o| (o.0.min(lo), o.1.max(hi))));
+        }
+        out
+    }
 }
 
 /// Interleaves a mesh into the layout of `DYN_VS` (no GL calls); `None` if there is nothing to draw.
@@ -55,7 +118,7 @@ pub fn pack_mesh(m: &MeshIn) -> Option<PackedMesh> {
     }
     debug_assert_eq!(buf.len(), n * STRIDE);
     let indices = m.indices.iter().flat_map(|i| i.to_ne_bytes()).collect();
-    Some(PackedMesh { vertices: buf, indices, count: m.indices.len() as i32, extended_joints })
+    Some(PackedMesh { vertices: buf, indices, count: m.indices.len() as i32, extended_joints, bounds: std::sync::Arc::new(Bounds::of(m)) })
 }
 
 pub(super) struct GpuMesh {
@@ -64,6 +127,7 @@ pub(super) struct GpuMesh {
     pub(super) ibo: glow::Buffer,
     pub(super) count: i32,
     pub(super) extended_joints: bool,
+    pub(super) bounds: std::sync::Arc<Bounds>,
     /// Whether this VAO has the per-instance attributes enabled (vertex array state).
     pub(super) instanced: Cell<bool>,
 }
@@ -86,13 +150,33 @@ pub(super) unsafe fn new_mesh(gl: &glow::Context, packed: &PackedMesh) -> GpuMes
         let ibo = gl.create_buffer().unwrap();
         gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(ibo));
         gl.buffer_data_u8_slice(glow::ELEMENT_ARRAY_BUFFER, &packed.indices, glow::STATIC_DRAW);
-        GpuMesh { vao, vbo, ibo, count: packed.count, extended_joints: packed.extended_joints, instanced: Cell::new(false) }
+        GpuMesh { vao, vbo, ibo, count: packed.count, extended_joints: packed.extended_joints, bounds: packed.bounds.clone(), instanced: Cell::new(false) }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bounds_follow_the_model_matrix_and_the_joints() {
+        let mesh = MeshIn {
+            pos: &[[0.0, 0.0, 0.0], [2.0, 0.0, 0.0], [0.0, 4.0, 0.0]],
+            normal: None,
+            uv0: None,
+            uv1: None,
+            color: None,
+            joints: Some(&[[0, 0, 0, 0], [1, 0, 0, 0], [1, 0, 0, 0]]),
+            weights: None,
+            indices: &[0, 1, 2],
+        };
+        let b = Bounds::of(&mesh);
+        let moved = Mat4::from_translation(Vec3::new(10.0, 0.0, 0.0));
+        assert_eq!(b.world(&moved, None), Some((Vec3::new(10.0, 0.0, 0.0), Vec3::new(12.0, 4.0, 0.0))));
+        // Joint 1 (the second and third vertex) is moved away, joint 0 stays.
+        assert_eq!(b.world(&moved, Some(&[Mat4::IDENTITY, moved])), Some((Vec3::ZERO, Vec3::new(12.0, 4.0, 0.0))));
+        assert_eq!(b.world(&moved, Some(&[Mat4::IDENTITY])), None, "a missing joint: unknown");
+    }
 
     #[test]
     fn packing_preserves_weighted_joint_indices_above_the_uniform_limit() {
