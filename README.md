@@ -112,7 +112,7 @@ Useful switches (environment variables):
 
 Controls are the game's own: your `User.ini` bindings are read, so keyboard and mouse work as in POSTAL 2 (see the [upstream list](https://github.com/lukaisimcard/postal2rust#controls)).
 
-**Gamepad** (any pad Linux sees as `/dev/input/event*`, e.g. Xbox through the `xpad` driver) uses the game's own Xbox layout: left stick to move, right stick to look, RT fire, LT alt-fire, A jump, B use / back, X use item, Y hands, LB/RB previous/next weapon, d-pad throw / inventory, Start menu, Back map, L3 crouch, R3 kick. `P2GAME_PAD_SPEED` sets the look speed (default 11), `P2GAME_PAD=0` turns pads off.
+**Gamepad** (any pad Linux sees as `/dev/input/event*`, e.g. Xbox through the `xpad` driver) uses the game's own Xbox layout: left stick to move, right stick to look, RT fire, LT alt-fire, A jump, B unzip (piss) / back, X use item, Y hands, LB/RB previous/next weapon, d-pad throw / inventory, Start menu, Back map, L3 crouch, R3 kick. `P2GAME_PAD_SPEED` sets the look speed (default 11), `P2GAME_PAD=0` turns pads off.
 
 ## Building
 
