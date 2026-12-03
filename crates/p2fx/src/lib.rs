@@ -6,6 +6,7 @@
 //! - [`load`] resolves classes / actors into self-contained [`load::FxSystem`] definitions.
 //! - [`sim`] is the CPU simulation (UE2 rules, Unreal space).
 //! - [`geom`] builds per-sub-emitter vertex batches (billboards, strips, sparks, beams, meshes).
+//! - [`draw`] walks a frame of script-driven effects for a renderer: what to draw and how.
 //! - `FxPlugin` (feature `bevy`) ticks every emitter in parallel, rebuilds the batches in parallel and uploads one
 //!   mesh per sub-emitter drawn with `ParticleMaterial`, which reproduces the UE2 draw styles.
 //!
@@ -17,6 +18,7 @@
 
 pub mod collide;
 pub mod decal;
+pub mod draw;
 pub mod geom;
 pub mod load;
 #[cfg(feature = "bevy")]

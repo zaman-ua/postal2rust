@@ -14,7 +14,7 @@ pub mod clock;
 pub mod config;
 pub mod demo;
 pub mod frontend;
-#[cfg(feature = "legacy-bevy")]
+#[cfg(any(feature = "legacy-bevy", feature = "native-gles"))]
 pub mod fx_glue;
 pub mod gibs;
 pub mod host;

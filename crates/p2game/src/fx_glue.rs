@@ -263,7 +263,7 @@ struct Demo {
     at: Option<(Vec3, Vec3)>,
 }
 
-use bevy::math::Vec3;
+use glam::Vec3;
 use uscript::host::SpawnParams;
 use uscript::vm::{ObjId, Value};
 

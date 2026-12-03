@@ -1,12 +1,13 @@
 //! The window frontend without Bevy (feature `native-gles`, docs/BEVY_REMOVAL_PLAN.md): a winit
 //! window, p2gles for drawing, the engine-free game session and front end.
 //!
-//! So far: the baked world, the sky, movers and decorations, characters and props, the HUD and
-//! menus from script, keyboard and mouse, the player and cutscene cameras, zone fog, saves and
-//! travel. Not yet: particles and decals, first-person weapons, the video settings, gamepads.
+//! So far: the baked world, the sky, movers and decorations, characters and props, particles and
+//! decals, the HUD and menus from script, keyboard and mouse, the player and cutscene cameras, zone
+//! fog, saves and travel. Not yet: first-person weapons, the video settings, gamepads.
 
 mod app;
 mod characters;
+mod fx;
 mod input;
 mod props;
 mod scenery;

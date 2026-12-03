@@ -1,6 +1,7 @@
 //! The window and its frame loop.
 
 use super::characters::Characters;
+use super::fx::Effects;
 use super::input::Input;
 use super::props::PropScene;
 use super::store::Store;
@@ -65,6 +66,7 @@ pub(super) struct App {
     store: Store,
     characters: Characters,
     props: PropScene,
+    effects: Effects,
     reload: bool,
     held: u32,
     /// Ticked frames of the world, across levels.
@@ -103,6 +105,11 @@ impl App {
             store: Store::default(),
             characters: Characters::default(),
             props: PropScene::default(),
+            effects: {
+                let effects = Effects::default();
+                p2game::fx_glue::set_frame_queue(effects.queue.clone());
+                effects
+            },
             reload: true,
             held: 0,
             world_frames: 0,
@@ -156,6 +163,7 @@ impl App {
         let size = screen.window.inner_size();
         let (w, h) = (size.width.max(1), size.height.max(1));
         if std::mem::take(&mut self.reload) {
+            self.effects.clear(&mut self.store, &mut screen.link);
             let (eye, direction) = self.level.load(&mut self.game, &mut self.props, &mut self.store, &mut screen.link, self.world_frames);
             self.camera = Camera { eye: eye + Vec3::Y * 1.2, rotation: Quat::from_rotation_y(-(-direction.z).atan2(direction.x) - std::f32::consts::FRAC_PI_2), ..Camera::default() };
             self.zone_fog = ZoneFog::default();
@@ -225,6 +233,9 @@ impl App {
             (self.camera.eye, self.camera.rotation) = facing(location, rotation);
         }
 
+        if let Some((eye, target)) = self.effects.receive() {
+            (self.camera.eye, self.camera.rotation) = (eye, looking_along(target - eye));
+        }
         self.script.log(self.world_frames, self.camera.eye, self.camera.rotation * Vec3::NEG_Z);
         if let Some((position, direction)) = self.script.at(self.world_frames) {
             (self.camera.eye, self.camera.rotation) = (position, looking_along(direction));
@@ -241,6 +252,7 @@ impl App {
         let time = self.started.elapsed().as_secs_f32() % 3600.0;
         let min_radius = min_screen_radius(h as f32);
         let mut meshes = Vec::new();
+        let mut particles = Vec::new();
         {
             let host = self.game.host.clone();
             let player = self.game.player_controller;
@@ -255,6 +267,7 @@ impl App {
             self.characters.sync(&host, vm, &mut self.store, &mut screen.link);
             let own = OwnBody::hidden(vm, player, out.player_view);
             self.characters.draws(&host, vm, &view, own.as_ref(), &mut meshes);
+            self.effects.draws(self.camera.eye, self.camera.rotation, &mut self.store, &mut screen.link, &mut particles);
         }
         let sky = self.level.scenery.sky(self.camera.rotation, self.camera.fov, aspect, time);
         let (db, items) = natives::with_context(|ctx| (ctx.db.clone(), std::mem::take(&mut ctx.canvas.items)));
@@ -283,7 +296,7 @@ impl App {
         }
         // The sky zone shows wherever the world does not cover it.
         let clear = (!self.level.scenery.has_sky()).then_some(fog_color);
-        cameras.push(CameraFrame { view_proj, pos: camera.eye, clear, fog: Some(camera.fog), world: true, env, meshes, particles: Vec::new() });
+        cameras.push(CameraFrame { view_proj, pos: camera.eye, clear, fog: Some(camera.fog), world: true, env, meshes, particles });
         screen.link.send(Cmd::Frame(Box::new(Frame {
             size: (w, h),
             cameras,

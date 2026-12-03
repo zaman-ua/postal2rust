@@ -23,6 +23,14 @@ impl Store {
         Some(self.last)
     }
 
+    /// New contents for a mesh made by [`Store::mesh`]; false if there is nothing to draw (the old
+    /// contents stay).
+    pub(super) fn update_mesh(&mut self, link: &mut Link, key: u64, mesh: &MeshIn) -> bool {
+        let Some(packed) = pack_mesh(mesh) else { return false };
+        link.send(Cmd::Mesh(key, packed));
+        true
+    }
+
     pub(super) fn remove_mesh(&mut self, link: &mut Link, key: u64) {
         link.send(Cmd::RemoveMesh(key));
     }

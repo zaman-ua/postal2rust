@@ -173,7 +173,7 @@ fn main() {
     p2game::subtitles::install();
     // LevelInfo wall clock (Year/Month/Day/Hour/Minute...): save slot timestamps read it.
     p2game::clock::install();
-    #[cfg(feature = "legacy-bevy")]
+    #[cfg(any(feature = "legacy-bevy", feature = "native-gles"))]
     p2game::fx_glue::install(&args.root);
     let cfg = BootConfig::load(&system).unwrap_or_else(|e| {
         eprintln!("cannot read ini files in {}: {e}", system.display());

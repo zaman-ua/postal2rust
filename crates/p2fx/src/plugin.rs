@@ -332,6 +332,12 @@ impl FxAssets {
             .clone()
     }
 
+    /// The material of a batch drawn as `look` says.
+    pub(crate) fn look(&mut self, images: &mut Assets<Image>, mats: &mut Assets<ParticleMaterial>, look: &crate::draw::Look) -> Handle<ParticleMaterial> {
+        let key = ParticleKey { style: look.style, z_test: look.z_test, z_write: look.z_write };
+        self.material(images, mats, look.texture.as_ref(), look.repeat, key, look.alpha_test, look.alpha_ref, look.order)
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn material(&mut self, images: &mut Assets<Image>, mats: &mut Assets<ParticleMaterial>, tex: Option<&Arc<TexData>>, repeat: bool, key: ParticleKey, alpha_test: bool, alpha_ref: i32, order: i32) -> Handle<ParticleMaterial> {
         let tex_id = tex.map_or(0, |t| Arc::as_ptr(t) as usize);

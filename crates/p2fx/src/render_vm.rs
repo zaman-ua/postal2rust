@@ -5,15 +5,16 @@
 //! entity per (system, sub-emitter / mesh section) and one per decal, rebuilds their vertices for
 //! the current camera, and despawns entities of systems or decals that are gone.
 
-use crate::geom::{Batch, View, build_emitter_def, build_mesh_section, to_unreal};
+use crate::draw::{Batches, Key, Look};
+use crate::geom::{View, to_unreal};
 use crate::vm::FxFrame;
-use crate::{FxAssets, ParticleKey, ParticleMaterial, empty_mesh, fill_mesh};
+use crate::{FxAssets, ParticleMaterial, empty_mesh, fill_mesh};
 use bevy::camera::visibility::NoFrustumCulling;
 use bevy::light::{NotShadowCaster, NotShadowReceiver};
 use bevy::prelude::*;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
-use upkg::emitter::{DrawStyle, EmitterKind};
+use upkg::emitter::EmitterKind;
 
 /// The latest frame from the game host (replace each frame).
 #[derive(Resource, Clone, Default)]
@@ -28,17 +29,13 @@ pub struct FxFirstPersonLayer(pub Option<usize>);
 #[derive(Component)]
 pub struct VmFxBatch;
 
-/// (system id, sub-emitter, section) -> entity + mesh.
+/// The entity and mesh of every batch on screen.
 #[derive(Resource, Default)]
 struct VmEntities {
-    systems: HashMap<(u64, usize, usize), (Entity, Handle<Mesh>)>,
+    systems: HashMap<Key, (Entity, Handle<Mesh>)>,
     decals: HashMap<u64, Entity>,
     last: Option<FxFrame>,
-    /// First batch of entities spawned last frame. A new entity is not drawn on the frame it is
-    /// spawned, so an effect that lives a single frame (pistol / shotgun muzzle flash, life
-    /// 0.05 s) never reached the screen; its first batch is shown on the next frame instead,
-    /// if the system has nothing newer to draw by then (FIDELITY #9, p10 shotgun cloud).
-    fresh: HashMap<(u64, usize, usize), Batch>,
+    batches: Batches,
 }
 
 pub struct FxVmPlugin;
@@ -99,128 +96,82 @@ fn draw_vm_frame(
         })
     });
 
-    let mut alive: HashSet<(u64, usize, usize)> = HashSet::new();
-    let mut batch = Batch::default();
     let debug = std::env::var_os("P2FX_DEBUG").is_some();
-    let held = std::mem::take(&mut ents.fresh);
-    for sys in &frame.systems {
-        let (view, layer) = match (&fp, sys.first_person) {
-            (Some((l, v)), true) => (*v, Some(l.clone())),
-            _ => (view, None),
-        };
-        for (i, def) in sys.defs.iter().enumerate() {
-            let st = &sys.state.emitters[i];
-            let res = &sys.res[i];
-            let sections: Vec<(usize, Option<usize>)> = match (&res.mesh, def.kind == EmitterKind::Mesh) {
-                (Some(m), true) => (0..m.sections.len()).map(|s| (s, Some(s))).collect(),
-                (None, true) => vec![],
-                _ => vec![(0, None)],
-            };
-            for (s, section) in sections {
-                let key = (sys.id, i, s);
-                batch.clear();
-                if !(st.disabled && st.live == 0) {
-                    match (section, &res.mesh) {
-                        (Some(s), Some(m)) => build_mesh_section(def, st, &sys.owner, m, s, &mut batch),
-                        _ => build_emitter_def(def, st, &sys.owner, &view, &mut batch),
-                    }
-                }
-                let created = !ents.systems.contains_key(&key);
-                if batch.is_empty() {
-                    if let Some(b) = held.get(&key) {
-                        batch.clone_from(b);
-                    }
-                }
-                alive.insert(key);
-                if let Ok(tc) = std::env::var("P2FX_TRACE_CLASS") {
-                    if sys.class.contains(tc.as_str()) {
-                        let span = if batch.positions.len() >= 2 { (Vec3::from(batch.positions[0]) - Vec3::from(batch.positions[batch.positions.len() - 1])).length() } else { 0.0 };
-                        let fwd = cam.forward();
-                        let ahead: Vec<f32> = batch.positions.iter().map(|p| (Vec3::from(*p) - cam.translation()).dot(*fwd)).collect();
-                        eprintln!("p2fx trace ahead(m)={ahead:?} uv={:?} idx={:?}", batch.uv0, batch.indices);
-                        let es = &sys.state.emitters[i];
-                        eprintln!(
-                            "p2fx trace-state disabled={} active={} max={} pps={} ipps={} auto={} allow={} respawn={} kill={} init={} sys_t={:.2}",
-                            es.disabled, es.active_particles, es.max_active, es.particles_per_second, es.initial_particles_per_second,
-                            es.automatic_initial_spawning, es.allow_particle_spawn, es.respawn_dead_particles, es.kill_pending, es.initialized, sys.state.time
-                        );
-                        eprintln!("p2fx trace {} [{i}] new={} live={} verts={} color={:?} span(m)={span:.3} size={:?} owner={:?} first={:?} cam={:.1} fpview={:?} layer={:?} tex={:?} style={:?}", sys.class, !ents.systems.contains_key(&key), st.live, batch.positions.len(), batch.colors.first(), def.start_size_range.x, sys.owner.location, batch.positions.first(), cam.translation(), sys.first_person.then_some(view.location), layer.is_some(), res.texture.as_ref().map(|t| &t.name), def.draw_style);
-                    }
-                }
-                if debug && !batch.positions.is_empty() {
-                    let (mut lo, mut hi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
-                    for p in &batch.positions {
-                        lo = lo.min(Vec3::from(*p));
-                        hi = hi.max(Vec3::from(*p));
-                    }
-                    let ext = hi - lo;
-                    let near = batch.positions.iter().map(|p| (Vec3::from(*p) - cam.translation()).length()).fold(f32::MAX, f32::min);
-                    if ext.max_element() > 3.0 || near < 1.0 {
-                        eprintln!("p2fx vm batch {} [{i}] {:?} dir={} verts={} extent(m)={ext:.1} near(m)={near:.2} cam={:.1} live={}", sys.class, def.kind, def.use_direction_as, batch.positions.len(), cam.translation(), st.live);
-                    }
-                }
-                let lines = def.kind == EmitterKind::Spark;
-                let (entity, mesh) = ents
-                    .systems
-                    .entry(key)
-                    .or_insert_with(|| {
-                        let pk = ParticleKey { style: def.draw_style as u8, z_test: def.z_test, z_write: def.z_write };
-                        let (tex, pk, alpha_test, repeat) = match (section, &res.mesh) {
-                            (Some(s), Some(m)) => {
-                                let sec = &m.sections[s];
-                                let k = if def.use_mesh_blend_mode {
-                                    ParticleKey { style: sec.style as u8, z_test: true, z_write: sec.style == DrawStyle::Regular }
-                                } else {
-                                    pk
-                                };
-                                (sec.texture.clone(), k, def.alpha_test || sec.masked, true)
-                            }
-                            _ => (res.texture.clone(), pk, def.alpha_test, def.kind == EmitterKind::Beam),
-                        };
-                        let mesh = meshes.add(empty_mesh(lines));
-                        let mat = cache.material(&mut images, &mut mats, tex.as_ref(), repeat, pk, alpha_test, def.alpha_ref, i as i32);
-                        // Visible from the first frame: one-frame effects (muzzle flashes) never get
-                        // a second frame, and the visibility query below cannot see an entity whose
-                        // spawn command has not been applied yet.
-                        let vis0 = if batch.is_empty() { Visibility::Hidden } else { Visibility::Inherited };
-                        let mut ec = commands.spawn((Mesh3d(mesh.clone()), MeshMaterial3d(mat), Transform::IDENTITY, vis0, NoFrustumCulling, NotShadowCaster, NotShadowReceiver, VmFxBatch));
-                        if let Some(l) = &layer {
-                            ec.insert(l.clone());
-                        }
-                        let e = ec.id();
-                        (e, mesh)
-                    })
-                    .clone();
-                let empty = batch.is_empty();
-                if let Ok(mut v) = vis.get_mut(entity) {
-                    let want = if empty { Visibility::Hidden } else { Visibility::Inherited };
-                    if *v != want {
-                        *v = want;
-                    }
-                }
-                if !empty {
-                    // A mesh spawned this frame is not yet in Assets until commands apply, but
-                    // `meshes.add` inserted it synchronously, so get_mut works; re-insert if not.
-                    let found = if let Some(mut m) = meshes.get_mut(mesh.id()) {
-                        fill_mesh(&mut m, &batch);
-                        true
-                    } else {
-                        false
-                    };
-                    if !found {
-                        let mut m = empty_mesh(lines);
-                        fill_mesh(&mut m, &batch);
-                        let _ = meshes.insert(mesh.id(), m);
-                    }
-                    if created {
-                        ents.fresh.insert(key, batch.clone());
-                    }
-                }
+    let VmEntities { systems, decals, batches, .. } = &mut *ents;
+    batches.systems(&frame, &view, fp.as_ref().map(|(_, v)| v), |s| {
+        let (sys, i, batch) = (s.system, s.emitter(), s.batch);
+        let (def, res, st) = (&sys.defs[i], &sys.res[i], &sys.state.emitters[i]);
+        let layer = fp.as_ref().filter(|_| s.first_person).map(|(l, _)| l.clone());
+        if let Ok(tc) = std::env::var("P2FX_TRACE_CLASS") {
+            if sys.class.contains(tc.as_str()) {
+                let span = if batch.positions.len() >= 2 { (Vec3::from(batch.positions[0]) - Vec3::from(batch.positions[batch.positions.len() - 1])).length() } else { 0.0 };
+                let fwd = cam.forward();
+                let ahead: Vec<f32> = batch.positions.iter().map(|p| (Vec3::from(*p) - cam.translation()).dot(*fwd)).collect();
+                eprintln!("p2fx trace ahead(m)={ahead:?} uv={:?} idx={:?}", batch.uv0, batch.indices);
+                eprintln!(
+                    "p2fx trace-state disabled={} active={} max={} pps={} ipps={} auto={} allow={} respawn={} kill={} init={} sys_t={:.2}",
+                    st.disabled, st.active_particles, st.max_active, st.particles_per_second, st.initial_particles_per_second,
+                    st.automatic_initial_spawning, st.allow_particle_spawn, st.respawn_dead_particles, st.kill_pending, st.initialized, sys.state.time
+                );
+                eprintln!("p2fx trace {} [{i}] new={} live={} verts={} color={:?} span(m)={span:.3} size={:?} owner={:?} first={:?} cam={:.1} fpview={:?} layer={:?} tex={:?} style={:?}", sys.class, s.new, st.live, batch.positions.len(), batch.colors.first(), def.start_size_range.x, sys.owner.location, batch.positions.first(), cam.translation(), sys.first_person.then_some(s.view.location), layer.is_some(), res.texture.as_ref().map(|t| &t.name), def.draw_style);
             }
         }
-    }
-    ents.systems.retain(|k, (e, _)| {
-        let keep = alive.contains(k);
+        if debug && !batch.positions.is_empty() {
+            let (mut lo, mut hi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
+            for p in &batch.positions {
+                lo = lo.min(Vec3::from(*p));
+                hi = hi.max(Vec3::from(*p));
+            }
+            let ext = hi - lo;
+            let near = batch.positions.iter().map(|p| (Vec3::from(*p) - cam.translation()).length()).fold(f32::MAX, f32::min);
+            if ext.max_element() > 3.0 || near < 1.0 {
+                eprintln!("p2fx vm batch {} [{i}] {:?} dir={} verts={} extent(m)={ext:.1} near(m)={near:.2} cam={:.1} live={}", sys.class, def.kind, def.use_direction_as, batch.positions.len(), cam.translation(), st.live);
+            }
+        }
+        let lines = def.kind == EmitterKind::Spark;
+        let (entity, mesh) = systems
+            .entry(s.key)
+            .or_insert_with(|| {
+                let look = s.look();
+                let mesh = meshes.add(empty_mesh(lines));
+                let mat = cache.look(&mut images, &mut mats, &look);
+                // Visible from the first frame: one-frame effects (muzzle flashes) never get
+                // a second frame, and the visibility query below cannot see an entity whose
+                // spawn command has not been applied yet.
+                let vis0 = if batch.is_empty() { Visibility::Hidden } else { Visibility::Inherited };
+                let mut ec = commands.spawn((Mesh3d(mesh.clone()), MeshMaterial3d(mat), Transform::IDENTITY, vis0, NoFrustumCulling, NotShadowCaster, NotShadowReceiver, VmFxBatch));
+                if let Some(l) = &layer {
+                    ec.insert(l.clone());
+                }
+                let e = ec.id();
+                (e, mesh)
+            })
+            .clone();
+        let empty = batch.is_empty();
+        if let Ok(mut v) = vis.get_mut(entity) {
+            let want = if empty { Visibility::Hidden } else { Visibility::Inherited };
+            if *v != want {
+                *v = want;
+            }
+        }
+        if !empty {
+            // A mesh spawned this frame is not yet in Assets until commands apply, but
+            // `meshes.add` inserted it synchronously, so get_mut works; re-insert if not.
+            let found = if let Some(mut m) = meshes.get_mut(mesh.id()) {
+                fill_mesh(&mut m, batch);
+                true
+            } else {
+                false
+            };
+            if !found {
+                let mut m = empty_mesh(lines);
+                fill_mesh(&mut m, batch);
+                let _ = meshes.insert(mesh.id(), m);
+            }
+        }
+    });
+    systems.retain(|k, (e, _)| {
+        let keep = batches.contains(k);
         if !keep {
             commands.entity(*e).despawn();
         }
@@ -229,10 +180,9 @@ fn draw_vm_frame(
 
     // Decals: geometry is static, built once.
     let mut live_decals = HashSet::new();
-    let no_decals = std::env::var_os("P2FX_NO_DECALS").is_some();
-    for d in frame.decals.iter().filter(|_| !no_decals) {
+    for d in crate::draw::decals(&frame) {
         live_decals.insert(d.id);
-        if ents.decals.contains_key(&d.id) {
+        if decals.contains_key(&d.id) {
             continue;
         }
         let mut m = empty_mesh(false);
@@ -247,12 +197,11 @@ fn draw_vm_frame(
             eprintln!("p2fx draw decal {} verts={} idx={} lo={lo:.1} hi={hi:.1} bad_uv={bad_uv} cam={:.1}", d.id, d.batch.positions.len(), d.batch.indices.len(), cam.translation());
         }
         let mesh = meshes.add(m);
-        let key = ParticleKey { style: d.style as u8, z_test: true, z_write: false };
-        let mat = cache.material(&mut images, &mut mats, d.texture.as_ref(), false, key, false, 0, -50);
+        let mat = cache.look(&mut images, &mut mats, &Look::decal(d));
         let e = commands.spawn((Mesh3d(mesh), MeshMaterial3d(mat), Transform::IDENTITY, Visibility::Inherited, NoFrustumCulling, NotShadowCaster, NotShadowReceiver)).id();
-        ents.decals.insert(d.id, e);
+        decals.insert(d.id, e);
     }
-    ents.decals.retain(|id, e| {
+    decals.retain(|id, e| {
         let keep = live_decals.contains(id);
         if !keep {
             commands.entity(*e).despawn();
