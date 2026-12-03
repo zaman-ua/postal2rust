@@ -732,6 +732,32 @@ impl MenuHost {
         Some(w)
     }
 
+    /// The root window's cursor (`Root.MouseX/Y`, in GUI units), while a menu is up.
+    pub fn menu_mouse(&self, vm: &Vm) -> Option<(f32, f32)> {
+        let root = self.base_menu?;
+        if !self.menu_active(vm) {
+            return None;
+        }
+        let f = |n: &str| vm.get_prop(root, n).map(|v| v.as_float()).unwrap_or(0.0);
+        Some((f("MouseX"), f("MouseY")))
+    }
+
+    /// Script moved the root cursor itself (`Root.MoveMouse` from pad menu navigation: the
+    /// original only warps the OS cursor with `SETMOUSE` on Windows). The root re-reads
+    /// `WindowsMouseX/Y` every paint, so the viewport and the OS cursor follow the script.
+    pub fn adopt_menu_mouse(&self, vm: &mut Vm, before: Option<(f32, f32)>) {
+        let (Some(before), Some(now), Some(root)) = (before, self.menu_mouse(vm), self.base_menu) else { return };
+        if (now.0 - before.0).abs() < 0.01 && (now.1 - before.1).abs() < 0.01 {
+            return;
+        }
+        let scale = vm.get_prop(root, "GUIScale").map(|v| v.as_float()).filter(|s| *s > 0.0).unwrap_or(1.0);
+        let p = (now.0 * scale, now.1 * scale);
+        self.set_mouse(vm, p.0, p.1);
+        if has_context() {
+            with_context(|ctx| ctx.warp_mouse = Some(p));
+        }
+    }
+
     /// True while the root window wants a cursor (a menu is up: `bWindowsMouseAvailable` hosts
     /// only get a `SelectedCursor`, so the host draws the root's `MouseWindow.Cursor` itself).
     pub fn menu_active(&self, vm: &Vm) -> bool {

@@ -471,6 +471,7 @@ impl Frontend {
             }
         }
         let key_trace = std::env::var_os("P2GAME_KEY_TRACE").is_some();
+        let menu_mouse = mh.menu_mouse(vm);
         for e in events {
             let mouse_axis = matches!(e.key, Key::MOUSE_X | Key::MOUSE_Y);
             if e.key.is_axis() {
@@ -501,6 +502,7 @@ impl Frontend {
                 input.process(&mut t, e.key, e.action, e.delta);
             }
         }
+        mh.adopt_menu_mouse(vm, menu_mouse);
         // Typed characters for console/edit boxes (KeyType).
         for ch in inp.typed {
             mh.key_type(vm, Key::UNICODE.0, &ch.to_string());
