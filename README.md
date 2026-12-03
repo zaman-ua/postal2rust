@@ -110,7 +110,9 @@ Useful switches (environment variables):
 | `P2FX_TRACERS=original` | Bullet tracers exactly as in the original (thin and faint); `P2FX_TRACER_WIDTH` / `_GLOW` / `_LIFE` tune them |
 | `P2GAME_LOCK_RES=0` | Allow resolutions other than 800x480 |
 
-Controls are the game's own: your `User.ini` bindings are read, so keyboard and mouse work as in POSTAL 2 (see the [upstream list](https://github.com/lukaisimcard/postal2rust#controls)). Gamepads are not supported yet; on handhelds a key mapper such as `gptokeyb` can stand in.
+Controls are the game's own: your `User.ini` bindings are read, so keyboard and mouse work as in POSTAL 2 (see the [upstream list](https://github.com/lukaisimcard/postal2rust#controls)).
+
+**Gamepad** (any pad Linux sees as `/dev/input/event*`, e.g. Xbox through the `xpad` driver) uses the game's own Xbox layout: left stick to move, right stick to look, RT fire, LT alt-fire, A jump, B use / back, X use item, Y hands, LB/RB previous/next weapon, d-pad throw / inventory, Start menu, Back map, L3 crouch, R3 kick. `P2GAME_PAD_SPEED` sets the look speed (default 11), `P2GAME_PAD=0` turns pads off.
 
 ## Building
 
@@ -157,7 +159,6 @@ Development checks run on a PC: `cargo test`, `p2game --smoke` (menu, new game, 
 
 ## Known issues
 
-- No gamepad input yet.
 - X11 only (no Wayland or bare KMS/DRM yet).
 - Everything in the [upstream list](https://github.com/lukaisimcard/postal2rust#known-issues) applies.
 
