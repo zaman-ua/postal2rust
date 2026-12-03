@@ -645,8 +645,8 @@ fn original_tracers() -> bool {
 
 /// The bullet tracers of the original (`BulletTracer`, Options > Game > Show Tracers) are a
 /// 0.5 UU wide dim streak that lives 0.3-0.4 s: about a pixel at 800x480 and hardly ever seen.
-/// They are drawn wider (`P2FX_TRACER_WIDTH`, default 3), brighter (`P2FX_TRACER_GLOW`, default 4)
-/// and longer (`P2FX_TRACER_LIFE`, default 1.5), and with only the bright band of their texture
+/// They are drawn wider (`P2FX_TRACER_WIDTH`, default 2), brighter (`P2FX_TRACER_GLOW`, default 2)
+/// and longer (`P2FX_TRACER_LIFE`, default 1.2), and with only the bright band of their texture
 /// (`Zo_Smeg.zo_falls` runs from black at one end to light at the other, so the half toward the
 /// shooter was invisible). `P2FX_TRACERS=original` keeps them as they were.
 fn bolder_tracer(class: &str, d: &mut ParticleEmitter) {
@@ -659,15 +659,15 @@ fn bolder_tracer(class: &str, d: &mut ParticleEmitter) {
     static WIDTH: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
     static GLOW: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
     static LIFE: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
-    let width = factor("P2FX_TRACER_WIDTH", 3.0, &WIDTH);
-    let life = factor("P2FX_TRACER_LIFE", 1.5, &LIFE);
+    let width = factor("P2FX_TRACER_WIDTH", 2.0, &WIDTH);
+    let life = factor("P2FX_TRACER_LIFE", 1.2, &LIFE);
     // The script's values are read again whenever it writes the emitter, so this scales them
     // afresh each time rather than compounding.
     d.start_size_range.x.min *= width;
     d.start_size_range.x.max *= width;
     d.lifetime_range.min *= life;
     d.lifetime_range.max *= life;
-    d.glow = factor("P2FX_TRACER_GLOW", 4.0, &GLOW);
+    d.glow = factor("P2FX_TRACER_GLOW", 2.0, &GLOW);
     // Rows 80..112 of the 128: eighths 5 and 6, one picked per particle.
     d.texture_u_subdivisions = 1;
     d.texture_v_subdivisions = 8;
