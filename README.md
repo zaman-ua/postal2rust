@@ -130,6 +130,8 @@ export RUSTFLAGS="-C target-cpu=cortex-a55"
 cargo build --profile dist -p p2game --features arm-board --target aarch64-unknown-linux-gnu
 ```
 
+**Portable build** (what releases ship): `docker run --rm -v $PWD:/w -w /w debian:buster bash tools/release/build-aarch64.sh`. It builds in Debian buster for any ARMv8 CPU, so the binary needs only glibc 2.28 and runs on older handheld firmware too (ArkOS, Cortex-A35). On the X96 board it is as fast as the Cortex-A55 build. Output in `dist-out/`: `Postal2Rust-linux-aarch64.tar.gz` (binary, `run.sh`) and `postal2rust.zip` (a PortMaster-style port). On GitHub the same script runs from [`release.yml`](.github/workflows/release.yml): push a `v*` tag, or run the workflow by hand in the Actions tab.
+
 The game is `target/aarch64-unknown-linux-gnu/dist/p2game`. `dist` is fat LTO (slow to build, fastest to run); `--release` builds in a few minutes. Profile-guided optimisation with a profile recorded on the device adds another 5-7%: [`tools/board-pgo`](tools/board-pgo).
 
 | Feature | Meaning |

@@ -130,6 +130,8 @@ export RUSTFLAGS="-C target-cpu=cortex-a55"
 cargo build --profile dist -p p2game --features arm-board --target aarch64-unknown-linux-gnu
 ```
 
+**Переносимая сборка** (её выкладывают релизы): `docker run --rm -v $PWD:/w -w /w debian:buster bash tools/release/build-aarch64.sh`. Собирается в Debian buster под любой ARMv8, поэтому бинарнику хватает glibc 2.28 и он идёт и на старых прошивках портативок (ArkOS, Cortex-A35). На плате X96 она не медленнее сборки под Cortex-A55. Результат в `dist-out/`: `Postal2Rust-linux-aarch64.tar.gz` (бинарник и `run.sh`) и `postal2rust.zip` (порт в формате PortMaster). На GitHub тот же скрипт запускает [`release.yml`](.github/workflows/release.yml): тег `v*` или ручной запуск во вкладке Actions.
+
 Игра — `target/aarch64-unknown-linux-gnu/dist/p2game`. Профиль `dist` — полная LTO-оптимизация (собирается долго, работает быстрее всего); `--release` собирается за несколько минут. Оптимизация по профилю, снятому на самом устройстве, даёт ещё 5-7%: [`tools/board-pgo`](tools/board-pgo).
 
 | Фича | Что значит |
