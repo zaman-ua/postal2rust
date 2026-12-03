@@ -1,0 +1,5 @@
+#!/bin/bash
+# runs the instrumented game so that it exits by itself (and writes its profile)
+cd /home/zaman/games/postal2rust
+export LLVM_PROFILE_FILE=/tmp/p2pgo/%m_%p.profraw
+exec ./p2g-pgogen "$@" --profile-secs ${P2_SECS:-60}
