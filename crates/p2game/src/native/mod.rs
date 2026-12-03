@@ -1,4 +1,4 @@
-//! The game window (feature `window`): a winit window, p2gles for drawing, the engine-free game
+//! The game window (feature `window`): winit on X11 or SDL2 on a bare KMS display, p2gles for drawing, the engine-free game
 //! session and front end. It replaced the Bevy frontend.
 //!
 //! Here: the baked world, the sky, movers and decorations, characters and props, particles and
@@ -14,6 +14,7 @@ mod fx;
 mod input;
 mod props;
 mod scenery;
+mod sdl_shell;
 mod store;
 mod winit_shell;
 mod world;
@@ -28,7 +29,18 @@ pub fn run(cfg: BootConfig, args: Args) {
     // The window starts from the saved video settings; the options menu changes them.
     crate::draw::video::start(&mut game);
     let app = app::App::new(game, &args, started);
-    let app = winit_shell::run(app).unwrap_or_else(|(_, e)| fail(&e));
+    let app = if sdl_shell::wanted() {
+        sdl_shell::run(app).unwrap_or_else(|(_, e)| fail(&format!("no SDL window: {e}")))
+    } else {
+        match winit_shell::run(app) {
+            Ok(app) => app,
+            // No X11/Wayland after all: try SDL on the bare display.
+            Err((app, e)) => {
+                eprintln!("{e}; trying SDL");
+                sdl_shell::run(app).unwrap_or_else(|(_, e2)| fail(&format!("{e}; no SDL window either: {e2}")))
+            }
+        }
+    };
     crate::sampler::finish();
     // Close the audio stream while the process is still whole (see `audio::shutdown_device`).
     p2game::audio::shutdown_device();

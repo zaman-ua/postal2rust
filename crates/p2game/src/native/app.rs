@@ -125,8 +125,6 @@ pub(super) struct App {
     /// Transforms taken over from script so far.
     moved: u64,
     grabbed: bool,
-    /// The game looked around with the mouse last frame (first person, no menu).
-    look: bool,
     shots: Shots,
     hooks: TestHooks,
     timed: TimedRun,
@@ -185,7 +183,6 @@ impl App {
             travel_start: None,
             moved: 0,
             grabbed: false,
-            look: false,
             shots: Shots { screenshot: shot, ..Shots::default() },
             hooks: TestHooks::default(),
             timed: TimedRun::from_args(),
@@ -220,11 +217,6 @@ impl App {
         self.screen = Some(Screen { link, front });
         self.last = Instant::now();
         Ok(())
-    }
-
-    /// Whether first-person look has the mouse (the last frame's answer).
-    pub(super) fn game_look(&self) -> bool {
-        self.grabbed || self.look
     }
 
     /// One frame: input, the world, the front end, the camera, then the picture.
@@ -319,8 +311,7 @@ impl App {
         }
         // While the focused window's game owns the mouse (first-person look) the cursor is locked
         // and hidden; menus, the console and losing focus release it.
-        self.look = out.game_look && !out.captured;
-        let grab = !self.automated && shell.focused() && self.look;
+        let grab = !self.automated && shell.focused() && out.game_look && !out.captured;
         if grab != self.grabbed {
             self.grabbed = grab;
             shell.grab(grab);

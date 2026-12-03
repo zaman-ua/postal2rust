@@ -35,12 +35,14 @@ mimalloc = { version = "0.1", default-features = false }
 p2gles = { path = "../p2gles", optional = true }
 foldhash = "0.2"
 raw-window-handle = { version = "0.6", optional = true }
+# SDL2 loaded at run time for displays without X11/Wayland (src/native/sdl_shell.rs).
+libloading = { version = "0.8", optional = true }
 
 [features]
 default = ["window"]
-# The game window (src/native/: winit, glutin and p2gles). Build with --no-default-features for a
+# The game window (src/native/: winit + glutin, or SDL2 on bare KMS, and p2gles). Build with --no-default-features for a
 # headless-only binary (tests, benches, --headless/--scan/--smoke without a window).
-window = ["dep:png", "dep:p2fx", "dep:p2scene", "dep:p2gles", "dep:winit", "winit/rwh_06", "winit/x11", "dep:raw-window-handle", "p2input/winit", "p2sound/device"]
+window = ["dep:png", "dep:p2fx", "dep:p2scene", "dep:p2gles", "dep:winit", "winit/rwh_06", "winit/x11", "dep:raw-window-handle", "dep:libloading", "p2input/winit", "p2sound/device"]
 # Handheld defaults: the panel is 800x480 and no other resolution is offered.
 handheld = []
 # The ARM board build (X96 Air P3, Mali-G31): the window with handheld defaults.

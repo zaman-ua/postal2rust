@@ -33,13 +33,16 @@ const QUIET: f32 = 0.02;
 const TRIGGER_DOWN: f32 = 0.35;
 const TRIGGER_UP: f32 = 0.25;
 
-/// `Joy` number (1-16) of an evdev button code.
-fn joy_of_button(code: u16) -> Option<u8> {
+/// `Joy` number (1-16) of an evdev button code, by position on the pad as on an Xbox one: bottom
+/// face button A, right B, left X, top Y. `xpad` reports Xbox X (left) as 0x133 and Y (top) as
+/// 0x134; drivers that follow the kernel's gamepad layout (BTN_NORTH = 0x133 is the top button, as
+/// on the RG353V) have them the other way round.
+fn joy_of_button(code: u16, xpad: bool) -> Option<u8> {
     Some(match code {
         0x130 => 13, // BTN_SOUTH: A
         0x131 => 14, // BTN_EAST: B
-        0x133 => 15, // BTN_X (xpad: X, the left face button)
-        0x134 => 16, // BTN_Y (xpad: Y, the top face button)
+        0x133 => if xpad { 15 } else { 16 },
+        0x134 => if xpad { 16 } else { 15 },
         0x136 => 9,  // BTN_TL: LB
         0x137 => 10, // BTN_TR: RB
         0x138 => 11, // BTN_TL2: LT as a button
@@ -100,6 +103,8 @@ fn device_name(f: &File) -> String {
 struct Pad {
     path: String,
     file: File,
+    /// Driven by `xpad` (Xbox face-button codes, see [`joy_of_button`]).
+    xpad: bool,
     /// Ranges of the axes this pad has, by `ABS_*` code (0..=0x11).
     ranges: [Option<(f32, f32)>; 0x12],
     /// Joy keys down, bit n-1 for Joy n.
@@ -120,8 +125,10 @@ impl Pad {
         for (code, r) in ranges.iter_mut().enumerate() {
             *r = abs_info(&file, code as u16).map(|a| (a.minimum as f32, a.maximum as f32));
         }
-        println!("pad: {} ({path})", device_name(&file));
-        let mut pad = Pad { path: path.to_string(), file, ranges, buttons: 0, sticks: [0.0; 4], triggers: [0.0; 2], hat: (0, 0) };
+        let node = path.rsplit('/').next().unwrap_or_default();
+        let xpad = std::fs::read_link(format!("/sys/class/input/{node}/device/device/driver")).is_ok_and(|d| d.ends_with("xpad"));
+        println!("pad: {} ({path}{})", device_name(&file), if xpad { ", xpad" } else { "" });
+        let mut pad = Pad { path: path.to_string(), file, xpad, ranges, buttons: 0, sticks: [0.0; 4], triggers: [0.0; 2], hat: (0, 0) };
         // Sticks resting off centre at plug-in time.
         for code in [ABS_X, ABS_Y, ABS_RX, ABS_RY] {
             if let Some(a) = abs_info(&pad.file, code) {
@@ -157,7 +164,7 @@ impl Pad {
     }
 
     fn key(&mut self, code: u16, down: bool) {
-        if let Some(n) = joy_of_button(code) {
+        if let Some(n) = joy_of_button(code, self.xpad) {
             self.set(n, down);
         }
     }

@@ -275,6 +275,8 @@ pub static MIPS_GENERATED: std::sync::atomic::AtomicU32 = std::sync::atomic::Ato
 
 /// DXT1/3/5 mips uploaded as-is (GL_EXT_texture_compression_s3tc): 4-8x less memory and
 /// texture bandwidth than the RGBA8 decode. The chain stops where the package's does.
+/// Without S3TC in the driver (Mali's own GLES driver offers only ETC2/ASTC) the blocks are
+/// decoded to RGBA8 here instead.
 pub(crate) unsafe fn upload_bc(gl: &glow::Context, w: u32, h: u32, fmt: PixelFormat, mips: &[Vec<u8>], aniso: bool) -> Option<glow::Texture> {
     let (gl_fmt, block) = match fmt {
         PixelFormat::Bc1 => (0x83F1u32, 8u32), // COMPRESSED_RGBA_S3TC_DXT1_EXT (keeps 1-bit alpha)
@@ -282,6 +284,27 @@ pub(crate) unsafe fn upload_bc(gl: &glow::Context, w: u32, h: u32, fmt: PixelFor
         PixelFormat::Bc3 => (0x83F3, 16),      // DXT5
         PixelFormat::Rgba8 => return None,
     };
+    if !s3tc(gl) {
+        let tf = match fmt {
+            PixelFormat::Bc1 => upkg::texture::TexFormat::Dxt1,
+            PixelFormat::Bc2 => upkg::texture::TexFormat::Dxt3,
+            _ => upkg::texture::TexFormat::Dxt5,
+        };
+        let mut rgba = Vec::new();
+        for (i, m) in mips.iter().enumerate() {
+            let (lw, lh) = ((w >> i).max(1), (h >> i).max(1));
+            match upkg::texture::decode_raw(tf, m, lw, lh) {
+                Ok(px) => rgba.push(px),
+                Err(_) => break,
+            }
+        }
+        if rgba.is_empty() {
+            return None;
+        }
+        let levels: Vec<&[u8]> = rgba.iter().map(|m| m.as_slice()).collect();
+        BC_DECODED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        return Some(unsafe { upload_tex(gl, w, h, &levels, true, aniso) });
+    }
     unsafe {
         let t = gl.create_texture().unwrap();
         gl.bind_texture(glow::TEXTURE_2D, Some(t));
@@ -315,6 +338,23 @@ pub(crate) unsafe fn upload_bc(gl: &glow::Context, w: u32, h: u32, fmt: PixelFor
 }
 
 pub static BC_UPLOADED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+/// DXT textures decoded on the CPU because the driver has no S3TC.
+pub static BC_DECODED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// Whether the driver takes DXT blocks (`GL_EXT_texture_compression_s3tc`); `P2GLES_S3TC=0`
+/// decodes them on the CPU anyway.
+fn s3tc(gl: &glow::Context) -> bool {
+    static S3TC: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *S3TC.get_or_init(|| {
+        let ext = gl.supported_extensions();
+        let on = std::env::var("P2GLES_S3TC").map_or(true, |v| v != "0")
+            && (ext.contains("GL_EXT_texture_compression_s3tc") || ext.contains("GL_ANGLE_texture_compression_dxt5"));
+        if !on {
+            println!("gles: no S3TC in the driver: DXT textures are decoded on the CPU");
+        }
+        on
+    })
+}
 
 /// One mip level down: each destination pixel is the average of the (up to) 2x2 source pixels under it, per channel.
 fn box_down(src: &[u8], sw: usize, sh: usize, dw: usize, dh: usize) -> Vec<u8> {
@@ -626,7 +666,7 @@ impl Renderer {
                 }
             }
             let white = upload_tex(&gl, 1, 1, &[&[153, 153, 153, 255]], true, false);
-            println!("textures: {} diffuse ({} DXT as-is, {} with generated mips), {} lightmaps, {} alpha maps uploaded in {} ms", textures.len(), BC_UPLOADED.load(std::sync::atomic::Ordering::Relaxed), MIPS_GENERATED.load(std::sync::atomic::Ordering::Relaxed), lightmaps.len(), alphas.len(), t1.elapsed().as_millis());
+            println!("textures: {} diffuse ({} DXT as-is, {} DXT decoded, {} with generated mips), {} lightmaps, {} alpha maps uploaded in {} ms", textures.len(), BC_UPLOADED.load(std::sync::atomic::Ordering::Relaxed), BC_DECODED.load(std::sync::atomic::Ordering::Relaxed), MIPS_GENERATED.load(std::sync::atomic::Ordering::Relaxed), lightmaps.len(), alphas.len(), t1.elapsed().as_millis());
 
             let fog = opts.fog.or(data.zone.as_ref().and_then(|z| z.fog).map(|(_, s, e)| (s, e))).unwrap_or((250.0, 1400.0));
             let fog_color = data.zone.as_ref().and_then(|z| z.fog).map(|(c, _, _)| [c[0] as f32 / 255.0, c[1] as f32 / 255.0, c[2] as f32 / 255.0]).unwrap_or([0.55, 0.68, 0.85]);
