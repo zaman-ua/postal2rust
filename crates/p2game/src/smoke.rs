@@ -453,3 +453,70 @@ pub(crate) fn run(mut game: Game, game_root: &std::path::Path, out_dir: &std::pa
     println!("smoke: {} in {:.1}s (report: {})", if ok { "PASSED" } else { "FAILED" }, t0.elapsed().as_secs_f32(), out_dir.join("smoke.tsv").display());
     if ok { 0 } else { 1 }
 }
+
+/// `--smoke --windowed` (a window frontend): the driver's input replaces the user's, a picture is
+/// taken of each stage and the run ends with its report in `<--out>/smoke/smoke_windowed.tsv`.
+pub(crate) struct WindowedSmoke {
+    driver: SmokeDriver,
+    /// Stage screenshots still to take: (frames to wait, stage name).
+    shots: Vec<(u32, String)>,
+    map: String,
+    frames_done: u32,
+}
+
+/// What the smoke test asks of the window after a frame.
+#[derive(Default)]
+pub(crate) struct SmokeWanted {
+    pub shots: Vec<std::path::PathBuf>,
+    /// The run is over; true if it passed.
+    pub passed: Option<bool>,
+}
+
+impl WindowedSmoke {
+    pub(crate) fn from_args() -> Option<WindowedSmoke> {
+        std::env::args().any(|a| a == "--smoke").then(|| {
+            let intro = std::env::args().skip_while(|a| a != "--intro-secs").nth(1).and_then(|s| s.parse().ok()).unwrap_or(120.0);
+            WindowedSmoke { driver: SmokeDriver::new(intro), shots: Vec::new(), map: String::new(), frames_done: 0 }
+        })
+    }
+
+    /// This frame's input: events and the mouse position.
+    pub(crate) fn input(&mut self, game: &mut Game, front: &Frontend, dt: f32) -> (Vec<InputEvent>, (f32, f32)) {
+        self.driver.dt = dt.max(1.0 / 240.0);
+        self.driver.input(game, front)
+    }
+
+    /// Call after the front end's frame.
+    pub(crate) fn after(&mut self, game: &mut Game, front: &Frontend, menu_up: bool) -> SmokeWanted {
+        let mut wanted = SmokeWanted::default();
+        // Travel happens at another point of the frame; a changed level means one happened.
+        let traveled = game.level.map.name != self.map;
+        self.map = game.level.map.name.clone();
+        self.driver.after(game, front, traveled, menu_up);
+        if let Some(stage) = self.driver.finished {
+            // Let the stage's frame render (and a new level stream in) before the shot.
+            self.shots.push((if traveled || stage == Stage::Boot { 90 } else { 10 }, stage.name().to_string()));
+        }
+        let out = std::path::PathBuf::from(std::env::args().skip_while(|a| a != "--out").nth(1).unwrap_or_else(|| "out".into())).join("smoke");
+        for (n, name) in self.shots.iter_mut() {
+            if *n == 0 {
+                let path = out.join(format!("stage_{name}.png"));
+                std::fs::create_dir_all(&out).ok();
+                println!("smoke: screenshot {}", path.display());
+                wanted.shots.push(path);
+            }
+            *n = n.wrapping_sub(1);
+        }
+        self.shots.retain(|(n, _)| *n != u32::MAX);
+        if self.driver.stage == Stage::Done && self.shots.is_empty() {
+            self.frames_done += 1;
+            if self.frames_done == 30 {
+                let report = self.driver.report();
+                std::fs::write(out.join("smoke_windowed.tsv"), &report).ok();
+                println!("\n{report}\nsmoke (windowed): {}", if self.driver.passed() { "PASSED" } else { "FAILED" });
+                wanted.passed = Some(self.driver.passed());
+            }
+        }
+        wanted
+    }
+}

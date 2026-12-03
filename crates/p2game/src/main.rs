@@ -40,7 +40,7 @@ mod cursor;
 mod debug;
 #[cfg(feature = "legacy-bevy")]
 mod devmenu;
-#[cfg(feature = "legacy-bevy")]
+#[cfg(any(feature = "legacy-bevy", feature = "native-gles"))]
 mod progress;
 #[cfg(feature = "legacy-bevy")]
 mod tour;
@@ -52,7 +52,7 @@ mod pilot;
 mod rigs;
 #[cfg(feature = "legacy-bevy")]
 mod dynmesh;
-#[cfg(feature = "legacy-bevy")]
+#[cfg(any(feature = "legacy-bevy", feature = "native-gles"))]
 mod smoke;
 #[cfg(feature = "legacy-bevy")]
 mod ui;
@@ -195,7 +195,7 @@ fn main() {
         headless(cfg, &args);
         return;
     }
-    #[cfg(feature = "legacy-bevy")]
+    #[cfg(any(feature = "legacy-bevy", feature = "native-gles"))]
     if has(&a, "--progress") {
         let max = flag(&a, "--max-frames").and_then(|s| s.parse().ok()).unwrap_or(30 * 60 * 30);
         let last_day = flag(&a, "--last-day").and_then(|s| s.parse().ok());
@@ -213,7 +213,7 @@ fn main() {
         game.drain_log(false);
         std::process::exit(progress::run(game, &args.root, &args.out, max, last_day));
     }
-    #[cfg(feature = "legacy-bevy")]
+    #[cfg(any(feature = "legacy-bevy", feature = "native-gles"))]
     if has(&a, "--smoke") && !has(&a, "--windowed") {
         let intro = flag(&a, "--intro-secs").and_then(|s| s.parse().ok()).unwrap_or(120.0);
         let max = flag(&a, "--max-frames").and_then(|s| s.parse().ok()).unwrap_or(30 * 300);

@@ -18,6 +18,7 @@ use crate::draw::stats::{top_down, FrameStats};
 use crate::draw::testhooks::{automated_input, TestHooks, TimedRun};
 use crate::draw::video::{self, FrameLimiter};
 use crate::session;
+use crate::smoke::WindowedSmoke;
 use crate::Args;
 use glam::{Mat4, Quat, Vec3};
 use p2canvas::canvas::Canvas;
@@ -120,6 +121,9 @@ pub(super) struct App {
     shots: Shots,
     hooks: TestHooks,
     timed: TimedRun,
+    smoke: Option<WindowedSmoke>,
+    /// What the process is to exit with.
+    pub(super) status: i32,
     /// A scripted run: the user's mouse is never grabbed.
     automated: bool,
     /// `P2GAME_PILOT`, and the input it made this frame.
@@ -175,6 +179,8 @@ impl App {
             shots: Shots { screenshot: shot, ..Shots::default() },
             hooks: TestHooks::default(),
             timed: TimedRun::from_args(),
+            smoke: WindowedSmoke::from_args(),
+            status: 0,
             automated: automated_input(),
             pilot,
             piloted: Vec::new(),
@@ -275,11 +281,24 @@ impl App {
             events.exit();
         }
         let ui = Instant::now();
-        let input = self.input.take();
+        let mut input = self.input.take();
+        let mut cursor = self.input.cursor;
+        if let Some(smoke) = &mut self.smoke {
+            let (events, mouse) = smoke.input(&mut self.game, &screen.front, dt);
+            (input.events, cursor) = (events, Some(mouse));
+        }
         self.canvas.begin_frame(w as i32, h as i32, self.started.elapsed().as_secs_f32());
-        let out = screen.front.frame(&mut self.game, FrameInput { events: &input.events, typed: &input.typed, mouse: self.input.cursor, width: w as i32, height: h as i32, dt });
+        let out = screen.front.frame(&mut self.game, FrameInput { events: &input.events, typed: &input.typed, mouse: cursor, width: w as i32, height: h as i32, dt });
         if let Some((x, y)) = out.mouse_warp {
             let _ = screen.window.set_cursor_position(winit::dpi::PhysicalPosition::new(x, y));
+        }
+        if let Some(smoke) = &mut self.smoke {
+            let wanted = smoke.after(&mut self.game, &screen.front, out.menu_up);
+            self.shots.queued.extend(wanted.shots);
+            if let Some(passed) = wanted.passed {
+                self.status = i32::from(!passed);
+                events.exit();
+            }
         }
         // While the focused window's game owns the mouse (first-person look) the cursor is locked
         // and hidden; menus, the console and losing focus release it.

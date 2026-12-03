@@ -3,7 +3,9 @@
 //!
 //! So far: the baked world, the sky, movers and decorations, characters and props, particles and
 //! decals, the first-person view, the HUD and menus from script, keyboard and mouse, the player and
-//! cutscene cameras, zone fog, saves and travel, the video settings. Not yet: gamepads.
+//! cutscene cameras, zone fog, saves and travel, the video settings, the pilot and the windowed
+//! smoke test. Not here: the developer overlay and menu, `--tour`, `P2GAME_REAL` and the free
+//! camera (`--fly` only leaves the camera alone).
 
 mod app;
 mod characters;
@@ -35,6 +37,9 @@ pub fn run(cfg: BootConfig, args: Args) {
     crate::sampler::finish();
     // Close the audio stream while the process is still whole (see `audio::shutdown_device`).
     p2game::audio::shutdown_device();
+    if app.status != 0 {
+        std::process::exit(app.status);
+    }
 }
 
 fn fail(message: &str) -> ! {

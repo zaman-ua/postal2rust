@@ -33,9 +33,7 @@ pub(crate) struct UiInput {
 pub(crate) struct UiState {
     pub(crate) front: Frontend,
     /// `--smoke --windowed`: scripted input and stage checks replace the user's input.
-    pub(crate) smoke: Option<crate::smoke::SmokeDriver>,
-    /// Stage screenshots still to take: (frames to wait, stage name).
-    pub(crate) shots: Vec<(u32, String)>,
+    pub(crate) smoke: Option<crate::smoke::WindowedSmoke>,
 }
 
 pub(crate) struct UiPlugin;
@@ -53,11 +51,7 @@ pub(crate) fn install(app: &mut App, sim: &mut Sim, game_root: &std::path::Path)
     let lib = sim.game.host.lib.clone();
     let drive_player = !std::env::args().any(|a| a == "--fly");
     let front = Frontend::install(&mut sim.game, game_root, 1600, 900, drive_player);
-    let smoke = std::env::args().any(|a| a == "--smoke").then(|| {
-        let intro = std::env::args().skip_while(|a| a != "--intro-secs").nth(1).and_then(|s| s.parse().ok()).unwrap_or(120.0);
-        crate::smoke::SmokeDriver::new(intro)
-    });
-    app.add_plugins(CanvasPlugin { lib, clear: None, bevy_flush: !crate::gles::hud_direct() }).insert_non_send(UiState { front, smoke, shots: Vec::new() });
+    app.add_plugins(CanvasPlugin { lib, clear: None, bevy_flush: !crate::gles::hud_direct() }).insert_non_send(UiState { front, smoke: crate::smoke::WindowedSmoke::from_args() });
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -96,9 +90,8 @@ pub(crate) fn ui_frame(
         mouse_pos = None;
     }
     let ui = &mut *ui;
-    if let Some(drv) = ui.smoke.as_mut() {
-        drv.dt = dt.max(1.0 / 240.0);
-        let (ev, m) = drv.input(&mut sim.game, &ui.front);
+    if let Some(smoke) = ui.smoke.as_mut() {
+        let (ev, m) = smoke.input(&mut sim.game, &ui.front, dt);
         events = ev;
         mouse_pos = Some(m);
     }
@@ -140,36 +133,13 @@ pub(crate) fn ui_frame(
             }
         }
     }
-    if let Some(drv) = ui.smoke.as_mut() {
-        // Travel happens later in the frame (window.rs `travel`); a changed level means one happened.
-        let traveled = sim.game.level.map.name != *LAST_MAP.with(|m| m.borrow().clone());
-        LAST_MAP.with(|m| *m.borrow_mut() = sim.game.level.map.name.clone());
-        drv.after(&mut sim.game, &ui.front, traveled, out.menu_up);
-        if let Some(st) = drv.finished {
-            // Let the stage's frame render (and a new level stream in) before the shot.
-            ui.shots.push((if traveled || st == crate::smoke::Stage::Boot { 90 } else { 10 }, st.name().to_string()));
-        }
-    }
-    let out_dir = std::path::PathBuf::from(std::env::args().skip_while(|a| a != "--out").nth(1).unwrap_or_else(|| "out".into())).join("smoke");
-    for (n, name) in ui.shots.iter_mut() {
-        if *n == 0 {
-            let path = out_dir.join(format!("stage_{name}.png"));
-            std::fs::create_dir_all(&out_dir).ok();
-            println!("smoke: screenshot {}", path.display());
+    if let Some(smoke) = ui.smoke.as_mut() {
+        let wanted = smoke.after(&mut sim.game, &ui.front, out.menu_up);
+        for path in wanted.shots {
             commands.spawn(bevy::render::view::screenshot::Screenshot::primary_window()).observe(bevy::render::view::screenshot::save_to_disk(path));
         }
-        *n = n.wrapping_sub(1);
-    }
-    ui.shots.retain(|(n, _)| *n != u32::MAX);
-    if let Some(drv) = ui.smoke.as_ref() {
-        if drv.stage == crate::smoke::Stage::Done && ui.shots.is_empty() {
-            DONE_FRAMES.with(|d| d.set(d.get() + 1));
-            if DONE_FRAMES.with(|d| d.get()) == 30 {
-                let report = drv.report();
-                std::fs::write(out_dir.join("smoke_windowed.tsv"), &report).ok();
-                println!("\n{report}\nsmoke (windowed): {}", if drv.passed() { "PASSED" } else { "FAILED" });
-                exit.write(if drv.passed() { AppExit::Success } else { AppExit::from_code(1) });
-            }
+        if let Some(passed) = wanted.passed {
+            exit.write(if passed { AppExit::Success } else { AppExit::from_code(1) });
         }
     }
     if ui.front.frames == 2 && std::env::var_os("P2GAME_UI_TRACE").is_some() {
@@ -177,10 +147,6 @@ pub(crate) fn ui_frame(
     }
 }
 
-thread_local! {
-    static LAST_MAP: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
-    static DONE_FRAMES: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
-}
 /// In game, the 3D camera views from the player ([`player_camera`]), so script-driven movement and
 /// look are what the player sees.
 pub(crate) fn follow_player(mut sim: NonSendMut<Sim>, ui: Res<UiInput>, mut cams: Query<&mut Transform, With<crate::window::FlyCam>>) {
