@@ -141,10 +141,6 @@ fn has_context() -> bool {
 
 // ------------------------------------------------------------------ helpers
 
-fn f(vm: &Vm, o: ObjId, n: &str) -> f32 {
-    vm.get_prop(o, n).map(|v| v.as_float()).unwrap_or(0.0)
-}
-
 fn color_of(v: Option<&Value>) -> Rgba {
     match v {
         Some(Value::Struct(fields)) => {
@@ -172,35 +168,66 @@ fn resource_path(v: &Value) -> Option<&str> {
     }
 }
 
+/// The Canvas properties exchanged around every canvas operation.
+const STATE: [&str; 17] = ["Font", "FontScaleX", "FontScaleY", "SpaceX", "SpaceY", "OrgX", "OrgY", "ClipX", "ClipY", "CurX", "CurY", "CurYL", "Z", "Style", "DrawColor", "bCenter", "bNoSmooth"];
+
+type StateSlots = [Option<usize>; STATE.len()];
+
+thread_local! {
+    /// [`STATE`] resolved for the last Canvas class seen, keyed by that class's slot table.
+    static STATE_SLOTS: std::cell::Cell<(usize, usize, StateSlots)> = const { std::cell::Cell::new((0, 0, [None; STATE.len()])) };
+}
+
+/// Slot numbers of [`STATE`] in `c`'s class: resolved once, not by name around every operation.
+fn state_slots(vm: &Vm, c: ObjId) -> Option<StateSlots> {
+    let class = &vm.classes[vm.objects.get(c)?.class];
+    let key = (class.slots.as_ptr() as usize, class.slots.len());
+    let (ptr, len, slots) = STATE_SLOTS.get();
+    if (ptr, len) == key {
+        return Some(slots);
+    }
+    let slots = STATE.map(|n| class.slot(n));
+    STATE_SLOTS.set((key.0, key.1, slots));
+    Some(slots)
+}
+
 /// Copies the script Canvas object's state into the Rust canvas.
 fn pull(vm: &Vm, c: ObjId, ctx: &mut CanvasContext) {
-    let font = vm.get_prop(c, "Font").and_then(resource_path);
-    let font = font.and_then(|p| ctx.font(p));
+    let slots = state_slots(vm, c).unwrap_or([None; STATE.len()]);
+    let get = |i: usize| slots[i].and_then(|s| vm.objects.get(c)?.slots.get(s));
+    let num = |i: usize| get(i).map(|v| v.as_float()).unwrap_or(0.0);
+    let scale = |i: usize| get(i).map(|v| v.as_float()).filter(|v| *v != 0.0).unwrap_or(1.0);
+    let flag = |i: usize| get(i).is_some_and(|v| v.as_bool());
+    let font = get(0).and_then(resource_path).and_then(|p| ctx.font(p));
     let cv = &mut ctx.canvas;
     cv.font = font;
-    cv.font_scale_x = vm.get_prop(c, "FontScaleX").map(|v| v.as_float()).filter(|v| *v != 0.0).unwrap_or(1.0);
-    cv.font_scale_y = vm.get_prop(c, "FontScaleY").map(|v| v.as_float()).filter(|v| *v != 0.0).unwrap_or(1.0);
-    cv.space_x = f(vm, c, "SpaceX");
-    cv.space_y = f(vm, c, "SpaceY");
-    cv.org_x = f(vm, c, "OrgX");
-    cv.org_y = f(vm, c, "OrgY");
-    cv.clip_x = f(vm, c, "ClipX");
-    cv.clip_y = f(vm, c, "ClipY");
-    cv.cur_x = f(vm, c, "CurX");
-    cv.cur_y = f(vm, c, "CurY");
-    cv.cur_yl = f(vm, c, "CurYL");
-    cv.z = f(vm, c, "Z");
-    cv.style = vm.get_prop(c, "Style").map(|v| v.as_int() as u8).unwrap_or(1);
-    cv.draw_color = color_of(vm.get_prop(c, "DrawColor"));
-    cv.b_center = vm.get_prop(c, "bCenter").is_some_and(|v| v.as_bool());
-    cv.b_no_smooth = vm.get_prop(c, "bNoSmooth").is_some_and(|v| v.as_bool());
+    cv.font_scale_x = scale(1);
+    cv.font_scale_y = scale(2);
+    cv.space_x = num(3);
+    cv.space_y = num(4);
+    cv.org_x = num(5);
+    cv.org_y = num(6);
+    cv.clip_x = num(7);
+    cv.clip_y = num(8);
+    cv.cur_x = num(9);
+    cv.cur_y = num(10);
+    cv.cur_yl = num(11);
+    cv.z = num(12);
+    cv.style = get(13).map(|v| v.as_int() as u8).unwrap_or(1);
+    cv.draw_color = color_of(get(14));
+    cv.b_center = flag(15);
+    cv.b_no_smooth = flag(16);
 }
 
 /// Writes the cursor (CurX, CurY, CurYL) back to the script Canvas object.
-fn push(vm: &mut Vm, c: ObjId, [x, y, yl]: [f32; 3]) {
-    vm.set_prop(c, "CurX", Value::Float(x));
-    vm.set_prop(c, "CurY", Value::Float(y));
-    vm.set_prop(c, "CurYL", Value::Float(yl));
+fn push(vm: &mut Vm, c: ObjId, cursor: [f32; 3]) {
+    let Some(slots) = state_slots(vm, c) else { return };
+    for (slot, v) in slots[9..12].iter().zip(cursor) {
+        if let Some(s) = *slot {
+            // Indexing, as `Vm::set_prop` writes: the object's write generation moves.
+            vm.objects[c].slots[s] = Value::Float(v);
+        }
+    }
 }
 
 /// Runs a canvas operation against the native's `self` Canvas object.
