@@ -291,6 +291,9 @@ impl App {
         }
         let ui = Instant::now();
         let mut input = self.input.take();
+        if input.quit && !shell.exiting() {
+            shell.exit();
+        }
         let mut cursor = self.input.cursor;
         if let Some(smoke) = &mut self.smoke {
             let (events, mouse) = smoke.input(&mut self.game, &screen.front, dt);

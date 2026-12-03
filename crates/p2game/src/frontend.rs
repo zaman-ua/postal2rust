@@ -246,6 +246,9 @@ pub struct Frontend {
     /// Script-driven player movement (off: fly camera only).
     pub drive_player: bool,
     menu_shown: bool,
+    /// The OS cursor last given to the menus: it is passed on only when it moves, so a cursor the
+    /// script placed (pad navigation snaps it onto the selected item) stays where it was put.
+    last_mouse: Option<(f32, f32)>,
     /// Whether the level's own script shows the main menu (stock Startup map), per level.
     map_scripts_menu: Option<bool>,
 }
@@ -279,7 +282,7 @@ impl Frontend {
         MATERIALS.with(|m| *m.borrow_mut() = Some(db));
         crate::host::register_level_hook(level_hook);
         level_hook(&game.host, &mut game.world.vm);
-        Frontend { host: None, input, shell, level_key: 0, frames: 0, drive_player, menu_shown: false, map_scripts_menu: None }
+        Frontend { host: None, input, shell, level_key: 0, frames: 0, drive_player, menu_shown: false, last_mouse: None, map_scripts_menu: None }
     }
 
     /// Writes `set input` changes to the user User.ini `[Engine.Input]` (UE2 saves on each rebind).
@@ -441,7 +444,10 @@ impl Frontend {
         out.captured = menu_up || screen_up;
         out.game_look = self.drive_player && pc.is_some() && !out.captured;
         out.player_view = self.drive_player && pc.is_some();
-        if let Some(p) = inp.mouse {
+        if let Some(p) = inp.mouse
+            && self.last_mouse != Some(p)
+        {
+            self.last_mouse = Some(p);
             mh.set_mouse(vm, p.0, p.1);
         }
         phase(vm, mh, "mouse");
@@ -466,8 +472,9 @@ impl Frontend {
         }
         let key_trace = std::env::var_os("P2GAME_KEY_TRACE").is_some();
         for e in events {
+            let mouse_axis = matches!(e.key, Key::MOUSE_X | Key::MOUSE_Y);
             if e.key.is_axis() {
-                if out.captured {
+                if out.captured && mouse_axis {
                     continue; // menus follow the OS cursor
                 }
             } else if !input.pre_process(e.key, e.action) {
@@ -480,6 +487,10 @@ impl Frontend {
                 if key_trace && !e.key.is_axis() {
                     println!("KEY {} {:?}: consumed by an interaction", e.key.name(), e.action);
                 }
+                continue;
+            }
+            if out.captured && e.key.is_axis() {
+                // A stick the menu did not take must not walk the player behind it.
                 continue;
             }
             if key_trace && !e.key.is_axis() {

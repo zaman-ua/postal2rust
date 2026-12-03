@@ -213,6 +213,8 @@ pub struct Pads {
     next_scan: Instant,
     /// Joy keys the game was told are down.
     down: u32,
+    /// Start and Back/Select are held together: the player wants out (handhelds have no keyboard).
+    quit: bool,
     enabled: bool,
 }
 
@@ -225,7 +227,7 @@ impl Default for Pads {
 impl Pads {
     pub fn new() -> Pads {
         let enabled = cfg!(target_os = "linux") && std::env::var("P2GAME_PAD").map_or(true, |v| v != "0");
-        Pads { pads: Vec::new(), next_scan: Instant::now(), down: 0, enabled }
+        Pads { pads: Vec::new(), next_scan: Instant::now(), down: 0, quit: false, enabled }
     }
 
     fn scan(&mut self) {
@@ -244,6 +246,11 @@ impl Pads {
                 self.pads.push(pad);
             }
         }
+    }
+
+    /// Whether Start and Back/Select were pressed together (quit the game).
+    pub fn quit_wanted(&self) -> bool {
+        self.quit
     }
 
     /// Input events since the last call: Joy key presses and releases, and one `IST_Axis` event
@@ -276,6 +283,11 @@ impl Pads {
             }
         }
         self.down = buttons;
+        // Joy5 = Start, Joy6 = Back/Select.
+        if buttons & 0b11_0000 == 0b11_0000 && !self.quit {
+            println!("pad: Start+Select, quitting");
+            self.quit = true;
+        }
         for (i, key) in [Key::JOY_X, Key::JOY_Y, Key::JOY_U, Key::JOY_V].into_iter().enumerate() {
             // The pad pushed furthest wins when several are connected.
             let v = self.pads.iter().map(|p| p.sticks[i]).fold(0.0f32, |a, b| if b.abs() > a.abs() { b } else { a });

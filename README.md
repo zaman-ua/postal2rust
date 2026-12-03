@@ -90,7 +90,7 @@ Heavy town views run at about 40 fps, lighter ones at 50-60.
 
 ## Playing
 
-You need an **ARM64 Linux** device with **OpenGL ES 3.0** and your own copy of POSTAL 2 on the device. Under X11 the game opens a normal window; on a bare console (handheld distributions such as dArkOS, ArkOS, ROCKNIX) it draws full screen through SDL2 on KMS/DRM. Tested on the X96 Air P3 TV box (Mesa Panfrost, X11) and the Anbernic RG353V (dArkOS, Mali's own driver: 640x480, about 40 fps; run with `P2GAME_LOCK_RES=640x480`). Drivers without DXT texture support get the textures decoded at load time.
+You need an **ARM64 Linux** device with **OpenGL ES 3.0** and your own copy of POSTAL 2 on the device. Under X11 (or XWayland on a Wayland desktop) the game opens a normal window; on a bare console (handheld distributions such as dArkOS, ArkOS, ROCKNIX) it draws full screen through SDL2 on KMS/DRM. Tested on the X96 Air P3 TV box (Mesa Panfrost, X11) and the Anbernic RG353V (dArkOS, Mali's own driver: 640x480, about 40 fps; run with `P2GAME_LOCK_RES=640x480`). Drivers without DXT texture support get the textures decoded at load time.
 
 ```sh
 ./p2game --game /path/to/POSTAL2Complete
@@ -159,7 +159,6 @@ Development checks run on a PC: `cargo test`, `p2game --smoke` (menu, new game, 
 
 ## Known issues
 
-- Wayland is not supported (X11 or a bare console with SDL2).
 - Everything in the [upstream list](https://github.com/lukaisimcard/postal2rust#known-issues) applies.
 
 ## Architecture

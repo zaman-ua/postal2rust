@@ -29,6 +29,8 @@ pub(super) struct Input {
 pub(super) struct Taken {
     pub(super) events: Vec<InputEvent>,
     pub(super) typed: Vec<char>,
+    /// A gamepad asked to quit (Start+Select).
+    pub(super) quit: bool,
 }
 
 impl Input {
@@ -142,12 +144,14 @@ impl Input {
         // Scripted test runs (P2GAME_EXEC/HOLD) ignore the OS keyboard and mouse.
         if std::env::var_os("P2GAME_EXEC").is_some() || std::env::var_os("P2GAME_HOLD").is_some() {
             self.typed.clear();
-            return Taken { events: Vec::new(), typed: Vec::new() };
+            return Taken { events: Vec::new(), typed: Vec::new(), quit: false };
         }
         let mut events = raw.events();
+        let mut quit = false;
         if let Some(pads) = &mut self.pads {
             events.extend(pads.events());
+            quit = pads.quit_wanted();
         }
-        Taken { events, typed: std::mem::take(&mut self.typed) }
+        Taken { events, typed: std::mem::take(&mut self.typed), quit }
     }
 }

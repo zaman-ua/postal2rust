@@ -89,7 +89,8 @@ fn keycode(n: &str) -> Option<Key> {
                 _ => return None,
             }
         }
-        _ => return None,
+        // Any other UE2 key name (`Joy13`, `JoyX`, ...).
+        _ => return Key::from_name(n),
     })
 }
 
