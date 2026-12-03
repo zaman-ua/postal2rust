@@ -823,12 +823,12 @@ impl GameHost {
             for (i, &n) in nodes.iter().enumerate() {
                 vm.set_prop(n, "NextNode", Value::Object(Some(nodes[(i + 1) % nodes.len()])));
             }
-            infos.push(Value::Struct(vec![("node".into(), Value::Object(Some(nodes[0]))), ("Length".into(), Value::Int(nodes.len() as i32))]));
+            infos.push(Value::Struct(vec![("node".into(), Value::Object(Some(nodes[0]))), ("Length".into(), Value::Int(nodes.len() as i32))].into()));
         }
         if homes {
             vm.set_prop(game, "HomeNodeLists", Value::Array(infos));
         } else {
-            let v = infos.into_iter().next().unwrap_or(Value::Struct(vec![("node".into(), Value::Object(None)), ("Length".into(), Value::Int(0))]));
+            let v = infos.into_iter().next().unwrap_or(Value::Struct(vec![("node".into(), Value::Object(None)), ("Length".into(), Value::Int(0))].into()));
             vm.set_prop(game, "PathNodeList", v);
         }
         Value::Void
@@ -1026,7 +1026,7 @@ impl GameHost {
                     ("XAxis".into(), vecv(c.x_axis.truncate().normalize_or_zero())),
                     ("YAxis".into(), vecv(c.y_axis.truncate().normalize_or_zero())),
                     ("ZAxis".into(), vecv(c.z_axis.truncate().normalize_or_zero())),
-                ])
+                ].into())
             }
             "getbonerotation" => {
                 let (bone, space) = (arg_name(a, 0).unwrap_or_default(), arg_i(a, 1));

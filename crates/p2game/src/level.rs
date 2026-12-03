@@ -384,7 +384,7 @@ impl Cx<'_> {
                             cell => *cell = v,
                         }
                     }
-                    return Some(Value::Struct(out));
+                    return Some(Value::Struct(out.into()));
                 }
             }
         }
@@ -447,7 +447,7 @@ impl Cx<'_> {
                             }
                         }
                         if ok {
-                            return Some(Value::Struct(out));
+                            return Some(Value::Struct(out.into()));
                         }
                     }
                 }
@@ -456,7 +456,7 @@ impl Cx<'_> {
                 for (n, t) in fs {
                     out.push((n.clone(), self.bin(r, t, depth + 1)?));
                 }
-                Value::Struct(out)
+                Value::Struct(out.into())
             }
             Ty::Fixed(t, n) => {
                 let mut a = Vec::with_capacity(*n);

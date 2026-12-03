@@ -89,7 +89,7 @@ fn chain(vm: &Vm, pawn: ObjId) -> Vec<ObjId> {
 fn encode(v: &Value, ids: &[ObjId]) -> Value {
     match v {
         Value::Object(Some(o)) => match ids.iter().position(|x| x == o) {
-            Some(i) => Value::Struct(vec![(REF_TAG.into(), Value::Int(i as i32))]),
+            Some(i) => Value::Struct(vec![(REF_TAG.into(), Value::Int(i as i32))].into()),
             None => Value::Object(None),
         },
         Value::Array(a) => Value::Array(a.iter().map(|x| encode(x, ids)).collect()),

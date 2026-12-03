@@ -66,6 +66,62 @@ pub struct FieldId {
 pub type ClassId = usize;
 pub type ObjId = usize;
 
+/// The members of a struct value. Shared between copies until one of them is written: scripts copy
+/// structs far more often than they change them (every read of a colour in the HUD copied a vector
+/// of named values).
+#[derive(Clone, Default, PartialEq)]
+pub struct Fields(Rc<Vec<(FieldName, Value)>>);
+
+impl std::ops::Deref for Fields {
+    type Target = Vec<(FieldName, Value)>;
+    #[inline]
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for Fields {
+    /// Writing unshares first.
+    #[inline]
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        Rc::make_mut(&mut self.0)
+    }
+}
+
+impl std::fmt::Debug for Fields {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl From<Vec<(FieldName, Value)>> for Fields {
+    fn from(v: Vec<(FieldName, Value)>) -> Fields {
+        Fields(Rc::new(v))
+    }
+}
+
+impl FromIterator<(FieldName, Value)> for Fields {
+    fn from_iter<I: IntoIterator<Item = (FieldName, Value)>>(i: I) -> Fields {
+        Fields(Rc::new(i.into_iter().collect()))
+    }
+}
+
+impl IntoIterator for Fields {
+    type Item = (FieldName, Value);
+    type IntoIter = std::vec::IntoIter<(FieldName, Value)>;
+    fn into_iter(self) -> Self::IntoIter {
+        Rc::try_unwrap(self.0).unwrap_or_else(|shared| (*shared).clone()).into_iter()
+    }
+}
+
+impl<'a> IntoIterator for &'a Fields {
+    type Item = &'a (FieldName, Value);
+    type IntoIter = std::slice::Iter<'a, (FieldName, Value)>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.iter()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Value {
     /// No value (void return, unset optional, uninitialised dynamic array element).
@@ -83,7 +139,7 @@ pub enum Value {
     Resource(String),
     Vector([f32; 3]),
     Rotator([i32; 3]),
-    Struct(Vec<(FieldName, Value)>),
+    Struct(Fields),
     Array(Vec<Value>),
     /// An unbound delegate (calls go to the delegate's own declared body).
     Delegate,
@@ -1579,7 +1635,7 @@ impl Vm {
             path.pop();
             out.push((n.clone(), v?));
         }
-        Some(Value::Struct(out))
+        Some(Value::Struct(out.into()))
     }
 
     /// Reads one binary-serialized array element / struct field.
