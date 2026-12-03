@@ -4,8 +4,8 @@
 # `game ... [script anim physics ai ...]` and `systems [... ui_frame dyn_meshes ...]` buckets of the
 # frame log, the same scene as the board: 286 draws / 106k tris at the suburbs-3 spawn).
 #
-#   ../build-host-windowed.sh via docker (see CLAUDE.md)      -> ../host-target-win/release/p2game
-#   docker build -t p2-xvfb ../xvfb-image                      (once)
+#   docker run --rm -v $PWD:/w debian:trixie /w/local/build-pc.sh   -> local/target-pc/release/p2game
+#   docker build -t p2-xvfb local/docker/xvfb                       (once)
 #   tools/pc-windowed-ab.sh <name> <binary path> [ENV=value ...]
 # Prints the average of the last four 5 s frame lines. Compare A B B A runs of two binaries.
 # Profile: run with `--privileged` and `perf record -F 997 --call-graph fp -t <pid>` inside the

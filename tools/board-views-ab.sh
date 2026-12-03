@@ -2,7 +2,7 @@
 # A/B of the draw-call reductions on the board, four views of suburbs-3 per configuration.
 # Usage: tools/board-views-ab.sh <binary name on the board> [seconds per view, default 40]
 # Configurations (env on the board): base = everything off, then each switch alone, then all on.
-# CONFIGS="base compact all" limits the configurations. Prints the p50 of the 5 s windows of each view plus draws/tris. Needs ../bench-p2rust.sh's ssh setup.
+# CONFIGS="base compact all" limits the configurations. Prints the p50 of the 5 s windows of each view plus draws/tris. Needs ssh access to the board as root.
 BIN=${1:?binary name in ~/games/postal2rust on the board}; SECS=${2:-40}
 HOST=root@${BOARD_IP:-10.77.0.2}; P='3537,-12296,-4294'
 FR=$(( SECS * 38 ))   # script frames per view at ~38 fps; windows 2.. of each view are the steady ones
