@@ -11,6 +11,7 @@
 //! P pauses script ticking, F1 prints stats. `--screenshot FILE` captures after warm-up and exits.
 
 use crate::Args;
+use crate::draw::movers::{map_placement, Follow};
 use bevy::image::{CompressedImageFormatSupport, CompressedImageFormats};
 use bevy::input::mouse::AccumulatedMouseMotion;
 use bevy::math::{Affine3A, Mat3, Vec3};
@@ -26,80 +27,9 @@ use uscript::vm::{ObjId, Value};
 /// Unreal angle units to radians.
 const ROT: f32 = std::f32::consts::TAU / 65536.0;
 
-/// Actor placement in Bevy space (metres, Y up) from Unreal Location / Rotation / scale.
-fn placement(loc: [f32; 3], rot: [i32; 3], scale: [f32; 3]) -> Affine3A {
-    let (sp, cp) = (rot[0] as f32 * ROT).sin_cos();
-    let (sy, cy) = (rot[1] as f32 * ROT).sin_cos();
-    let (sr, cr) = (rot[2] as f32 * ROT).sin_cos();
-    // Unreal rotation: roll about X, then pitch about Y, then yaw about Z; columns are the
-    // actor's forward, right and up axes in world space.
-    let fwd = Vec3::new(cp * cy, cp * sy, sp);
-    let right = Vec3::new(sr * sp * cy - cr * sy, sr * sp * sy + cr * cy, -sr * cp);
-    let up = Vec3::new(-(cr * sp * cy + sr * sy), -(cr * sp * sy - sr * cy), cr * cp);
-    let m = Mat3::from_cols(fwd * scale[0], right * scale[1], up * scale[2]);
-    // Unreal (X, Y, Z) maps to Bevy (X, Z, Y); the swap is its own inverse.
-    let swap = Mat3::from_cols(Vec3::X, Vec3::Z, Vec3::Y);
-    Affine3A::from_mat3_translation(swap * m * swap, scene::to_bevy(loc))
-}
-
-#[derive(Clone, Copy, PartialEq)]
-struct Pose {
-    loc: [f32; 3],
-    rot: [i32; 3],
-    scale: [f32; 3],
-    hidden: bool,
-}
-
-fn pose(vm: &uscript::vm::Vm, a: ObjId) -> Pose {
-    pose_with(vm, a, &PoseSlots::of(vm, a))
-}
-
-/// Property slots read by [`pose`], resolved once per actor (an object's class never changes)
-/// instead of hashing four property names per actor every frame.
-#[derive(Clone, Copy)]
-struct PoseSlots([Option<usize>; 6]);
-
-impl PoseSlots {
-    fn of(vm: &uscript::vm::Vm, a: ObjId) -> Self {
-        let c = &vm.classes[vm.objects[a].class];
-        PoseSlots(["DrawScale", "DrawScale3D", "Location", "Rotation", "bHidden", "AttachmentBone"].map(|n| c.slot(n)))
-    }
-}
-
-fn pose_with(vm: &uscript::vm::Vm, a: ObjId, sl: &PoseSlots) -> Pose {
-    let slots = &vm.objects[a].slots;
-    let get = |i: usize| sl.0[i].and_then(|s| slots.get(s));
-    let s = get(0).map(|v| v.as_float()).unwrap_or(1.0);
-    let s3 = match get(1) {
-        Some(Value::Vector(v)) => *v,
-        _ => [1.0; 3],
-    };
-    Pose {
-        loc: get(2).map(|v| v.as_vec()).unwrap_or_default(),
-        rot: get(3).map(|v| v.as_rot()).unwrap_or_default(),
-        scale: [s * s3[0], s * s3[1], s * s3[2]],
-        hidden: {
-            // `ai::render_hidden` with the actor's own step read through cached slots (this runs
-            // for every level static mesh actor every frame): hidden if bHidden; only an actor on
-            // a bone of its Base needs the Base-chain walk.
-            let on_bone = matches!(get(5), Some(Value::Name(n)) if !n.is_empty() && !n.eq_ignore_ascii_case("None"));
-            if get(4).is_some_and(|v| v.as_bool()) {
-                true
-            } else if on_bone {
-                p2game::ai::render_hidden(vm, a)
-            } else {
-                false
-            }
-        },
-    }
-}
-
 struct Driven {
-    actor: ObjId,
-    slots: PoseSlots,
+    follow: Follow,
     entities: Vec<(Entity, Option<Affine3A>)>,
-    inv_initial: Affine3A,
-    last: Option<Pose>,
 }
 
 /// The script world plus the actor-to-entity links. Holds `Rc`s, so it lives as a non-send resource.
@@ -588,8 +518,8 @@ fn load_scene(
     let level_actors: Vec<(usize, ObjId)> = crate::draw::level::actor_pairs(&sim.game, &map);
     {
         let sim = &mut *sim;
-        sim.dynmesh.set_lighting(crate::dynmesh::ActorLighting::new(&map, &level_actors));
-        sim.dynmesh.start_bake_ahead(&lib, &sim.game.world.vm, &map, &level_actors, sim.game.player_controller);
+        sim.dynmesh.props.set_lighting(crate::draw::props::ActorLighting::new(&map, &level_actors));
+        sim.dynmesh.props.start_bake_ahead(&lib, &sim.game.world.vm, &map, &level_actors, sim.game.player_controller);
     }
     let use_gles = crate::gles::enabled();
     // p2gles uploads DXT as is (no BC support query: its GL extension check decides).
@@ -620,21 +550,15 @@ fn load_scene(
     let link = |export: usize, ents: &[Entity], driven: &mut Vec<Driven>| {
         let Some(&actor) = by_export.get(&export) else { return };
         let vm = &sim.game.world.vm;
-        let p = pose(vm, actor);
-        let initial = placement(p.loc, p.rot, p.scale);
         let mats = inst_by_export.get(&export).cloned().unwrap_or_default();
         // Dynamic meshes spawn at their map placement. On load, use it as the reference for
         // the first sync so the saved transform lines up with the collider.
-        let map_initial = mats.first().filter(|m| {
-            from_save && m.determinant() != 0.0 && !vm.get_prop(actor, "bStatic").is_some_and(Value::as_bool)
-        });
-        let inv_initial = map_initial.map_or(initial, |m| Affine3A::from_mat4(*m)).inverse();
-        let last = map_initial.is_none().then_some(p);
+        let follow = Follow::new(vm, actor, map_placement(vm, actor, from_save, mats.first().copied()));
         // Static mesh instances carry their transform; for other entities (movers) the spawned
         // Transform is captured on the first sync.
         let mut it = mats.into_iter();
         let tfs = ents.iter().map(|&e| (e, it.next().map(Affine3A::from_mat4))).collect();
-        driven.push(Driven { actor, slots: PoseSlots::of(vm, actor), entities: tfs, inv_initial, last });
+        driven.push(Driven { follow, entities: tfs });
     };
     for (export, ents) in &spawned.actors {
         link(*export, ents, &mut driven);
@@ -668,7 +592,7 @@ fn load_scene(
         data.instances.len()
     );
     // Actors already hidden at load (bHidden) start hidden: sync only reacts to changes.
-    for d in driven.iter().filter(|d| d.last.is_some_and(|p| p.hidden)) {
+    for d in driven.iter().filter(|d| d.follow.hidden_at_load()) {
         for (e, _) in &d.entities {
             commands.entity(*e).insert((Visibility::Hidden, p2view::zones::ActorHidden));
         }
@@ -689,8 +613,8 @@ fn load_scene(
         }
     }
     let mut dm = std::mem::take(&mut sim.dynmesh);
-    dm.level_loaded(&sim.game.world.vm, &rendered, sim.game.player_controller);
-    println!("render: {} level actors with class-default static meshes drawn at runtime", dm.level_extra_count());
+    dm.props.level_loaded(&sim.game.world.vm, &rendered, sim.game.player_controller);
+    println!("render: {} level actors with class-default static meshes drawn at runtime", dm.props.level_extra_count());
     if std::env::var_os("P2GAME_DYN_TRACE").is_some() {
         for (e, o) in &level_actors {
             let vm = &sim.game.world.vm;
@@ -906,7 +830,7 @@ fn sync_transforms(mut commands: Commands, mut sim: NonSendMut<Sim>, mut q: Quer
     // Hiding them was not enough: zone culling rewrites Visibility whenever the camera changes
     // zone and brought them back.
     sim.driven.retain(|d| {
-        if !vm.objects[d.actor].deleted {
+        if !vm.objects[d.follow.actor].deleted {
             return true;
         }
         for (e, _) in &d.entities {
@@ -917,19 +841,14 @@ fn sync_transforms(mut commands: Commands, mut sim: NonSendMut<Sim>, mut q: Quer
         false
     });
     for d in sim.driven.iter_mut() {
-        let now = pose_with(vm, d.actor, &d.slots);
-        if Some(now) == d.last {
-            continue;
-        }
-        let delta = placement(now.loc, now.rot, now.scale) * d.inv_initial;
-        let hide_changed = d.last.is_none_or(|p| now.hidden != p.hidden);
+        let Some(change) = d.follow.moved(vm) else { continue };
         for (e, base) in d.entities.iter_mut() {
             if let Ok((mut tf, mut vis)) = q.get_mut(*e) {
                 let b = *base.get_or_insert_with(|| Affine3A::from_mat4(tf.to_matrix()));
-                *tf = Transform::from_matrix(Mat4::from(delta * b));
-                if hide_changed {
+                *tf = Transform::from_matrix(Mat4::from(change.delta * b));
+                if change.hidden_changed {
                     // The marker keeps zone culling from showing a script-hidden actor again.
-                    if now.hidden {
+                    if change.hidden {
                         *vis = Visibility::Hidden;
                         commands.entity(*e).insert(p2view::zones::ActorHidden);
                     } else {
@@ -939,7 +858,6 @@ fn sync_transforms(mut commands: Commands, mut sim: NonSendMut<Sim>, mut q: Quer
                 }
             }
         }
-        d.last = Some(now);
         moved += 1;
     }
     sim.moved_total += moved;

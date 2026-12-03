@@ -866,7 +866,7 @@ fn fp_weapon(
     // Static mesh DrawActors (MapScreen arrow and trail, NewsScreen paper) go to canvas_meshes,
     // which draws them above the canvas.
     let (statics, draws): (Vec<ActorDraw>, Vec<ActorDraw>) = draws.into_iter().partition(|d| d.actor.is_some_and(|a| {
-        matches!(vm.get_prop(a, "DrawType"), Some(Value::Byte(crate::dynmesh::DT_STATIC_MESH)))
+        matches!(vm.get_prop(a, "DrawType"), Some(Value::Byte(crate::draw::props::DT_STATIC_MESH)))
     }));
     canvas.draws = statics;
     if let Ok(w) = windows.single() {

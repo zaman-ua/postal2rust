@@ -36,6 +36,10 @@ impl Store {
         Some(self.last)
     }
 
+    pub(super) fn remove_texture(&mut self, link: &mut Link, key: u64) {
+        link.send(Cmd::RemoveTexture(key));
+    }
+
     pub(super) fn image(&mut self, link: &mut Link, t: &TexImage) -> Option<u64> {
         let format = match t.pixels {
             Pixels::Rgba8 => PixelFormat::Rgba8,

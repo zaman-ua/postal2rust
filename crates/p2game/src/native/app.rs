@@ -2,10 +2,11 @@
 
 use super::characters::Characters;
 use super::input::Input;
+use super::props::PropScene;
 use super::store::Store;
 use super::world::Level;
 use crate::draw::characters::OwnBody;
-use crate::draw::camera::{cinema_rotation, facing, look_rotation, looking_along, CameraScript, player_fov, DEFAULT_FOV_DEG};
+use crate::draw::camera::{cinema_rotation, facing, look_rotation, looking_along, min_screen_radius, CameraScript, player_fov, DEFAULT_FOV_DEG};
 use crate::draw::fog::ZoneFog;
 use crate::draw::hud::DirectHud;
 use crate::draw::stats::{top_down, FrameStats};
@@ -27,7 +28,7 @@ use winit::event::{DeviceEvent, DeviceId, WindowEvent};
 use winit::event_loop::ActiveEventLoop;
 use winit::window::{CursorGrabMode, Fullscreen, Window, WindowId};
 
-/// Sky colour behind the world where nothing is drawn.
+/// The fog colour a level starts with.
 const CLEAR: [f32; 3] = [0.55, 0.68, 0.85];
 /// Longest the picture is held while a level waits for its bake.
 const HOLD_FRAMES: u32 = 8;
@@ -63,6 +64,7 @@ pub(super) struct App {
     level: Level,
     store: Store,
     characters: Characters,
+    props: PropScene,
     reload: bool,
     held: u32,
     /// Ticked frames of the world, across levels.
@@ -100,6 +102,7 @@ impl App {
             level: Level::default(),
             store: Store::default(),
             characters: Characters::default(),
+            props: PropScene::default(),
             reload: true,
             held: 0,
             world_frames: 0,
@@ -153,7 +156,7 @@ impl App {
         let size = screen.window.inner_size();
         let (w, h) = (size.width.max(1), size.height.max(1));
         if std::mem::take(&mut self.reload) {
-            let (eye, direction) = self.level.load(&mut self.game, &mut screen.link, self.world_frames);
+            let (eye, direction) = self.level.load(&mut self.game, &mut self.props, &mut self.store, &mut screen.link, self.world_frames);
             self.camera = Camera { eye: eye + Vec3::Y * 1.2, rotation: Quat::from_rotation_y(-(-direction.z).atan2(direction.x) - std::f32::consts::FRAC_PI_2), ..Camera::default() };
             self.zone_fog = ZoneFog::default();
             self.characters.tracker.clear();
@@ -172,7 +175,7 @@ impl App {
         if self.reload {
             return;
         }
-        self.level.bake(&self.game, &mut screen.link, self.world_frames);
+        self.level.bake(&self.game, &mut self.store, &mut screen.link, self.world_frames);
 
         // Script: input, PlayerTick, HUD and menus.
         let input = self.input.take();
@@ -229,17 +232,31 @@ impl App {
 
         // The picture.
         let collect = Instant::now();
+        let fog_end = self.camera.fog.1;
+        // Geometry past the end of the fog is not worth drawing (the sky shows beyond it).
+        let far = if std::env::var_os("P2_NO_FOG_CULL").is_some() { FAR } else { (fog_end * 1.05).max(NEAR * 4.0) };
         let transform = Mat4::from_rotation_translation(self.camera.rotation, self.camera.eye);
-        let view_proj = View::perspective(self.camera.fov, aspect, NEAR, FAR, transform);
-        let view = View::new(view_proj, self.camera.eye, Some(self.camera.fog.1));
+        let view_proj = View::perspective(self.camera.fov, aspect, NEAR, far, transform);
+        let view = View::new(view_proj, self.camera.eye, Some(fog_end));
+        let time = self.started.elapsed().as_secs_f32() % 3600.0;
+        let min_radius = min_screen_radius(h as f32);
         let mut meshes = Vec::new();
         {
             let host = self.game.host.clone();
+            let player = self.game.player_controller;
             let vm = &self.game.world.vm;
+            // The scene's geometry is of no use before the world is baked.
+            if !self.level.waiting() {
+                self.level.scenery.follow(vm);
+                self.level.scenery.draws(&view, time, min_radius, &mut meshes);
+                self.props.sync(&host.lib, vm, player, &mut self.store, &mut screen.link);
+                self.props.draws(&view, min_radius, &mut meshes);
+            }
             self.characters.sync(&host, vm, &mut self.store, &mut screen.link);
-            let own = OwnBody::hidden(vm, self.game.player_controller, out.player_view);
+            let own = OwnBody::hidden(vm, player, out.player_view);
             self.characters.draws(&host, vm, &view, own.as_ref(), &mut meshes);
         }
+        let sky = self.level.scenery.sky(self.camera.rotation, self.camera.fov, aspect, time);
         let (db, items) = natives::with_context(|ctx| (ctx.db.clone(), std::mem::take(&mut ctx.canvas.items)));
         self.canvas.items = items;
         let hud = self.hud.draws(&mut screen.link, &mut self.canvas, &db);
@@ -259,9 +276,17 @@ impl App {
         let (fog_start, fog_end, fog_color) = camera.fog;
         let light = self.level.lighting;
         let env = Env { fog_start, fog_end, fog_color, ambient: light.ambient, sun_dir: light.sun_direction, sun_color: light.sun_color };
+        let mut cameras = Vec::new();
+        if let Some((pos, view_proj, meshes)) = sky {
+            let env = Env { fog_start: 1.0e8, fog_end: 2.0e8, fog_color: [0.0; 3], ..env };
+            cameras.push(CameraFrame { view_proj, pos, clear: Some(fog_color), fog: None, world: false, env, meshes, particles: Vec::new() });
+        }
+        // The sky zone shows wherever the world does not cover it.
+        let clear = (!self.level.scenery.has_sky()).then_some(fog_color);
+        cameras.push(CameraFrame { view_proj, pos: camera.eye, clear, fog: Some(camera.fog), world: true, env, meshes, particles: Vec::new() });
         screen.link.send(Cmd::Frame(Box::new(Frame {
             size: (w, h),
-            cameras: vec![CameraFrame { view_proj, pos: camera.eye, clear: Some(CLEAR), fog: Some(camera.fog), world: true, env, meshes, particles: Vec::new() }],
+            cameras,
             hud,
             hud_size: (self.canvas.size_x.max(1) as u32, self.canvas.size_y.max(1) as u32),
             grade: None,

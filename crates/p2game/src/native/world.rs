@@ -1,6 +1,10 @@
 //! The level on screen: its scene baked into p2gles once level-start script has run.
 
+use super::props::PropScene;
+use super::scenery::Scenery;
+use super::store::Store;
 use crate::draw::level;
+use crate::draw::props::ActorLighting;
 use p2game::boot::Game;
 use p2gles::bridge::{Cmd, Link};
 use glam::Vec3;
@@ -13,6 +17,8 @@ use uscript::vm::ObjId;
 struct Pending {
     data: SceneData,
     by_export: HashMap<usize, ObjId>,
+    /// The actors came from a saved game.
+    from_save: bool,
     /// Frame of the world to bake at.
     frame: u64,
 }
@@ -51,17 +57,25 @@ impl Lighting {
 pub(super) struct Level {
     pending: Option<Pending>,
     pub(super) lighting: Lighting,
+    pub(super) scenery: Scenery,
 }
 
 impl Level {
     /// Replaces the level on screen by the game's current one. Returns where the map starts the
     /// camera (render space position and direction). `frame` is the world's frame count.
-    pub(super) fn load(&mut self, game: &mut Game, link: &mut Link, frame: u64) -> (Vec3, Vec3) {
+    pub(super) fn load(&mut self, game: &mut Game, props: &mut PropScene, store: &mut Store, link: &mut Link, frame: u64) -> (Vec3, Vec3) {
         let lib = game.host.lib.clone();
         // After a save load the level package is the save (its actors), but the geometry, terrain
         // and lightmaps are the original map's.
         let map = game.host.map.borrow().clone().unwrap_or_else(|| game.level.map.clone());
         lib.insert(map.clone());
+        let from_save = !std::sync::Arc::ptr_eq(&map, &game.level.map);
+        std::mem::take(&mut self.scenery).drop_gpu(store, link);
+        props.clear(store, link);
+        // Pickup lighting first, and their vertex-light bake on a worker while the scene builds.
+        let actors = level::actor_pairs(game, &map);
+        props.tracker.set_lighting(ActorLighting::new(&map, &actors));
+        props.tracker.start_bake_ahead(&lib, &game.world.vm, &map, &actors, game.player_controller);
         let started = std::time::Instant::now();
         let data = level::take_scene_ahead(&map)
             .unwrap_or_else(|| scene::build_scene(&lib, &map, &scene::Options { gpu_bc: true, projectors: false }))
@@ -69,10 +83,16 @@ impl Level {
         println!("load: scene built in {:.2} s", started.elapsed().as_secs_f32());
         link.send(Cmd::DropWorld);
         self.lighting = Lighting::of(&data);
-        let by_export = level::actor_pairs(game, &map).into_iter().collect();
+        let by_export: HashMap<usize, ObjId> = actors.iter().copied().collect();
+        // Every actor the map saved a StaticMesh for is drawn as scene geometry (world, sky zone or
+        // terrain decoration); only class-default static meshes are left to the props.
+        let mut drawn: HashSet<ObjId> = data.instances.iter().filter_map(|i| by_export.get(&i.export).copied()).collect();
+        drawn.extend(actors.iter().filter(|(e, _)| upkg::begin_object(&map, *e).ok().is_some_and(|(_, p)| p.object("StaticMesh").is_some())).map(|&(_, a)| a));
+        props.tracker.level_loaded(&game.world.vm, &drawn, game.player_controller);
+        println!("render: {} level actors with class-default static meshes drawn at runtime", props.tracker.level_extra_count());
         let start = if data.spawn_found { data.spawn } else { (Vec3::new(0.0, 10.0, 0.0), Vec3::X) };
         // Level-start script (PrepActorsByGroup) runs on the first ticks.
-        self.pending = Some(Pending { data, by_export, frame: frame + 2 });
+        self.pending = Some(Pending { data, by_export, from_save, frame: frame + 2 });
         start
     }
 
@@ -82,15 +102,15 @@ impl Level {
     }
 
     /// Bakes the pending scene once its frame has come.
-    pub(super) fn bake(&mut self, game: &Game, link: &mut Link, frame: u64) {
+    pub(super) fn bake(&mut self, game: &Game, store: &mut Store, link: &mut Link, frame: u64) {
         if self.pending.as_ref().is_none_or(|p| frame < p.frame) {
             return;
         }
-        let Some(Pending { data, by_export, .. }) = self.pending.take() else { return };
+        let Some(Pending { data, by_export, from_save, .. }) = self.pending.take() else { return };
         let vm = &game.world.vm;
         let movers: HashSet<usize> = data.movers.iter().map(|m| m.export).collect();
         let skip: HashSet<usize> = data.instances.iter().map(|i| i.export).filter(|e| movers.contains(e) || !by_export.get(e).is_some_and(|&o| level::stays_baked(vm, o))).collect();
-        println!("gles: world to bake, {} static mesh exports left out (not yet drawn)", skip.len());
+        self.scenery = Scenery::build(&data, &skip, &by_export, vm, from_save, store, link);
         link.send(Cmd::LoadWorld(Box::new(data), skip));
     }
 }
