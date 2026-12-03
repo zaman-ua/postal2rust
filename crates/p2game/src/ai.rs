@@ -114,6 +114,10 @@ fn pf(vm: &Vm, a: ObjId, n: &Prop, d: f32) -> f32 {
     vm.field(a, n).map(|v| v.as_float()).filter(|f| f.is_finite()).unwrap_or(d)
 }
 
+fn pf_int(vm: &Vm, a: ObjId, n: &Prop) -> i32 {
+    vm.field(a, n).map(|v| v.as_int()).unwrap_or(0)
+}
+
 fn obj(vm: &Vm, a: ObjId, n: &Prop) -> Option<ObjId> {
     vm.field(a, n).and_then(|v| v.as_obj()).filter(|&o| !vm.objects[o].deleted)
 }
@@ -332,6 +336,68 @@ pub(crate) fn attachments_idle(vm: &Vm, a: ObjId, frame: u64, view: &AttachView)
         return false;
     }
     frame.wrapping_add(root as u64) % n != 0
+}
+
+/// Distance (uu, ~40 m) from the view beyond which a pawn not seen lately is ticked less often,
+/// and beyond which any calm pawn is.
+const FAR_UNSEEN: f32 = 2100.0;
+const FAR_ALWAYS: f32 = 4200.0;
+
+/// `P2GAME_FAR_TICK=N` (N > 1; off by default, as it changes how often scripts run): calm pawns far
+/// from the player run their scripts on every Nth frame only, with the time of the frames between,
+/// together with their controller, inventory and bone attachments. Calm: alive, walking or at rest,
+/// an AI controller with no `Enemy` or `Attacker`. Physics, animation and events (damage, touches,
+/// notifies) are not affected. The choice is renewed every few frames.
+pub(crate) fn far_tick(vm: &mut Vm, frame: u64) {
+    static EVERY: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    let every = *EVERY.get_or_init(|| std::env::var("P2GAME_FAR_TICK").ok().and_then(|s| s.trim().parse().ok()).unwrap_or(1));
+    if every <= 1 || frame % 8 != 0 {
+        return;
+    }
+    let Some((_, player, eye, _, _)) = local_view(vm) else { return };
+    let now = level_time(vm);
+    let mut chosen = Vec::new();
+    let mut pawns = 0;
+    for p in cached_pawns(vm) {
+        if Some(p) == player || pf(vm, p, prop!("Health"), 0.0) <= 0.0 || !matches!(pf_int(vm, p, prop!("Physics")), 0 | 1) {
+            continue;
+        }
+        let Some(c) = obj(vm, p, prop!("Controller")) else { continue };
+        if is_a(vm, c, "PlayerController") || obj(vm, c, prop!("Enemy")).is_some() || obj(vm, c, prop!("Attacker")).is_some() {
+            continue;
+        }
+        let d = (Vec3::from(vm.actor_loc(p)) - eye).length();
+        if d <= FAR_UNSEEN || (d <= FAR_ALWAYS && now - pf(vm, p, prop!("LastRenderTime"), -1e9) < 2.0) {
+            continue;
+        }
+        pawns += 1;
+        chosen.push((p, p));
+        chosen.push((c, p));
+        let mut item = obj(vm, p, prop!("Inventory"));
+        for _ in 0..64 {
+            let Some(i) = item else { break };
+            chosen.push((i, p));
+            item = obj(vm, i, prop!("Inventory"));
+        }
+        // Heads, hats and what is held, and what hangs on those.
+        let mut bases = vec![p];
+        let mut k = 0;
+        while k < bases.len() && bases.len() < 32 {
+            if let Some(Value::Array(attached)) = vm.field(bases[k], prop!("Attached")) {
+                for a in attached.iter().filter_map(|v| v.as_obj()).filter(|&a| vm.objects.get(a).is_some_and(|o| !o.deleted)) {
+                    if obj(vm, a, prop!("Base")) == Some(bases[k]) && !is_a(vm, a, "Pawn") && !bases.contains(&a) {
+                        bases.push(a);
+                    }
+                }
+            }
+            k += 1;
+        }
+        chosen.extend(bases[1..].iter().map(|&a| (a, p)));
+    }
+    if frame % 600 == 0 {
+        println!("far tick: {pawns} pawns ({} actors) tick every {every}th frame", chosen.len());
+    }
+    vm.set_tick_slices(every, &chosen);
 }
 
 /// `CanSee`: within SightRadius, inside PeripheralVision and in line of sight.

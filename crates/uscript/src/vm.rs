@@ -44,6 +44,7 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}};
 use upkg::ObjRef;
 
+mod slices;
 mod state;
 pub use state::{Latent, PROBE_NAMES, StateFrame, probe_bit};
 
@@ -832,6 +833,8 @@ pub struct Vm {
     /// Per object: idle (no Tick, state, timer or lifespan), stored densely for `tick_world`.
     tick_idle: Vec<bool>,
     tick_wakes: Arc<TickWakes>,
+    /// Actors ticked less often (none unless the host sets some).
+    tick_slices: slices::TickSlices,
     pub(crate) object_slot_cache: Rc<Vec<Vec<usize>>>,
     pub missing_native_policy: MissingNativePolicy,
     /// Unimplemented natives encountered, keyed `"Class.Function"`, with call counts.
@@ -912,6 +915,7 @@ impl Vm {
             tick_fn: Vec::new(),
             tick_idle: Vec::new(),
             tick_wakes: Arc::default(),
+            tick_slices: Default::default(),
             object_slot_cache: Rc::new(Vec::new()),
             missing_native_policy: MissingNativePolicy::Strict,
             missing_natives: HashMap::new(),
@@ -1401,6 +1405,7 @@ impl Vm {
         // Ids from `n` on will name new objects.
         self.tick_wakes.apply(&mut self.tick_idle);
         self.tick_idle.truncate(n);
+        self.tick_slices.truncate(n);
         // Every dropped subobject instance, including ones a later instantiation of the same
         // export superseded in the cache (class defaults may still point at those).
         let stale: Vec<(FieldId, ObjId)> = self.subobject_of.iter().filter(|(o, _)| **o >= n).map(|(o, f)| (*f, *o)).collect();

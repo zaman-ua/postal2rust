@@ -36,6 +36,8 @@ fn boot_lap(t0: std::time::Instant, what: &str) {
 }
 
 pub struct Game {
+    /// Frames ticked, for [`crate::ai::far_tick`].
+    far_tick_frame: u64,
     pub world: World,
     pub level: Level,
     pub host: std::rc::Rc<crate::host::GameHost>,
@@ -80,7 +82,7 @@ impl Game {
     /// Hands the level to the VM world and spawns the GameInfo (no events yet).
     pub fn new(mut world: World, level: Level, game_override: Option<&str>) -> Self {
         let host = std::rc::Rc::new(crate::host::GameHost::new(world.library()));
-        let mut g = Game { world, level, host, game_info: None, game_class: "(none)".into(), player_controller: None, accessed_none: 0, accessed_none_by: Default::default(), log_lines: 0, time: 0.0, portal: String::new(), level_serial: 0 };
+        let mut g = Game { world, level, host, game_info: None, game_class: "(none)".into(), player_controller: None, accessed_none: 0, accessed_none_by: Default::default(), log_lines: 0, time: 0.0, portal: String::new(), level_serial: 0, far_tick_frame: 0 };
         g.setup(game_override);
         g
     }
@@ -274,6 +276,8 @@ impl Game {
             self.host.times.borrow_mut().script += t0.elapsed().as_secs_f64();
             return;
         }
+        self.far_tick_frame += 1;
+        crate::ai::far_tick(&mut self.world.vm, self.far_tick_frame);
         self.world.vm.tick_world(dt);
         {
             let mut t = self.host.times.borrow_mut();

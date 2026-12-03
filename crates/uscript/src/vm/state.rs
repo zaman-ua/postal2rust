@@ -708,11 +708,13 @@ impl Vm {
         // copy, without copying ~5000 ids every frame.
         let n = self.actors.len();
         self.tick_wakes.apply(&mut self.tick_idle);
+        self.tick_slices.next_frame();
         for i in 0..n {
             let Some(&a) = self.actors.get(i) else { break };
             if self.tick_idle.get(a).copied().unwrap_or(false) {
                 continue;
             }
+            let Some(dt) = self.tick_slices.take(a, dt) else { continue };
             self.tick_live_actor(a, dt);
             // Script may have written to an idle actor later in this tick's actor order.
             self.tick_wakes.apply(&mut self.tick_idle);
