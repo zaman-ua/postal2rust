@@ -12,6 +12,7 @@
 
 use crate::Args;
 use crate::draw::movers::{map_placement, Follow};
+use crate::draw::report::{add_sys_time, FrameReport};
 use bevy::image::{CompressedImageFormatSupport, CompressedImageFormats};
 use bevy::input::mouse::AccumulatedMouseMotion;
 use bevy::math::{Affine3A, Mat3, Vec3};
@@ -102,20 +103,11 @@ pub(crate) struct FlyCam {
 
 #[derive(Resource, Default)]
 struct Frames {
-    /// Cumulative game phase counters seen by the slow-frame log (`Game::lap`).
-    lap_prev: Vec<f64>,
     n: u32,
     start: Option<std::time::Instant>,
-    last_report: f64,
-    /// Rendered frames since the last report.
-    wall_frames: u64,
-    interactive: bool,
-    smooth: u32,
-    smooth_travel: u32,
     /// Travels requested by `--travel-after`.
     travels: u32,
-    /// Frame times (ms) since the last report, for the percentile/hitch line.
-    dts: Vec<f32>,
+    report: FrameReport,
 }
 
 pub fn run(cfg: BootConfig, args: Args) {
@@ -955,43 +947,6 @@ fn pose_rigs(
     crate::rigs::pose_rigs(&sim.game.host, &sim.game.world.vm, views.as_deref().filter(|v| !v.is_empty()), &rigs, &mut tfs.p0(), &mut poses, &mut vis, &mut meshes);
 }
 
-thread_local! {
-    /// Milliseconds spent per p2game Bevy system since the last report.
-    static SYS_TIMES: std::cell::RefCell<Vec<(&'static str, f64)>> = const { std::cell::RefCell::new(Vec::new()) };
-    /// The same per system since the previous frame's slow-frame check (`hitch:` lines).
-    static SYS_LAP: std::cell::RefCell<Vec<(&'static str, f64)>> = const { std::cell::RefCell::new(Vec::new()) };
-}
-
-/// `P2GAME_SCRIPT_PROFILE`: the script functions, natives and events that cost the most per frame
-/// since the last report, then starts over.
-fn script_profile_report(vm: &mut uscript::vm::Vm, frames: f64) {
-    if !vm.profile_script {
-        return;
-    }
-    let mut funcs: Vec<_> = vm.profile_funcs.values().map(|(fi, n, total, own)| (format!("{}.{}", fi.owner, fi.name), *n, *total, *own)).collect();
-    funcs.sort_by(|a, b| b.3.total_cmp(&a.3));
-    println!("script profile (ms per frame): own / total / calls per frame, by own time");
-    for (name, n, total, own) in funcs.iter().take(30) {
-        println!("  {:7.3} {:7.3} {:8.1}  {name}", own * 1000.0 / frames, total * 1000.0 / frames, *n as f64 / frames);
-    }
-    funcs.sort_by(|a, b| b.2.total_cmp(&a.2));
-    println!("script profile: by total time");
-    for (name, n, total, own) in funcs.iter().take(25) {
-        println!("  {:7.3} {:7.3} {:8.1}  {name}", own * 1000.0 / frames, total * 1000.0 / frames, *n as f64 / frames);
-    }
-    for (title, m) in [("natives", &vm.profile_natives), ("events", &vm.profile_events)] {
-        let mut v: Vec<_> = m.iter().collect();
-        v.sort_by(|a, b| b.1 .1.total_cmp(&a.1 .1));
-        println!("script profile: {title} (ms per frame, calls per frame)");
-        for (k, (n, t)) in v.iter().take(20) {
-            println!("  {:7.3} {:8.1}  {k}", t * 1000.0 / frames, *n as f64 / frames);
-        }
-    }
-    vm.profile_funcs.clear();
-    vm.profile_natives.clear();
-    vm.profile_events.clear();
-}
-
 /// Runs main schedules on Bevy's single-threaded executor: `P2GAME_SINGLE_THREADED=First,PreUpdate,...`,
 /// `all` or `none`; with p2gles the default is `all`. On the board's four small cores the
 /// multi-threaded executor spent more on handing tiny systems to worker threads, and the main
@@ -1044,29 +999,6 @@ pub(crate) fn wall_lap(name: &'static str) {
     }
 }
 
-/// From the end of the last frame's draw to the start of the main `Update` chain (winit, `First`,
-/// `PreUpdate`). `NonSend` keeps it on the main thread, where the marks and timers live.
-/// CPU time used by the calling thread, in milliseconds (Linux; 0 elsewhere).
-fn thread_cpu_ms() -> f64 {
-    #[cfg(target_os = "linux")]
-    {
-        #[repr(C)]
-        struct Timespec {
-            sec: std::ffi::c_long,
-            nsec: std::ffi::c_long,
-        }
-        unsafe extern "C" {
-            fn clock_gettime(clk: i32, tp: *mut Timespec) -> i32;
-        }
-        let mut ts = Timespec { sec: 0, nsec: 0 };
-        // CLOCK_THREAD_CPUTIME_ID
-        if unsafe { clock_gettime(3, &mut ts) } == 0 {
-            return ts.sec as f64 * 1000.0 + ts.nsec as f64 * 1e-6;
-        }
-    }
-    0.0
-}
-
 fn update_start(_main: NonSend<Sim>) {
     wall_lap("wall:pre_update");
 }
@@ -1075,23 +1007,6 @@ fn update_start(_main: NonSend<Sim>) {
 /// only the mark moves; the next lap (`PostUpdate`) ends when the frame starts drawing.
 fn update_end(_main: NonSend<Sim>) {
     WALL_MARK.with(|m| m.set(Some(std::time::Instant::now())));
-}
-
-fn add_sys_time(name: &'static str, ms: f64) {
-    SYS_LAP.with(|t| {
-        let mut t = t.borrow_mut();
-        match t.iter_mut().find(|e| e.0 == name) {
-            Some(e) => e.1 += ms,
-            None => t.push((name, ms)),
-        }
-    });
-    SYS_TIMES.with(|t| {
-        let mut t = t.borrow_mut();
-        match t.iter_mut().find(|e| e.0 == name) {
-            Some(e) => e.1 += ms,
-            None => t.push((name, ms)),
-        }
-    });
 }
 
 /// Adds the lifetime of the guard to the named system's total (profile report).
@@ -1177,78 +1092,13 @@ fn report(
 ) {
     let (cams, mesh_q, lights_q) = rq;
     let std_mats = &materials;
-    // Wall-clock time: Bevy's virtual clock clamps each frame to 250 ms (Time<Virtual>::max_delta),
-    // so slow frames all reported as exactly "250.0 ms (4 fps)".
-    static T0: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
-    let now = T0.get_or_init(std::time::Instant::now).elapsed().as_secs_f64();
-    fr.wall_frames += 1;
-    if fr.interactive {
-        fr.dts.push(time.delta_secs() * 1000.0);
+    fr.report.frame(time.delta_secs());
+    fr.report.hitch(&sim.game, time.delta_secs(), sim.frames);
+    if fr.report.loading(time.delta_secs(), sim.frames, boot_secs()) {
+        crate::splash::close();
     }
-    // Slow frames name what the game was busy with (`P2GAME_HITCH_MS`, default 80, 0 = off): when the phases do
-    // not add up to the frame, the rest was rendering, asset upload or the GL thread.
-    {
-        let lap = sim.game.lap(&mut fr.lap_prev);
-        static HITCH: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
-        let limit = *HITCH.get_or_init(|| std::env::var("P2GAME_HITCH_MS").ok().and_then(|s| s.parse().ok()).unwrap_or(80.0));
-        let dt = time.delta_secs() * 1000.0;
-        // Wall clock between this check and the previous one, and the thread's CPU time over the same span: a long frame
-        // whose CPU time is short was waiting (or descheduled), one whose wall time is short is only Bevy's `Time` lying.
-        thread_local!(static PREV: std::cell::Cell<Option<(std::time::Instant, f64)>> = const { std::cell::Cell::new(None) });
-        let now_t = std::time::Instant::now();
-        let cpu_now = thread_cpu_ms();
-        let (wall_ms, cpu_ms) = PREV.with(|p| p.replace(Some((now_t, cpu_now)))).map_or((0.0, 0.0), |(t, c)| ((now_t - t).as_secs_f64() * 1000.0, cpu_now - c));
-        // Triggered by the wall clock between two checks, not by Bevy's `time.delta`: the delta spans First to First, while the
-        // phase and system counters below span check to check (half a frame apart), so a slow frame's cost showed up one
-        // frame late and the line read "slow frame, normal phases".
-        if fr.interactive && limit > 0.0 && wall_ms > limit as f64 {
-            let sum: f64 = lap.iter().map(|p| p.1).sum();
-            let list = lap.iter().filter(|p| p.1 >= 0.5).map(|(n, ms)| format!("{n} {ms:.1}")).collect::<Vec<_>>().join("  ");
-            let sys = SYS_LAP.with(|t| std::mem::take(&mut *t.borrow_mut()));
-            let sys_list = sys.iter().filter(|p| p.1 >= 3.0).map(|(n, ms)| format!("{n} {ms:.0}")).collect::<Vec<_>>().join("  ");
-            println!("hitch: frame {} wall {wall_ms:.0} ms (thread cpu {cpu_ms:.0}, bevy dt {dt:.0}), game phases {sum:.1} ms [{list}]  systems [{sys_list}]", sim.frames);
-        } else {
-            SYS_LAP.with(|t| t.borrow_mut().clear());
-        }
-    }
-    // Load time: the first of 10 consecutive frames under 50 ms after the scene exists counts as
-    // the first interactive frame (GPU uploads and pipeline compiles stall the frames before it).
-    if !fr.interactive && sim.frames > 0 {
-        if std::env::var_os("P2GAME_BOOT_TIMING").is_some() {
-            println!("load: frame {} took {:.1} ms ({:.2} s since boot)", sim.frames, time.delta_secs() * 1000.0, boot_secs());
-        }
-        if time.delta_secs() < 0.05 {
-            fr.smooth += 1;
-        } else {
-            fr.smooth = 0;
-        }
-        if fr.smooth == 10 {
-            fr.interactive = true;
-            crate::splash::close();
-            println!("load: first interactive frame {:.2} s after boot (script frame {})", boot_secs(), sim.frames);
-        }
-    }
-    {
-        let mut ts = TRAVEL_START.lock().unwrap_or_else(|p| p.into_inner());
-        if let Some(t) = *ts {
-            if std::env::var_os("P2GAME_BOOT_TIMING").is_some() {
-                println!("load: travel frame {} took {:.1} ms ({:.2} s since travel)", sim.frames, time.delta_secs() * 1000.0, t.elapsed().as_secs_f32());
-            }
-            if time.delta_secs() < 0.05 {
-                fr.smooth_travel += 1;
-            } else {
-                fr.smooth_travel = 0;
-            }
-            if fr.smooth_travel == 10 {
-                println!("load: travel to first interactive frame {:.2} s", t.elapsed().as_secs_f32());
-                *ts = None;
-                fr.smooth_travel = 0;
-            }
-        }
-    }
-    if keys.just_pressed(KeyCode::F1) || now - fr.last_report > 5.0 {
-        let span = now - fr.last_report;
-        fr.last_report = now;
+    fr.report.travelling(&mut TRAVEL_START.lock().unwrap_or_else(|p| p.into_inner()), time.delta_secs(), sim.frames);
+    if let Some(span) = fr.report.due(keys.just_pressed(KeyCode::F1)) {
         if let Some((ws, peak, commit)) = process_memory_mb() {
             let tex_mb = images.iter().map(|(_, i)| i.data.as_ref().map_or(0, |d| d.len())).sum::<usize>() as f64 / 1048576.0;
             println!(
@@ -1278,41 +1128,8 @@ fn report(
                 println!("render: cameras {} active {}, Mesh3d {} (visible {}), std materials {} (blended {}), point/spot lights {}", cams.iter().len(), cams.iter().filter(|c| c.is_active).count(), mesh_q.iter().len(), mesh_q.iter().filter(|v| v.get()).count(), std_mats.len(), blend, lights_q.iter().len());
             }
         }
-        let vm = &sim.game.world.vm;
-        println!(
-            "script frame {}  live actors {}  transforms synced {}  missing-native calls {}  script errors {}  nav stuck {} deflect {}",
-            sim.frames,
-            sim.game.live_actors(),
-            sim.moved_total,
-            vm.missing_natives.values().sum::<u64>(),
-            vm.script_errors.values().sum::<u64>(),
-            p2game::physics::NAV_STUCK.with(|c| c.get()),
-            p2game::physics::NAV_DEFLECT.with(|c| c.get())
-        );
-        // Frame time split: game phases (script, anim, each frame hook) vs the whole frame.
-        let frame_ms = span * 1000.0 / fr.wall_frames.max(1) as f64;
-        fr.wall_frames = 0;
-        let phases = sim.game.take_frame_times();
-        let game_ms: f64 = phases.iter().map(|p| p.1).sum();
-        let list = phases.iter().map(|(n, ms)| format!("{n} {ms:.2}")).collect::<Vec<_>>().join("  ");
-        let frames = (span * 1000.0 / frame_ms.max(0.001)).max(1.0);
-        let sys = SYS_TIMES.with(|t| std::mem::take(&mut *t.borrow_mut()));
-        let sys_ms: f64 = sys.iter().map(|s| s.1).sum::<f64>() / frames;
-        let sys_list = sys.iter().map(|(n, ms)| format!("{n} {:.2}", ms / frames)).collect::<Vec<_>>().join("  ");
-        println!(
-            "frame {frame_ms:.1} ms ({:.0} fps): game {game_ms:.2} ms [{list}]  systems {sys_ms:.2} ms [{sys_list}]  render+other {:.1} ms",
-            1000.0 / frame_ms.max(0.001),
-            frame_ms - game_ms - sys_ms
-        );
-        script_profile_report(&mut sim.game.world.vm, frames);
-        // Frame-time distribution since the last report (smoothness / hitches).
-        if !fr.dts.is_empty() {
-            let mut d = std::mem::take(&mut fr.dts);
-            d.sort_by(f32::total_cmp);
-            let pct = |p: f32| d[((d.len() - 1) as f32 * p).round() as usize];
-            let over = |ms: f32| d.iter().filter(|&&x| x > ms).count();
-            println!("frametimes: n {} p50 {:.1} p95 {:.1} p99 {:.1} max {:.1} ms, over 25 ms {} over 33 ms {} over 50 ms {}", d.len(), pct(0.5), pct(0.95), pct(0.99), d[d.len() - 1], over(25.0), over(33.3), over(50.0));
-        }
+        let (frames, moved) = (sim.frames, sim.moved_total);
+        fr.report.print(&mut sim.game, span, frames, moved);
     }
 }
 

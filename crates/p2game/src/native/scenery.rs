@@ -309,9 +309,10 @@ impl Scenery {
         self.sky.is_some()
     }
 
-    /// Takes over what script did to the followed actors.
-    pub(super) fn follow(&mut self, vm: &Vm) {
+    /// Takes over what script did to the followed actors; how many had changed.
+    pub(super) fn follow(&mut self, vm: &Vm) -> u64 {
         let items = &mut self.items;
+        let mut moved = 0;
         self.followed.retain_mut(|(follow, mine)| {
             if vm.objects[follow.actor].deleted {
                 for &i in mine.iter() {
@@ -320,6 +321,7 @@ impl Scenery {
                 return false;
             }
             if let Some(change) = follow.moved(vm) {
+                moved += 1;
                 for &i in mine.iter() {
                     let item = &mut items[i];
                     item.draw.model = Mat4::from(change.delta * item.base);
@@ -328,6 +330,7 @@ impl Scenery {
             }
             true
         });
+        moved
     }
 
     fn draw(item: &Item, view: &View, time: f32, min_radius: f32, out: &mut Vec<Draw>) {

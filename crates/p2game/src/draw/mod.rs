@@ -8,7 +8,7 @@
 //! - [`testhooks`]: commands, probes and screenshots scheduled from the environment;
 //! - [`hud`]: the HUD and menus straight from the canvas queue;
 //! - [`level`]: a level's scene, built ahead, and which of it stays baked;
-//! - [`stats`]: the periodic frame report.
+//! - [`stats`], [`report`]: the periodic reports in the log.
 
 pub(crate) mod camera;
 pub(crate) mod characters;
@@ -17,6 +17,7 @@ pub(crate) mod firstperson;
 pub(crate) mod hud;
 pub(crate) mod movers;
 pub(crate) mod props;
+pub(crate) mod report;
 pub(crate) mod level;
 pub(crate) mod stats;
 pub(crate) mod testhooks;

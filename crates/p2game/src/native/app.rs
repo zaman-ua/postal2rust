@@ -11,6 +11,7 @@ use crate::draw::camera::{cinema_rotation, facing, look_rotation, looking, looki
 use crate::draw::firstperson::{self, camera_pose, canvas_requests, horizontal_fov, key_direction, vertical_fov, Requests};
 use crate::draw::fog::ZoneFog;
 use crate::draw::hud::DirectHud;
+use crate::draw::report::{add_sys_time, FrameReport};
 use crate::draw::stats::{top_down, FrameStats};
 use crate::draw::testhooks::TestHooks;
 use crate::session;
@@ -107,6 +108,11 @@ pub(super) struct App {
     canvas: Canvas,
     hud: DirectHud,
     stats: FrameStats,
+    report: FrameReport,
+    /// Start of the last travel, until its first interactive frame is reported.
+    travel_start: Option<Instant>,
+    /// Transforms taken over from script so far.
+    moved: u64,
     grabbed: bool,
     shots: Shots,
     hooks: TestHooks,
@@ -149,6 +155,9 @@ impl App {
             canvas: Canvas::default(),
             hud: DirectHud::default(),
             stats: FrameStats::default(),
+            report: FrameReport::default(),
+            travel_start: None,
+            moved: 0,
             grabbed: false,
             shots: Shots { screenshot: shot, ..Shots::default() },
             hooks: TestHooks::default(),
@@ -188,7 +197,15 @@ impl App {
     fn frame(&mut self, events: &ActiveEventLoop) {
         let Some(screen) = self.screen.as_mut() else { return };
         let now = Instant::now();
-        let dt = session::clamp_dt((now - self.last).as_secs_f32());
+        let elapsed = (now - self.last).as_secs_f32();
+        let dt = session::clamp_dt(elapsed);
+        self.report.frame(elapsed);
+        self.report.hitch(&self.game, elapsed, self.world_frames);
+        self.report.loading(elapsed, self.world_frames, self.started.elapsed().as_secs_f32());
+        self.report.travelling(&mut self.travel_start, elapsed, self.world_frames);
+        if let Some(span) = self.report.due(false) {
+            self.report.print(&mut self.game, span, self.world_frames, self.moved);
+        }
         self.last = now;
         let size = screen.window.inner_size();
         let (w, h) = (size.width.max(1), size.height.max(1));
@@ -208,6 +225,10 @@ impl App {
             }
         }
         if let Some((map, options)) = self.game.take_travel() {
+            let begun = Instant::now();
+            if session::names_level(&map) {
+                self.travel_start = Some(begun);
+            }
             self.reload |= session::travel(&mut self.game, &map, &options);
         }
         // A replaced level is rebuilt next frame; nothing of this one is valid for it.
@@ -223,6 +244,7 @@ impl App {
         if hooked.exit {
             events.exit();
         }
+        let ui = Instant::now();
         let input = self.input.take();
         self.canvas.begin_frame(w as i32, h as i32, self.started.elapsed().as_secs_f32());
         let out = screen.front.frame(&mut self.game, FrameInput { events: &input.events, typed: &input.typed, mouse: self.input.cursor, width: w as i32, height: h as i32, dt });
@@ -242,6 +264,7 @@ impl App {
             window.set_cursor_visible(false);
         }
         draw_scene_titles(w as i32, h as i32);
+        add_sys_time("ui_frame", ui.elapsed().as_secs_f64() * 1000.0);
 
         // Camera: a running cutscene's, else the player's.
         let aspect = w as f32 / h as f32;
@@ -314,7 +337,7 @@ impl App {
             let vm = &self.game.world.vm;
             // The scene's geometry is of no use before the world is baked.
             if !self.level.waiting() {
-                self.level.scenery.follow(vm);
+                self.moved += self.level.scenery.follow(vm);
                 self.level.scenery.draws(&view, time, min_radius, &mut meshes);
                 self.props.sync(&host.lib, vm, player, &mut self.store, &mut screen.link);
                 self.props.draws(&view, min_radius, &mut meshes);
@@ -329,10 +352,12 @@ impl App {
         self.canvas.items = items;
         let hud = self.hud.draws(&mut screen.link, &mut self.canvas, &db);
         let collected = collect.elapsed();
+        add_sys_time("collect", collected.as_secs_f64() * 1000.0);
         if let Some(done) = screen.link.wait() {
             finished(&mut self.stats, &mut self.shots, done, events);
         }
         let waited = collect.elapsed() - collected;
+        add_sys_time("gl_wait", waited.as_secs_f64() * 1000.0);
         // A level just loaded: keep the previous picture until its world is there.
         if self.level.waiting() && self.held < HOLD_FRAMES {
             self.held += 1;
