@@ -4165,6 +4165,7 @@ name = "p2canvas"
 version = "0.1.0"
 dependencies = [
  "bevy",
+ "foldhash 0.2.0",
  "p2input",
  "upkg",
  "uscript",

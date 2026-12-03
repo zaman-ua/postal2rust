@@ -51,7 +51,7 @@ pub struct CanvasContext {
     pub db: Arc<MaterialDb>,
     pub canvas: Canvas,
     pub camera: Camera,
-    fonts: HashMap<String, Option<Arc<CanvasFont>>>,
+    fonts: HashMap<String, Option<Arc<CanvasFont>>, foldhash::fast::FixedState>,
     /// Console commands issued by script (`Interaction.ConsoleCommand`, `Travel`, ...), in order.
     pub commands: Vec<String>,
     /// Replies for console commands script queries (e.g. `GETFULLSCREEN`, `GetCurrentRes`).
@@ -83,7 +83,7 @@ impl CanvasContext {
             db: Arc::new(MaterialDb::new(lib)),
             canvas: Canvas::new(width, height),
             camera: Camera::default(),
-            fonts: HashMap::new(),
+            fonts: HashMap::default(),
             commands: Vec::new(),
             console: None,
             warp_mouse: None,
@@ -93,6 +93,15 @@ impl CanvasContext {
 
     /// Font by object path (`P2Fonts.Plain24`, `Engine.SmallFont`).
     pub fn font(&mut self, path: &str) -> Option<Arc<CanvasFont>> {
+        // Asked for before every canvas operation: no allocation for a font already known.
+        let mut buf = [0u8; 96];
+        if let Some(b) = buf.get_mut(..path.len()) {
+            b.copy_from_slice(path.as_bytes());
+            b.make_ascii_lowercase();
+            if let Some(f) = std::str::from_utf8(b).ok().and_then(|k| self.fonts.get(k)) {
+                return f.clone();
+            }
+        }
         let key = path.to_ascii_lowercase();
         if let Some(f) = self.fonts.get(&key) {
             return f.clone();
@@ -155,10 +164,10 @@ fn material_arg(vm: &Vm, v: Option<&Value>) -> Option<Value> {
     }
 }
 
-fn resource_path(v: &Value) -> Option<String> {
+fn resource_path(v: &Value) -> Option<&str> {
     match v {
-        Value::Resource(p) => Some(p.clone()),
-        Value::Str(s) | Value::Name(s) if !s.is_empty() && !s.eq_ignore_ascii_case("None") => Some(s.clone()),
+        Value::Resource(p) => Some(p),
+        Value::Str(s) | Value::Name(s) if !s.is_empty() && !s.eq_ignore_ascii_case("None") => Some(s),
         _ => None,
     }
 }
@@ -166,7 +175,7 @@ fn resource_path(v: &Value) -> Option<String> {
 /// Copies the script Canvas object's state into the Rust canvas.
 fn pull(vm: &Vm, c: ObjId, ctx: &mut CanvasContext) {
     let font = vm.get_prop(c, "Font").and_then(resource_path);
-    let font = font.and_then(|p| ctx.font(&p));
+    let font = font.and_then(|p| ctx.font(p));
     let cv = &mut ctx.canvas;
     cv.font = font;
     cv.font_scale_x = vm.get_prop(c, "FontScaleX").map(|v| v.as_float()).filter(|v| *v != 0.0).unwrap_or(1.0);
@@ -187,11 +196,11 @@ fn pull(vm: &Vm, c: ObjId, ctx: &mut CanvasContext) {
     cv.b_no_smooth = vm.get_prop(c, "bNoSmooth").is_some_and(|v| v.as_bool());
 }
 
-/// Writes the cursor back to the script Canvas object.
-fn push(vm: &mut Vm, c: ObjId, cv: &Canvas) {
-    vm.set_prop(c, "CurX", Value::Float(cv.cur_x));
-    vm.set_prop(c, "CurY", Value::Float(cv.cur_y));
-    vm.set_prop(c, "CurYL", Value::Float(cv.cur_yl));
+/// Writes the cursor (CurX, CurY, CurYL) back to the script Canvas object.
+fn push(vm: &mut Vm, c: ObjId, [x, y, yl]: [f32; 3]) {
+    vm.set_prop(c, "CurX", Value::Float(x));
+    vm.set_prop(c, "CurY", Value::Float(y));
+    vm.set_prop(c, "CurYL", Value::Float(yl));
 }
 
 /// Runs a canvas operation against the native's `self` Canvas object.
@@ -200,15 +209,14 @@ fn canvas_op<R>(vm: &mut Vm, op: impl FnOnce(&mut Canvas, &dyn MaterialSizer, &C
     if !has_context() {
         return None;
     }
-    let r = with_context(|ctx| {
+    let (r, cursor) = with_context(|ctx| {
         pull(vm, c, ctx);
         let db = ctx.db.clone();
         let refs = CanvasContextRefs { db: db.clone() };
         let r = op(&mut ctx.canvas, &*db, &refs);
-        r
+        (r, [ctx.canvas.cur_x, ctx.canvas.cur_y, ctx.canvas.cur_yl])
     });
-    let cv = with_context(|ctx| ctx.canvas.clone_cursor());
-    push(vm, c, &cv);
+    push(vm, c, cursor);
     Some(r)
 }
 
@@ -219,14 +227,7 @@ pub struct CanvasContextRefs {
 
 impl CanvasContextRefs {
     fn material(&self, v: Option<&Value>) -> Option<Obj> {
-        v.and_then(resource_path).and_then(|p| self.db.find(&p, None))
-    }
-}
-
-impl Canvas {
-    /// A canvas carrying only the cursor fields (for writing back to script).
-    fn clone_cursor(&self) -> Canvas {
-        Canvas { cur_x: self.cur_x, cur_y: self.cur_y, cur_yl: self.cur_yl, items: Vec::new(), font: None, ..Canvas::new(self.size_x, self.size_y) }
+        v.and_then(resource_path).and_then(|p| self.db.find(p, None))
     }
 }
 
@@ -724,7 +725,7 @@ impl MenuHost {
             Some(Value::Struct(f)) => f.iter().find(|(k, _)| k.eq_ignore_ascii_case(n)).map(|(_, v)| v.clone()),
             _ => None,
         };
-        let tex = field("tex").as_ref().and_then(resource_path).unwrap_or_else(|| "UWindow.Icons.MouseCursor".into());
+        let tex = field("tex").as_ref().and_then(resource_path).map(str::to_string).unwrap_or_else(|| "UWindow.Icons.MouseCursor".into());
         let (hx, hy) = (field("HotX").map(|v| v.as_float()).unwrap_or(0.0), field("HotY").map(|v| v.as_float()).unwrap_or(0.0));
         let scale = vm.get_prop(root, "GUIScale").map(|v| v.as_float()).filter(|s| *s > 0.0).unwrap_or(1.0);
         let mx = vm.get_prop(root, "MouseX").map(|v| v.as_float()).unwrap_or(0.0) * scale;

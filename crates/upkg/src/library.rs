@@ -6,6 +6,7 @@
 use crate::package::{ObjRef, Package};
 use crate::props::{Value, begin_object};
 use crate::{Error, Result};
+use foldhash::fast::FixedState;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -44,15 +45,15 @@ impl Obj {
 
 pub struct Library {
     pub root: PathBuf,
-    files: HashMap<String, PathBuf>,
-    cache: Mutex<HashMap<String, Option<Arc<Package>>>>,
+    files: HashMap<String, PathBuf, FixedState>,
+    cache: Mutex<HashMap<String, Option<Arc<Package>>, FixedState>>,
 }
 
 impl Library {
     /// Indexes all package files under the game root.
     pub fn new(root: impl AsRef<Path>) -> Result<Self> {
         let root = root.as_ref().to_path_buf();
-        let mut files = HashMap::new();
+        let mut files = HashMap::default();
         for dir in CONTENT_DIRS {
             let Ok(rd) = std::fs::read_dir(crate::ci::join(&root, dir)) else { continue };
             for e in rd.flatten() {
@@ -68,7 +69,7 @@ impl Library {
         if files.is_empty() {
             return Err(Error::Unsupported(format!("no Unreal packages found under {}", root.display())));
         }
-        Ok(Self { root, files, cache: Mutex::new(HashMap::new()) })
+        Ok(Self { root, files, cache: Mutex::default() })
     }
 
     pub fn package_count(&self) -> usize {
@@ -87,6 +88,17 @@ impl Library {
 
     /// Opens (or returns the cached) package by name.
     pub fn package(&self, name: &str) -> Option<Arc<Package>> {
+        // Looked up many times a frame (HUD materials): lowercase on the stack when possible.
+        let mut buf = [0u8; 64];
+        let lower = (name.len() <= buf.len() && name.is_ascii()).then(|| {
+            let b = &mut buf[..name.len()];
+            b.copy_from_slice(name.as_bytes());
+            b.make_ascii_lowercase();
+            std::str::from_utf8(b).expect("ascii")
+        });
+        if let Some(p) = lower.and_then(|k| self.cache.lock().unwrap().get(k).cloned()) {
+            return p;
+        }
         let key = name.to_lowercase();
         if let Some(p) = self.cache.lock().unwrap().get(&key) {
             return p.clone();

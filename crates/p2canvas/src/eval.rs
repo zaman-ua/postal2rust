@@ -17,6 +17,7 @@
 //!   `1 + s * Amplitude` about the pivot `Offset / Size`.
 //! - Nested modifiers compose from the outside in: the outermost transforms the canvas UV first.
 
+use foldhash::fast::FixedState;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, Weak};
 use upkg::Package;
@@ -159,16 +160,33 @@ struct CanvasLookup {
 }
 
 /// Parses and caches material objects and texture sizes.
+/// Hash map without SipHash: these are asked many times for every HUD frame.
+type FastMap<K, V> = HashMap<K, V, FixedState>;
+/// Package name -> export index -> value, so that a lookup allocates no key.
+type PerExport<V> = Mutex<FastMap<String, FastMap<usize, V>>>;
+
+fn cached<V: Clone>(map: &PerExport<V>, obj: &Obj) -> Option<V> {
+    map.lock().unwrap().get(obj.pkg.name.as_str()).and_then(|m| m.get(&obj.export)).cloned()
+}
+
+fn remember<V>(map: &PerExport<V>, obj: &Obj, value: V) {
+    let mut map = map.lock().unwrap();
+    match map.get_mut(obj.pkg.name.as_str()) {
+        Some(m) => m.insert(obj.export, value),
+        None => map.entry(obj.pkg.name.clone()).or_default().insert(obj.export, value),
+    };
+}
+
 pub struct MaterialDb {
     pub lib: Arc<Library>,
-    cache: Mutex<HashMap<(String, usize), Option<Arc<Material>>>>,
-    lookups: Mutex<HashMap<String, Vec<CanvasLookup>>>,
-    sizes: Mutex<HashMap<(String, usize), (i32, i32)>>,
+    cache: PerExport<Option<Arc<Material>>>,
+    lookups: Mutex<FastMap<String, Vec<CanvasLookup>>>,
+    sizes: PerExport<(i32, i32)>,
 }
 
 impl MaterialDb {
     pub fn new(lib: Arc<Library>) -> Self {
-        Self { lib, cache: Mutex::new(HashMap::new()), lookups: Mutex::new(HashMap::new()), sizes: Mutex::new(HashMap::new()) }
+        Self { lib, cache: Mutex::default(), lookups: Mutex::default(), sizes: Mutex::default() }
     }
 
     /// Finds an object by dotted name: "Package.Name" or "Package.Group.Name" (class optional).
@@ -222,12 +240,11 @@ impl MaterialDb {
     }
 
     pub fn material(&self, obj: &Obj) -> Option<Arc<Material>> {
-        let key = obj.key();
-        if let Some(m) = self.cache.lock().unwrap().get(&key) {
-            return m.clone();
+        if let Some(m) = cached(&self.cache, obj) {
+            return m;
         }
         let m = read_material(&obj.pkg, obj.export).ok().map(Arc::new);
-        self.cache.lock().unwrap().insert(key, m.clone());
+        remember(&self.cache, obj, m.clone());
         m
     }
 
@@ -242,12 +259,11 @@ impl MaterialDb {
 
     /// `MaterialUSize/VSize`: modifiers report their input's size, Combiner its Material1, Shader its Diffuse.
     pub fn size(&self, obj: &Obj) -> (i32, i32) {
-        let key = obj.key();
-        if let Some(s) = self.sizes.lock().unwrap().get(&key) {
-            return *s;
+        if let Some(s) = cached(&self.sizes, obj) {
+            return s;
         }
         let s = self.size_uncached(obj);
-        self.sizes.lock().unwrap().insert(key, s);
+        remember(&self.sizes, obj, s);
         s
     }
 

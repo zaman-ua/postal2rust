@@ -8,6 +8,7 @@ version.workspace = true
 [dependencies]
 upkg.workspace = true
 uscript = { path = "../uscript" }
+foldhash = "0.2"
 p2input = { path = "../p2input", optional = true }
 bevy = { version = "0.19", optional = true }
 
