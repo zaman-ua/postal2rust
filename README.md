@@ -86,7 +86,7 @@ Measured on an **X96 Air P3** TV box: Amlogic S905X3 (4x Cortex-A55), Mali-G31 M
 | **This project, walk** | **22.4 / 28.6 ms** | **~45** |
 | **This project, fight** | **23.5 ms** median | **~43** |
 
-Heavy town views run at about 40 fps, lighter ones at 50-60. How each step was measured: [`docs/perf/`](docs/perf).
+Heavy town views run at about 40 fps, lighter ones at 50-60. What was done and how it is measured: [`docs/PERFORMANCE.md`](docs/PERFORMANCE.md).
 
 ## Playing
 
@@ -155,7 +155,6 @@ Development checks run on a PC: `cargo test`, `p2game --smoke` (menu, new game, 
 
 **Removed with Bevy:** the developer overlay (F3), developer menu (F10), scene editor (F11), `--tour`, real-input replay, the free camera and the standalone Bevy viewers. Windows and macOS builds are not maintained here; on a PC use [upstream](https://github.com/lukaisimcard/postal2rust).
 
-Older notes from the time Bevy was still in: [`docs/fork-notes-2026-11.md`](docs/fork-notes-2026-11.md).
 
 ## Known issues
 

@@ -2,7 +2,7 @@
 
 Rust-хост для оригинального UnrealScript POSTAL 2 (VM, своя физика UE2). Форк только под ARM/handheld
 (PC-путь не поддерживается). **Bevy удалён 2026-12-03** (`docs/BEVY_REMOVAL_PLAN.md`): окно — `crates/p2game/src/native/` (winit + glutin + p2gles).
-Замеры — в `docs/perf/` (SHA, платформа, команда в каждом файле).
+Итог по скорости и как замерять — `docs/PERFORMANCE.md`. Журналы замеров (`docs/perf/*`, `docs/BEVY_REMOVAL_PLAN.md`) удалены из рабочей копии 2026-12-03 по просьбе пользователя; ссылки ниже на них — смотреть в истории: `git show dd1378e:docs/perf/<файл>`.
 
 ## Где остановились (2026-12-03) — читать первым
 

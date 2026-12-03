@@ -1,5 +1,5 @@
 //! The game window (feature `window`): a winit window, p2gles for drawing, the engine-free game
-//! session and front end. It replaced the Bevy frontend (docs/BEVY_REMOVAL_PLAN.md).
+//! session and front end. It replaced the Bevy frontend.
 //!
 //! Here: the baked world, the sky, movers and decorations, characters and props, particles and
 //! decals, the first-person view, the HUD and menus from script, keyboard and mouse, the player and
