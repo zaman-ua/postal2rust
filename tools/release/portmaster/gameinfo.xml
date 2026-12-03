@@ -1,0 +1,13 @@
+<?xml version="1.0"?>
+<gameList>
+	<game>
+		<path>./Postal 2 Rust.sh</path>
+		<name>POSTAL 2 (Postal2Rust)</name>
+		<desc>POSTAL 2 on a native Rust engine that runs the game's own scripts. Needs your own copy of the game in ports/postal2rust/data.</desc>
+		<releasedate>20030414T000000</releasedate>
+		<developer>Running With Scissors</developer>
+		<publisher>Running With Scissors</publisher>
+		<genre>FPS</genre>
+		<image>./postal2rust/cover.png</image>
+	</game>
+</gameList>

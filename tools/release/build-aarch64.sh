@@ -3,10 +3,11 @@
 # (built in Debian buster, generic ARMv8 instructions, so Cortex-A35/A53/A55 all work).
 # From the repo root:
 #   docker run --rm -v $PWD:/w -w /w debian:buster bash tools/release/build-aarch64.sh
-# Environment: P2_PROFILE (dist by default), P2_VERSION (archive name suffix), CARGO_HOME/RUSTUP_HOME
+# Environment: P2_PROFILE (dist by default), CARGO_HOME/RUSTUP_HOME
 # (default local/cargo-home-compat, local/rustup-home-compat). Output in dist-out/:
 #   Postal2Rust-linux-aarch64.tar.gz   binary + README
 #   postal2rust.zip                    PortMaster-style port (launcher + folder)
+#   portmaster-postal2rust/            the port as a folder for a PortMaster-New pull request
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 ROOT=$PWD
@@ -49,7 +50,10 @@ cp "$T/Postal2Rust" "$PM/postal2rust/postal2rust.aarch64"
 cp tools/release/portmaster/"Postal 2 Rust.sh" "$PM/"
 cp tools/release/portmaster/README-data.txt "$PM/postal2rust/data/README.txt"
 printf "Postal2Rust is licensed under MIT OR Apache-2.0 (see https://github.com/zaman-ua/postal2rust).\nPOSTAL 2 is (c) Running With Scissors; no game files are included.\n" > "$PM/postal2rust/licenses/LICENSE.txt"
+cp tools/release/portmaster/cover.png "$PM/postal2rust/cover.png"
 (cd "$PM" && zip -qr "$OUT/postal2rust.zip" "Postal 2 Rust.sh" postal2rust)
-rm -rf "$PM"
+# The same port as a folder for a PortMaster-New pull request (ports/postal2rust/ in that repo).
+cp tools/release/portmaster/{port.json,gameinfo.xml,README.md,screenshot.png,cover.png} "$PM/"
+mv "$PM" "$OUT/portmaster-postal2rust"
 chown -R "$(stat -c %u:%g "$ROOT")" "$OUT" "$CARGO_TARGET_DIR" "$CARGO_HOME" "$RUSTUP_HOME" 2>/dev/null || true
 ls -la "$OUT"

@@ -1,0 +1,19 @@
+{
+  "version": 2,
+  "name": "postal2rust.zip",
+  "items": ["Postal 2 Rust.sh", "postal2rust"],
+  "items_opt": null,
+  "attr": {
+    "title": "POSTAL 2 (Postal2Rust)",
+    "desc": "POSTAL 2 on Postal2Rust, a native engine that runs the game's own UnrealScript on ARM with OpenGL ES 3.",
+    "inst": "Copy the contents of your POSTAL 2 install (Steam or GOG: System, Maps, Textures, Sounds, Music, StaticMeshes, Animations ...) into ports/postal2rust/data.",
+    "genres": ["fps"],
+    "porter": ["zaman-ua"],
+    "image": {},
+    "rtr": false,
+    "exp": true,
+    "runtime": null,
+    "reqs": [],
+    "arch": ["aarch64"]
+  }
+}
