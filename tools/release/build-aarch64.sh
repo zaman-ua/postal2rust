@@ -7,7 +7,7 @@
 # (default local/cargo-home-compat, local/rustup-home-compat). Output in dist-out/:
 #   Postal2Rust-linux-aarch64.tar.gz   binary + README
 #   postal2rust.zip                    PortMaster-style port (launcher + folder)
-#   portmaster-postal2rust/            the port as a folder for a PortMaster-New pull request
+#   portmaster-postal2rust/            the port as a folder for a PortMaster-New pull request (ports/postal2rust)
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 ROOT=$PWD
@@ -43,17 +43,22 @@ cp README.md "$T/README.md"
 cp tools/release/run.sh "$T/run.sh"
 tar -C "$OUT" -czf "$OUT/Postal2Rust-linux-aarch64.tar.gz" Postal2Rust-linux-aarch64
 
-# PortMaster layout: "Postal 2 Rust.sh" + postal2rust/ (binary, licenses; game data goes to postal2rust/data).
+# PortMaster layout: "Postal 2 Rust.sh" + postal2rust/ (binary, licenses; game files go to postal2rust/gamedata).
 PM=$OUT/pm
-mkdir -p "$PM/postal2rust/licenses" "$PM/postal2rust/data"
+mkdir -p "$PM/postal2rust/licenses" "$PM/postal2rust/gamedata"
 cp "$T/Postal2Rust" "$PM/postal2rust/postal2rust.aarch64"
 cp tools/release/portmaster/"Postal 2 Rust.sh" "$PM/"
-cp tools/release/portmaster/README-data.txt "$PM/postal2rust/data/README.txt"
-printf "Postal2Rust is licensed under MIT OR Apache-2.0 (see https://github.com/zaman-ua/postal2rust).\nPOSTAL 2 is (c) Running With Scissors; no game files are included.\n" > "$PM/postal2rust/licenses/LICENSE.txt"
-cp tools/release/portmaster/cover.png "$PM/postal2rust/cover.png"
-(cd "$PM" && zip -qr "$OUT/postal2rust.zip" "Postal 2 Rust.sh" postal2rust)
-# The same port as a folder for a PortMaster-New pull request (ports/postal2rust/ in that repo).
+chmod 644 "$PM/Postal 2 Rust.sh"   # PortMaster convention; the launcher fixes the binary's exec bit itself
+touch "$PM/postal2rust/gamedata/PLACE_POSTAL2_FILES_HERE"
+cp tools/release/portmaster/LICENSE.postal2rust.txt "$PM/postal2rust/licenses/"
+# The port as a folder for a PortMaster-New pull request (ports/postal2rust/ in that repo).
 cp tools/release/portmaster/{port.json,gameinfo.xml,README.md,screenshot.png,cover.png} "$PM/"
 mv "$PM" "$OUT/portmaster-postal2rust"
+# The same as a zip to unpack into ports/ (or drop into PortMaster/autoinstall).
+Z=$OUT/zip; mkdir -p "$Z"
+cp -r "$OUT/portmaster-postal2rust/postal2rust" "$OUT/portmaster-postal2rust/Postal 2 Rust.sh" "$Z/"
+cp tools/release/portmaster/cover.png "$Z/postal2rust/cover.png"
+(cd "$Z" && zip -qr "$OUT/postal2rust.zip" "Postal 2 Rust.sh" postal2rust)
+rm -rf "$Z"
 chown -R "$(stat -c %u:%g "$ROOT")" "$OUT" "$CARGO_TARGET_DIR" "$CARGO_HOME" "$RUSTUP_HOME" 2>/dev/null || true
 ls -la "$OUT"
