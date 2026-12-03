@@ -12,6 +12,7 @@ use crate::draw::camera::{cinema_rotation, facing, look_rotation, looking, looki
 use crate::draw::firstperson::{self, camera_pose, canvas_requests, horizontal_fov, key_direction, vertical_fov, Requests};
 use crate::draw::fog::ZoneFog;
 use crate::draw::hud::DirectHud;
+use crate::draw::pilot::{Pilot, PilotInput};
 use crate::draw::report::{add_sys_time, FrameReport};
 use crate::draw::stats::{top_down, FrameStats};
 use crate::draw::testhooks::TestHooks;
@@ -118,6 +119,9 @@ pub(super) struct App {
     grabbed: bool,
     shots: Shots,
     hooks: TestHooks,
+    /// `P2GAME_PILOT`, and the input it made this frame.
+    pilot: Option<Pilot>,
+    piloted: Vec<PilotInput>,
     script: CameraScript,
     limiter: FrameLimiter,
     /// The video settings have been given to the window once.
@@ -135,12 +139,13 @@ impl App {
         // p2gles takes DXT textures as they are.
         p2canvas::batch::set_bc_passthrough(std::env::var_os("P2GAME_HUD_BC_OFF").is_none());
         p2anim::model::set_bc_passthrough(std::env::var_os("P2GAME_DYN_BC_OFF").is_none());
+        let pilot = Pilot::from_env();
         App {
             game,
             root: args.root.clone(),
             started,
             screen: None,
-            input: Input::default(),
+            input: Input::new(pilot.is_some()),
             level: Level::default(),
             store: Store::default(),
             characters: Characters::default(),
@@ -166,6 +171,8 @@ impl App {
             grabbed: false,
             shots: Shots { screenshot: shot, ..Shots::default() },
             hooks: TestHooks::default(),
+            pilot,
+            piloted: Vec::new(),
             view_npc,
             script: CameraScript::from_env(),
             limiter: FrameLimiter::default(),
@@ -220,6 +227,14 @@ impl App {
             self.zone_fog = ZoneFog::default();
             self.characters.clear();
             natives::with_context(|ctx| ctx.actor_draws.clear());
+        }
+        // The pilot looks at what the last frame left and plays this one.
+        if let Some(pilot) = &mut self.pilot {
+            self.shots.queued.extend(pilot.take_shots().into_iter().map(PathBuf::from));
+            pilot.run(&mut self.game, &mut self.piloted);
+            for input in self.piloted.drain(..) {
+                self.input.pilot(input);
+            }
         }
         match session::step(&mut self.game, dt, self.world_frames) {
             session::Step::Held => {}

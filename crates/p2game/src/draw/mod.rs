@@ -16,6 +16,7 @@ pub(crate) mod fog;
 pub(crate) mod firstperson;
 pub(crate) mod hud;
 pub(crate) mod movers;
+pub(crate) mod pilot;
 pub(crate) mod props;
 pub(crate) mod report;
 pub(crate) mod level;

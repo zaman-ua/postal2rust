@@ -1,5 +1,6 @@
 //! winit events gathered into one frame of input.
 
+use crate::draw::pilot::PilotInput;
 use p2input::raw::{RawFrame, Wheel, PIXELS_PER_NOTCH};
 use p2input::winit_map::{char_from_keycode, key_from_keycode, key_from_mouse};
 use p2input::{InputEvent, Key};
@@ -17,6 +18,8 @@ pub(super) struct Input {
     scroll: (f32, bool),
     /// Cursor position in window pixels, while it is over the window.
     pub(super) cursor: Option<(f32, f32)>,
+    /// A pilot plays: the OS keyboard and mouse are ignored.
+    piloted: bool,
 }
 
 /// One frame's worth of input.
@@ -26,7 +29,14 @@ pub(super) struct Taken {
 }
 
 impl Input {
+    pub(super) fn new(piloted: bool) -> Input {
+        Input { piloted, ..Input::default() }
+    }
+
     pub(super) fn window(&mut self, event: &WindowEvent) {
+        if self.piloted {
+            return;
+        }
         match event {
             WindowEvent::KeyboardInput { event, .. } if !event.repeat => {
                 let PhysicalKey::Code(code) = event.physical_key else { return };
@@ -68,9 +78,23 @@ impl Input {
     }
 
     pub(super) fn device(&mut self, event: &DeviceEvent) {
-        if let DeviceEvent::MouseMotion { delta } = event {
+        if let DeviceEvent::MouseMotion { delta } = event
+            && !self.piloted
+        {
             self.raw.motion.0 += delta.0 as f32;
             self.raw.motion.1 += delta.1 as f32;
+        }
+    }
+
+    /// Input from the pilot, as if the window had sent it.
+    pub(super) fn pilot(&mut self, input: PilotInput) {
+        match input {
+            PilotInput::Key(key, down) => self.button(key, down),
+            PilotInput::Motion(x, y) => {
+                self.raw.motion.0 += x;
+                self.raw.motion.1 += y;
+            }
+            PilotInput::Cursor(x, y) => self.cursor = Some((x, y)),
         }
     }
 
