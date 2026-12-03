@@ -131,6 +131,21 @@ struct DynActor {
     sections: Vec<Entity>,
     /// Pose and visibility last applied to the entities.
     last: Option<([f32; 3], [i32; 3], Option<u32>, bool)>,
+    /// The actor's write generation when its pose was applied, if nothing but its own properties
+    /// decides that pose: while the generation stands there is nothing to look at.
+    placed: Option<u64>,
+}
+
+/// What a candidate actor came to the last time it was examined.
+#[derive(Clone, Copy, Default)]
+struct Seen {
+    /// Write generation of its properties then (0: never examined).
+    generation: u64,
+    /// The answer follows from its own properties alone (no Base or Owner chain involved).
+    own: bool,
+    drawn: bool,
+    /// Last update in which it was drawn.
+    frame: u32,
 }
 
 #[derive(Default)]
@@ -149,6 +164,13 @@ pub struct DynMeshTracker {
     /// Highest actor id handled at load (everything at or below it is a level actor or skipped).
     floor: Option<ObjId>,
     actors: FastMap<ObjId, DynActor>,
+    /// By actor id. Most of the candidates (thousands of pickups and props lying still) are not
+    /// written from one frame to the next, and reading their properties again was most of the
+    /// system's time on the board. `P2GAME_DYN_CACHE=0` examines every one every frame,
+    /// `P2GAME_DYN_VERIFY=1` does too and reports where the cache would have answered otherwise.
+    seen: Vec<Seen>,
+    frame: u32,
+    verify_wrong: u64,
     /// Per static mesh path: section meshes and materials (None if the mesh failed to load).
     cache: HashMap<String, Option<Vec<(Handle<Mesh>, Handle<StandardMaterial>)>>>,
     textures: HashMap<(usize, usize), Option<Handle<Image>>>,
@@ -161,6 +183,7 @@ impl DynMeshTracker {
     /// their class defaults, e.g. ShovelPickup in the suburbs-3 shed) are drawn here.
     pub fn level_loaded(&mut self, vm: &Vm, rendered: &HashSet<ObjId>, player: Option<ObjId>) {
         self.actors.clear();
+        self.seen.clear();
         self.floor = vm.actors.iter().copied().max();
         self.level_extra = vm.actors.iter().copied().filter(|a| !rendered.contains(a) && static_mesh_path(vm, *a, player).is_some()).collect();
     }
@@ -454,6 +477,12 @@ fn static_mesh_path(vm: &Vm, a: ObjId, player: Option<ObjId>) -> Option<&str> {
     Some(path)
 }
 
+/// True if [`static_mesh_path`] and `render_hidden` follow from `a`'s own properties alone: they
+/// walk the Base chain only for an actor that has a Base, the Owner chain only under `bOwnerNoSee`.
+fn answers_alone(vm: &Vm, a: ObjId) -> bool {
+    vm.field(a, prop!("Base")).and_then(|v| v.as_obj()).is_none() && !vm.field(a, prop!("bOwnerNoSee")).is_some_and(Value::as_bool)
+}
+
 /// True if `a`'s Base chain reaches `pawn`.
 fn based_on(vm: &Vm, a: ObjId, pawn: ObjId) -> bool {
     let mut cur = vm.field(a, prop!("Base")).and_then(|v| v.as_obj());
@@ -497,25 +526,48 @@ pub fn update(
     let floor = tracker.floor;
     // New or changed actors: only ids above the load floor (the object table only grows).
     let mut want: Vec<(ObjId, String)> = Vec::new();
-    // Candidates that draw a static mesh this frame (the place pass below reuses it rather than
-    // evaluating `static_mesh_path` a second time per actor; the VM does not change in between).
-    let mut drawn: FastSet<ObjId> = FastSet::with_capacity_and_hasher(tracker.actors.len() + 8, Default::default());
     // Candidates are the runtime-spawned suffix and the level's extra mesh actors. Spawning
     // appends IDs allocated after the load floor, and removing destroyed actors keeps order.
     let first_runtime = floor.map_or(0, |f| vm.actors.partition_point(|&a| a <= f));
+    tracker.frame = tracker.frame.wrapping_add(1);
+    let frame = tracker.frame;
+    if tracker.seen.len() < vm.objects.len() {
+        tracker.seen.resize(vm.objects.len(), Seen::default());
+    }
+    static MODE: std::sync::OnceLock<(bool, bool)> = std::sync::OnceLock::new();
+    let (cache, verify) = *MODE.get_or_init(|| (std::env::var("P2GAME_DYN_CACHE").map_or(true, |v| v != "0"), std::env::var_os("P2GAME_DYN_VERIFY").is_some()));
+    let (mut examined, mut skipped) = (0u32, 0u32);
+    let (seen, actors, verify_wrong) = (&mut tracker.seen, &tracker.actors, &mut tracker.verify_wrong);
     let mut consider = |a: ObjId, want: &mut Vec<(ObjId, String)>| {
-        if vm.objects.get(a).is_none_or(|o| o.deleted) {
+        let Some(o) = vm.objects.get(a).filter(|o| !o.deleted) else { return };
+        let generation = o.slots.generation();
+        let s = &mut seen[a];
+        let known = cache && s.own && s.generation == generation;
+        if known && !verify {
+            skipped += 1;
+            if s.drawn {
+                s.frame = frame;
+            }
             return;
         }
-        if let Some(p) = static_mesh_path(vm, a, player) {
-            drawn.insert(a);
-            if tracker.actors.get(&a).is_none_or(|d| d.mesh_path != p) {
-                want.push((a, p.to_string()));
-            }
+        examined += 1;
+        let path = static_mesh_path(vm, a, player);
+        let changed = path.is_some_and(|p| actors.get(&a).is_none_or(|d| d.mesh_path != p));
+        if known && (s.drawn != path.is_some() || changed) {
+            *verify_wrong += 1;
+        }
+        // A first-person-only mesh is never drawn, whatever it is attached to.
+        let own = answers_alone(vm, a) || !matches!(vm.field(a, prop!("DrawType")), Some(Value::Byte(DT_STATIC_MESH)));
+        *s = Seen { generation, own, drawn: path.is_some(), frame: if path.is_some() { frame } else { s.frame } };
+        if changed && let Some(p) = path {
+            want.push((a, p.to_string()));
         }
     };
     for &a in vm.actors[first_runtime..].iter().chain(&tracker.level_extra) {
         consider(a, &mut want);
+    }
+    if verify && frame % 300 == 0 {
+        println!("dynmesh verify: {} candidates examined, {skipped} skipped, {} drawn, wrong {}", examined, tracker.actors.len(), tracker.verify_wrong);
     }
     if want.len() > 4 && std::env::var_os("P2GAME_SPIKES").is_some() {
         println!("dynmesh: {} new actors this frame ({} cached meshes)", want.len(), tracker.cache.len());
@@ -553,7 +605,7 @@ pub fn update(
             println!("dynmesh {a} {} {path}", vm.classes[vm.objects[a].class].name);
         }
         tracker.spawned += 1;
-        tracker.actors.insert(a, DynActor { mesh_path: path, sections, last: None });
+        tracker.actors.insert(a, DynActor { mesh_path: path, sections, last: None, placed: None });
     }
     if let (false, Some(lit)) = (bakes.is_empty(), tracker.lighting.clone()) {
         // Bake-ahead results for jobs whose inputs match exactly; the rest are baked here.
@@ -604,20 +656,31 @@ pub fn update(
     // Place, hide, and drop destroyed actors.
     let c = c_mat();
     let ci = c.inverse();
+    let (seen, verify_wrong) = (&tracker.seen, &mut tracker.verify_wrong);
     tracker.actors.retain(|&a, d| {
-        let gone = vm.objects.get(a).is_none_or(|o| o.deleted) || !drawn.contains(&a);
+        // Drawn this frame (destroyed and no longer drawable actors were not marked).
+        let s = seen.get(a).copied().unwrap_or_default();
+        let gone = s.frame != frame || !s.drawn;
         if gone {
             for &e in &d.sections {
                 commands.entity(e).despawn();
             }
             return false;
         }
+        let still = s.own && d.placed == Some(s.generation);
+        if still && !verify {
+            return true;
+        }
         let hidden = p2game::ai::render_hidden(vm, a);
         // Most of these never move (pickups lying in the level): skip the entity updates while
         // the actor's location, rotation, scale and visibility are unchanged.
         let key = (vm.actor_loc(a), vm.actor_rot(a), vm.field(a, prop!("DrawScale")).map(|v| v.as_float().to_bits()), hidden);
         if d.last.as_ref() == Some(&key) {
+            d.placed = s.own.then_some(s.generation);
             return true;
+        }
+        if still {
+            *verify_wrong += 1;
         }
         if std::env::var_os("P2GAME_DYNMESH").is_some() && vm.classes[vm.objects[a].class].name.contains("Shovel") {
             println!("dynmesh place {a} loc {:?} hidden {hidden} sections {}", vm.actor_loc(a), d.sections.len());
@@ -639,6 +702,7 @@ pub fn update(
         if applied {
             d.last = Some(key);
         }
+        d.placed = (applied && s.own).then_some(s.generation);
         true
     });
 }
