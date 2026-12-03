@@ -3,10 +3,11 @@
 //!
 //! So far: the baked world, the sky, movers and decorations, characters and props, particles and
 //! decals, the first-person view, the HUD and menus from script, keyboard and mouse, the player and
-//! cutscene cameras, zone fog, saves and travel. Not yet: the video settings, gamepads.
+//! cutscene cameras, zone fog, saves and travel, the video settings. Not yet: gamepads.
 
 mod app;
 mod characters;
+mod display;
 mod fx;
 mod input;
 mod props;
@@ -21,7 +22,9 @@ use winit::event_loop::{ControlFlow, EventLoop};
 pub fn run(cfg: BootConfig, args: Args) {
     let started = std::time::Instant::now();
     crate::sampler::register_current("main");
-    let (game, _) = crate::session::boot(cfg, &args, Some(crate::draw::level::build_scene_ahead), move || started.elapsed().as_secs_f32());
+    let (mut game, _) = crate::session::boot(cfg, &args, Some(crate::draw::level::build_scene_ahead), move || started.elapsed().as_secs_f32());
+    // The window starts from the saved video settings; the options menu changes them.
+    crate::draw::video::start(&mut game);
     let events = EventLoop::new().unwrap_or_else(|e| fail(&format!("no window system: {e}")));
     events.set_control_flow(ControlFlow::Poll);
     let mut app = app::App::new(game, &args, started);

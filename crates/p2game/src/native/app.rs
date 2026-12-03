@@ -1,6 +1,7 @@
 //! The window and its frame loop.
 
 use super::characters::Characters;
+use super::display;
 use super::fx::Effects;
 use super::input::Input;
 use super::props::PropScene;
@@ -14,6 +15,7 @@ use crate::draw::hud::DirectHud;
 use crate::draw::report::{add_sys_time, FrameReport};
 use crate::draw::stats::{top_down, FrameStats};
 use crate::draw::testhooks::TestHooks;
+use crate::draw::video::{self, FrameLimiter};
 use crate::session;
 use crate::Args;
 use glam::{Mat4, Quat, Vec3};
@@ -30,7 +32,7 @@ use winit::application::ApplicationHandler;
 use winit::dpi::PhysicalSize;
 use winit::event::{DeviceEvent, DeviceId, WindowEvent};
 use winit::event_loop::ActiveEventLoop;
-use winit::window::{CursorGrabMode, Fullscreen, Window, WindowId};
+use winit::window::{CursorGrabMode, Window, WindowId};
 
 /// The fog colour a level starts with.
 const CLEAR: [f32; 3] = [0.55, 0.68, 0.85];
@@ -117,6 +119,9 @@ pub(super) struct App {
     shots: Shots,
     hooks: TestHooks,
     script: CameraScript,
+    limiter: FrameLimiter,
+    /// The video settings have been given to the window once.
+    video_applied: bool,
     /// `--view-npc N`: a moment into the level (after a `P2GAME_AUTOLOAD`), the camera goes in front
     /// of an NPC (with `--fly` it stays there).
     view_npc: Option<usize>,
@@ -163,6 +168,8 @@ impl App {
             hooks: TestHooks::default(),
             view_npc,
             script: CameraScript::from_env(),
+            limiter: FrameLimiter::default(),
+            video_applied: false,
         }
     }
 
@@ -172,20 +179,12 @@ impl App {
     }
 
     fn open(&mut self, events: &ActiveEventLoop) -> Result<Screen, String> {
-        let size = std::env::var("P2GAME_RES").ok().and_then(|s| {
-            let (w, h) = s.split_once('x')?;
-            Some((w.trim().parse().ok()?, h.trim().parse().ok()?))
-        });
-        let (w, h): (u32, u32) = size.unwrap_or((800, 480));
-        let mut attributes = Window::default_attributes().with_title("Postal 2 Rust").with_inner_size(PhysicalSize::new(w, h));
-        if std::env::var("P2GAME_FULLSCREEN").is_ok_and(|v| v != "0") {
-            attributes = attributes.with_fullscreen(Some(Fullscreen::Borderless(None)));
-        }
-        let window = events.create_window(attributes).map_err(|e| format!("window: {e}"))?;
+        let settings = video::video();
+        let window = events.create_window(display::attributes(&settings)).map_err(|e| format!("window: {e}"))?;
+        display::list_modes(&window);
         let size = window.inner_size();
-        let vsync = std::env::var_os("P2GAME_NOVSYNC").is_none();
         // SAFETY: the window lives in the same `Screen` as the link and is dropped after it.
-        let surfaces = unsafe { bridge::surfaces(&window, (size.width, size.height), vsync) }?;
+        let surfaces = unsafe { bridge::surfaces(&window, (size.width, size.height), settings.vsync) }?;
         let link = bridge::link_from_env(surfaces)?;
         println!("gles: rendering on {} ({}x{})", if link.threaded() { "its own thread" } else { "the main thread" }, size.width, size.height);
         let drive_player = !std::env::args().any(|a| a == "--fly");
@@ -207,6 +206,11 @@ impl App {
             self.report.print(&mut self.game, span, self.world_frames, self.moved);
         }
         self.last = now;
+        // The menus change the settings through script.
+        if video::take_dirty().is_some() || !self.video_applied {
+            self.video_applied = true;
+            display::apply(&screen.window);
+        }
         let size = screen.window.inner_size();
         let (w, h) = (size.width.max(1), size.height.max(1));
         if std::mem::take(&mut self.reload) {
@@ -391,7 +395,7 @@ impl App {
             cameras,
             hud,
             hud_size: (self.canvas.size_x.max(1) as u32, self.canvas.size_y.max(1) as u32),
-            grade: None,
+            grade: video::grade(&video::video()),
             capture: self.shots.capture(self.frames),
         })));
         // Inline, the frame is already drawn.
@@ -401,6 +405,7 @@ impl App {
             finished(&mut self.stats, &mut self.shots, done, events);
         }
         self.stats.record(collected, waited, screen.link.threaded());
+        self.limiter.wait();
     }
 }
 

@@ -59,6 +59,8 @@ legacy-bevy = ["dep:p2view", "dep:p2scene", "p2anim/bevy", "dep:bevy", "dep:p2fx
 native-gles = ["dep:png", "dep:p2fx", "dep:p2scene", "dep:p2gles", "dep:winit", "winit/rwh_06", "winit/x11", "dep:raw-window-handle", "p2input/winit", "p2sound/device"]
 # Compatibility alias for the old name of `legacy-bevy`.
 window = ["legacy-bevy"]
+# Handheld defaults, whichever frontend: the panel is 800x480 and no other resolution is offered.
+handheld = []
 # Chrome-trace spans for every Bevy system and render phase (writes trace-*.json in the cwd).
 # Build with `--features trace` into a separate target dir; open the file in ui.perfetto.dev.
 trace = ["window", "bevy/trace_chrome"]
@@ -66,6 +68,6 @@ trace = ["window", "bevy/trace_chrome"]
 # its WebGL2 path outside the browser (`native-webgl2` in the patched crates in `patches/`; without
 # it they build exactly as published), wgpu's OpenGL ES backend,
 # no MSAA and a far plane at the end of the fog. `P2GAME_GLES=1` does not need it.
-arm-board = ["window", "dep:wgpu", "p2view/arm-board", "dep:board_bevy_core_pipeline", "board_bevy_core_pipeline/native-webgl2", "dep:board_bevy_gizmos_render", "board_bevy_gizmos_render/native-webgl2", "dep:board_bevy_pbr", "board_bevy_pbr/native-webgl2", "dep:board_bevy_post_process", "board_bevy_post_process/native-webgl2", "dep:board_bevy_render", "board_bevy_render/native-webgl2"]
+arm-board = ["window", "handheld", "dep:wgpu", "p2view/arm-board", "dep:board_bevy_core_pipeline", "board_bevy_core_pipeline/native-webgl2", "dep:board_bevy_gizmos_render", "board_bevy_gizmos_render/native-webgl2", "dep:board_bevy_pbr", "board_bevy_pbr/native-webgl2", "dep:board_bevy_post_process", "board_bevy_post_process/native-webgl2", "dep:board_bevy_render", "board_bevy_render/native-webgl2"]
 
 [dev-dependencies]

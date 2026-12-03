@@ -21,3 +21,4 @@ pub(crate) mod report;
 pub(crate) mod level;
 pub(crate) mod stats;
 pub(crate) mod testhooks;
+pub(crate) mod video;

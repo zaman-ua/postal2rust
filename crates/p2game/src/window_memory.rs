@@ -21,7 +21,7 @@ pub(crate) fn saved() -> Option<(i32, i32, u32, u32)> {
 
 /// Applies the saved rect to a windowed primary window description.
 pub(crate) fn apply_saved(w: &mut Window) {
-    if !matches!(w.mode, WindowMode::Windowed) || std::env::var_os("P2GAME_RES").is_some() || crate::settings::locked_res().is_some() {
+    if !matches!(w.mode, WindowMode::Windowed) || std::env::var_os("P2GAME_RES").is_some() || crate::draw::video::locked_res().is_some() {
         // An explicit P2GAME_RES (or the handheld resolution lock) still wins for size; keep the position though.
         if let (Some((x, y, _, _)), WindowMode::Windowed) = (saved(), w.mode) {
             w.position = WindowPosition::At(IVec2::new(x, y));
