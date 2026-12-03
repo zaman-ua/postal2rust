@@ -12,7 +12,7 @@ run() { # name env...
   local name=$1; shift
   [ -n "$CONFIGS" ] && ! echo " $CONFIGS " | grep -q " $name " && return
   ssh $HOST "cd /home/zaman/games/postal2rust
-su - zaman -c \"cd ~/games/postal2rust && DISPLAY=:0 WGPU_BACKEND=gl WGPU_EGL_X11=1 P2GAME_FULLSCREEN=1 P2_TEX_SKIP_MIPS=1 P2GAME_MUTE=1 P2GAME_GLES=1 P2GAME_RES=800x480 P2GAME_HOLD= $EXTRA $* timeout $((NV*SECS+240)) ./camwrap4.sh --game /home/zaman/games/postal2 --map suburbs-3 --profile-secs $((NV*SECS+25)) --no-debug < /dev/null > ab-$name.log 2>&1\"
+rm -rf /tmp/p2run; cp -a /home/zaman/.local/share/postal2rust /tmp/p2run; su - zaman -c \"cd ~/games/postal2rust && P2_USER_DIR=/tmp/p2run DISPLAY=:0 WGPU_BACKEND=gl WGPU_EGL_X11=1 P2GAME_FULLSCREEN=1 P2_TEX_SKIP_MIPS=1 P2GAME_MUTE=1 P2GAME_GLES=1 P2GAME_RES=800x480 P2GAME_HOLD= $EXTRA $* timeout $((NV*SECS+240)) ./camwrap4.sh --game /home/zaman/games/postal2 --map suburbs-3 --profile-secs $((NV*SECS+25)) --no-debug < /dev/null > ab-$name.log 2>&1\"
 echo == $name; grep -E '^frametimes' ab-$name.log | awk '{printf \"%s \", \$5} END {print \"\"}'
 grep -E '^gles: [0-9]' ab-$name.log | awk 'NR%$((SECS/5))==0' | sed 's/ms\/frame.*), //; s/; ECS.*//' | tail -5" 2>&1 | grep -v '^#'
 }
