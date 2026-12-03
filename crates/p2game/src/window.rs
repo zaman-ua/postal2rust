@@ -220,6 +220,7 @@ pub fn run(cfg: BootConfig, args: Args) {
     // Script world first: if the map cannot boot there is nothing to show.
     let mut world = P2World::new(cfg).unwrap_or_else(|e| panic!("VM init failed: {e}"));
     let pkg = open_map(&world, &map).unwrap_or_else(|| panic!("map {map} not found"));
+    p2game::physics::on_prefetch(build_scene_ahead);
     p2game::physics::prefetch(world.library(), pkg.clone());
     let level = world.load_level(pkg);
     println!("{map}: {} actors instantiated ({:.2} s since boot)", level.stats.actors, boot_secs());
@@ -593,6 +594,40 @@ fn drop_level_entities(commands: &mut Commands, level: &Query<Entity, With<Level
     }
 }
 
+type SceneAhead = (std::sync::Arc<upkg::Package>, std::thread::JoinHandle<upkg::Result<scene::SceneData>>);
+
+thread_local! {
+    /// The scene of the map being loaded, building on a worker (see [`build_scene_ahead`]).
+    static SCENE_AHEAD: std::cell::RefCell<Option<SceneAhead>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Starts building `map`'s scene on a worker thread while its level (or a save of it) is still being
+/// instantiated: the scene depends on the map alone. [`load_scene`] picks it up. With p2gles only
+/// (the texture format is known there without asking Bevy's renderer).
+fn build_scene_ahead(lib: &std::sync::Arc<upkg::library::Library>, map: &std::sync::Arc<upkg::Package>) {
+    if !crate::gles::enabled() {
+        return;
+    }
+    let (lib, map, key) = (lib.clone(), map.clone(), map.clone());
+    let worker = std::thread::Builder::new().name("scene-build".into()).stack_size(8 << 20).spawn(move || {
+        lib.insert(map.clone());
+        scene::build_scene(&lib, &map, &scene::Options { gpu_bc: true, projectors: false })
+    });
+    if let Ok(worker) = worker {
+        SCENE_AHEAD.with(|s| *s.borrow_mut() = Some((key, worker)));
+    }
+}
+
+/// The scene built ahead, if it is `map`'s. Waits for the worker; a worker that panicked leaves the
+/// caller to build (and report) it.
+fn take_scene_ahead(map: &std::sync::Arc<upkg::Package>) -> Option<upkg::Result<scene::SceneData>> {
+    let (of, worker) = SCENE_AHEAD.with(|s| s.borrow_mut().take())?;
+    if !std::sync::Arc::ptr_eq(&of, map) {
+        return None;
+    }
+    worker.join().ok()
+}
+
 /// Map export index -> VM actor for the level's actors. After a save load the actors came from the
 /// save package: pair them with the map's exports by object name (saved actors keep their names).
 fn level_actor_pairs(sim: &Sim, map: &std::sync::Arc<upkg::Package>) -> Vec<(usize, ObjId)> {
@@ -648,7 +683,8 @@ fn load_scene(
     }
     let use_gles = crate::gles::enabled();
     // p2gles uploads DXT as is (no BC support query: its GL extension check decides).
-    let mut data = scene::build_scene(&lib, &map, &scene::Options { gpu_bc: gpu_bc || use_gles, projectors: false }).unwrap_or_else(|e| panic!("scene: {e}"));
+    let built = use_gles.then(|| take_scene_ahead(&map)).flatten();
+    let mut data = built.unwrap_or_else(|| scene::build_scene(&lib, &map, &scene::Options { gpu_bc: gpu_bc || use_gles, projectors: false })).unwrap_or_else(|e| panic!("scene: {e}"));
     let t_build = t0.elapsed().as_secs_f32();
     if let Some(g) = gles.as_mut() {
         g.drop_world();

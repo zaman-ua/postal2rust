@@ -794,10 +794,24 @@ thread_local! {
     static PREFETCH: RefCell<Option<(String, std::thread::JoinHandle<upkg::Result<LoadedMap>>)>> = const { RefCell::new(None) };
 }
 
+type MapHook = fn(&std::sync::Arc<upkg::library::Library>, &std::sync::Arc<upkg::Package>);
+static ON_PREFETCH: std::sync::OnceLock<MapHook> = std::sync::OnceLock::new();
+
+/// `hook` is called by every [`prefetch`] with the map about to be loaded, for other work that only
+/// needs the map and can overlap the load (the windowed game builds the map's scene).
+pub fn on_prefetch(hook: MapHook) {
+    let _ = ON_PREFETCH.set(hook);
+}
+
 /// Starts building `map`'s collision world on a worker thread, so it overlaps level
 /// instantiation and the begin-play scripts; [`install`] picks it up. A build already under way
 /// for the same map (a [`preload`] near a telepad) is kept.
 pub fn prefetch(lib: std::sync::Arc<upkg::library::Library>, map: std::sync::Arc<upkg::Package>) {
+    if std::env::var_os("P2GAME_NO_PREFETCH").is_none()
+        && let Some(hook) = ON_PREFETCH.get()
+    {
+        hook(&lib, &map);
+    }
     if std::env::var_os("P2GAME_NO_PHYSICS").is_some() || std::env::var_os("P2GAME_NO_PREFETCH").is_some() {
         return;
     }
