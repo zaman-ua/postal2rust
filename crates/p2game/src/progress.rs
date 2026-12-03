@@ -10,6 +10,7 @@
 //! The day order and URLs come from the GameInfo (`Days[]`, `FinishedDayURL`,
 //! `StartNextDayURL`), so whatever the install routes to (weekend days included) is followed.
 
+use crate::draw::testhooks::{current_day, errands, days};
 use p2game::frontend::{FrameInput, Frontend};
 use p2game::boot::Game;
 use p2input::InputEvent;
@@ -29,52 +30,6 @@ struct DayReport {
     ended: bool,
     notes: Vec<String>,
     frames: u32,
-}
-
-fn game_state(vm: &Vm, game: ObjId) -> Option<ObjId> {
-    vm.get_prop(game, "TheGameState").and_then(|v| v.as_obj()).filter(|&o| o < vm.objects.len() && !vm.objects[o].deleted)
-}
-
-fn current_day(vm: &Vm, game: Option<ObjId>) -> Option<i32> {
-    let gs = game_state(vm, game?)?;
-    vm.get_prop(gs, "CurrentDay").map(|v| v.as_int())
-}
-
-fn days(vm: &Vm, game: ObjId) -> Vec<ObjId> {
-    match vm.get_prop(game, "Days") {
-        Some(Value::Array(a)) => a.iter().filter_map(|v| v.as_obj()).collect(),
-        _ => Vec::new(),
-    }
-}
-
-/// Day index and (errand, completed) list of the running game, for test probes.
-pub(crate) fn errand_state(vm: &Vm) -> Option<(i32, Vec<(String, bool)>)> {
-    let g = vm.level.and_then(|l| vm.get_prop(l, "Game")).and_then(|v| v.as_obj())?;
-    let day = current_day(vm, Some(g))?;
-    Some((day, errands(vm, g, day)))
-}
-
-fn errands(vm: &Vm, game: ObjId, day: i32) -> Vec<(String, bool)> {
-    let Some(&d) = days(vm, game).get(day.max(0) as usize) else { return Vec::new() };
-    let gs = game_state(vm, game);
-    let done: Vec<String> = gs
-        .and_then(|g| match vm.get_prop(g, "CompletedErrands") {
-            Some(Value::Array(a)) => Some(a.iter().map(|v| vm.value_string(v)).collect()),
-            _ => None,
-        })
-        .unwrap_or_default();
-    match vm.get_prop(d, "Errands") {
-        Some(Value::Array(es)) => es
-            .iter()
-            .filter_map(|e| e.as_obj())
-            .map(|e| {
-                let name = vm.get_prop(e, "UniqueName").map(|v| v.as_str()).unwrap_or_default();
-                let complete = vm.get_prop(e, "bCompleted").is_some_and(|v| v.as_bool()) || done.iter().any(|d| d.contains(&name));
-                (name, complete)
-            })
-            .collect(),
-        _ => Vec::new(),
-    }
 }
 
 fn call(vm: &mut Vm, o: ObjId, f: &str, args: Vec<Value>) {

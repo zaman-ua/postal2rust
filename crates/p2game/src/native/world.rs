@@ -4,11 +4,12 @@ use super::props::PropScene;
 use super::scenery::Scenery;
 use super::store::Store;
 use crate::draw::level;
+use crate::draw::firstperson::key_lux;
 use crate::draw::props::ActorLighting;
 use p2game::boot::Game;
 use p2gles::bridge::{Cmd, Link};
 use glam::Vec3;
-use p2scene::light;
+use p2scene::light::{self, Sunlight};
 use p2scene::scene::{self, SceneData};
 use std::collections::{HashMap, HashSet};
 use uscript::vm::ObjId;
@@ -23,33 +24,39 @@ struct Pending {
     frame: u64,
 }
 
-/// Sun and ambient light for dynamically lit actors, linear.
+/// The level's light on dynamic actors.
 #[derive(Clone, Copy)]
 pub(super) struct Lighting {
     pub(super) ambient: [f32; 3],
-    pub(super) sun_direction: Vec3,
-    pub(super) sun_color: [f32; 3],
+    /// The brightest of the level's suns.
+    sun: Option<Sunlight>,
 }
 
 impl Default for Lighting {
     fn default() -> Self {
-        Lighting { ambient: [0.3; 3], sun_direction: Vec3::new(0.3, -1.0, 0.2).normalize(), sun_color: [0.2; 3] }
+        Lighting { ambient: [0.3; 3], sun: None }
     }
 }
 
 impl Lighting {
     fn of(data: &SceneData) -> Lighting {
-        let exposure = light::exposure();
-        let linear = |c: [f32; 3], k: f32| c.map(|v| light::srgb_to_linear(v) * k);
         let (ambient, lux) = light::ambient(data.zone.as_ref());
-        // The brightest of the suns lights the actors.
         let sun = light::sunlights(data.sun.as_ref()).into_iter().max_by(|a, b| a.lux.total_cmp(&b.lux));
-        let fallback = Lighting::default();
-        Lighting {
-            ambient: linear(ambient, lux * exposure),
-            sun_direction: sun.as_ref().map_or(fallback.sun_direction, |s| s.direction.normalize()),
-            sun_color: sun.map_or(fallback.sun_color, |s| linear(s.color, s.lux * exposure / std::f32::consts::PI)),
-        }
+        Lighting { ambient: ambient.map(|v| light::srgb_to_linear(v) * lux * light::exposure()), sun }
+    }
+
+    /// The direction the level sun shines, render space.
+    pub(super) fn sun_direction(&self) -> Option<Vec3> {
+        self.sun.map(|s| s.direction.normalize())
+    }
+
+    /// The one directional light of the frame, (direction, linear colour): the brighter of the
+    /// level sun and the view model's key light (in the level sun's colour, shining along
+    /// `key_direction`), which the Bevy frontend's GLES path likewise lights everything with.
+    pub(super) fn directional(&self, key_direction: Vec3) -> (Vec3, [f32; 3]) {
+        let key = Sunlight { direction: key_direction, color: self.sun.map_or([1.0; 3], |s| s.color), lux: key_lux() };
+        let light = self.sun.filter(|s| s.lux > key.lux).unwrap_or(key);
+        (light.direction.normalize(), light.color.map(|v| light::srgb_to_linear(v) * light.lux * light::exposure() / std::f32::consts::PI))
     }
 }
 

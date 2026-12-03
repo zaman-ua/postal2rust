@@ -83,8 +83,13 @@ const ANGLE: f32 = std::f32::consts::TAU / 65536.0;
 
 /// The orientation of a camera looking along `forward`, upright.
 pub(crate) fn looking_along(forward: Vec3) -> Quat {
+    looking(forward, Vec3::Y)
+}
+
+/// The orientation of a camera looking along `forward` with `up` upwards.
+pub(crate) fn looking(forward: Vec3, up: Vec3) -> Quat {
     let forward = forward.normalize_or(Vec3::NEG_Z);
-    let right = forward.cross(Vec3::Y).normalize_or(Vec3::X);
+    let right = forward.cross(up).normalize_or(Vec3::X);
     Quat::from_mat3(&Mat3::from_cols(right, right.cross(forward), -forward))
 }
 

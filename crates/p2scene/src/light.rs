@@ -62,6 +62,7 @@ pub fn exposure() -> f32 {
 }
 
 /// A directional light of a level.
+#[derive(Clone, Copy)]
 pub struct Sunlight {
     /// The way the light travels, render space.
     pub direction: Vec3,

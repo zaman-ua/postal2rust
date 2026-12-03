@@ -5,7 +5,7 @@ use p2game::host::{ActorAnim, GameHost, resolve_path, skel_actor_world};
 use glam::{Mat4, Vec3};
 use p2scene::scene::{UU_PER_M, to_bevy};
 use std::collections::HashMap;
-use upkg::library::Obj;
+use upkg::library::{Library, Obj};
 use uscript::prop;
 use uscript::vm::{FastMap, ObjId, Value, Vm};
 
@@ -81,8 +81,13 @@ fn skins_sig(vm: &Vm, a: ObjId) -> u64 {
 
 /// The materials in an actor's `Skins` array.
 pub(crate) fn skins_of(vm: &Vm, host: &GameHost, a: ObjId) -> Vec<Option<Obj>> {
+    skins_of_lib(vm, &host.lib, a)
+}
+
+/// The actor's `Skins`, resolved.
+pub(crate) fn skins_of_lib(vm: &Vm, lib: &Library, a: ObjId) -> Vec<Option<Obj>> {
     match vm.get_prop(a, "Skins") {
-        Some(Value::Array(s)) => s.iter().map(|v| v.as_resource().and_then(|p| resolve_path(&host.lib, p, None))).collect(),
+        Some(Value::Array(s)) => s.iter().map(|v| v.as_resource().and_then(|p| resolve_path(lib, p, None))).collect(),
         _ => Vec::new(),
     }
 }

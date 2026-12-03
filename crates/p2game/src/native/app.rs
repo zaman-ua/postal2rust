@@ -7,10 +7,12 @@ use super::props::PropScene;
 use super::store::Store;
 use super::world::Level;
 use crate::draw::characters::OwnBody;
-use crate::draw::camera::{cinema_rotation, facing, look_rotation, looking_along, min_screen_radius, CameraScript, player_fov, DEFAULT_FOV_DEG};
+use crate::draw::camera::{cinema_rotation, facing, look_rotation, looking, looking_along, min_screen_radius, CameraScript, player_fov, DEFAULT_FOV_DEG};
+use crate::draw::firstperson::{self, camera_pose, canvas_requests, horizontal_fov, key_direction, vertical_fov, Requests};
 use crate::draw::fog::ZoneFog;
 use crate::draw::hud::DirectHud;
 use crate::draw::stats::{top_down, FrameStats};
+use crate::draw::testhooks::TestHooks;
 use crate::session;
 use crate::Args;
 use glam::{Mat4, Quat, Vec3};
@@ -49,6 +51,33 @@ impl Default for Camera {
     }
 }
 
+/// Pictures wanted of the frames to come.
+#[derive(Default)]
+struct Shots {
+    /// `--screenshot FILE`: capture after `--frames` frames, then quit.
+    screenshot: Option<(PathBuf, u64)>,
+    /// Asked for by the test hooks, not yet on a frame.
+    queued: Vec<PathBuf>,
+    /// On a frame being drawn: the files, and whether to quit once they are written.
+    capturing: Option<(Vec<PathBuf>, bool)>,
+}
+
+impl Shots {
+    /// True if frame `frame` is to be read back.
+    fn capture(&mut self, frame: u64) -> bool {
+        if self.capturing.is_some() {
+            return false;
+        }
+        let last = self.screenshot.as_ref().is_some_and(|(_, at)| *at == frame);
+        let mut files = std::mem::take(&mut self.queued);
+        if last {
+            files.extend(self.screenshot.take().map(|(path, _)| path));
+        }
+        self.capturing = (!files.is_empty()).then_some((files, last));
+        self.capturing.is_some()
+    }
+}
+
 /// What exists once the window does. The GL link comes first: it must go before the window.
 struct Screen {
     link: Link,
@@ -79,8 +108,8 @@ pub(super) struct App {
     hud: DirectHud,
     stats: FrameStats,
     grabbed: bool,
-    /// `--screenshot FILE`: capture after `--frames` frames, then quit.
-    shot: Option<(PathBuf, u64)>,
+    shots: Shots,
+    hooks: TestHooks,
     script: CameraScript,
     /// `--view-npc N`: a moment into the level (after a `P2GAME_AUTOLOAD`), the camera goes in front
     /// of an NPC (with `--fly` it stays there).
@@ -121,7 +150,8 @@ impl App {
             hud: DirectHud::default(),
             stats: FrameStats::default(),
             grabbed: false,
-            shot,
+            shots: Shots { screenshot: shot, ..Shots::default() },
+            hooks: TestHooks::default(),
             view_npc,
             script: CameraScript::from_env(),
         }
@@ -167,7 +197,8 @@ impl App {
             let (eye, direction) = self.level.load(&mut self.game, &mut self.props, &mut self.store, &mut screen.link, self.world_frames);
             self.camera = Camera { eye: eye + Vec3::Y * 1.2, rotation: Quat::from_rotation_y(-(-direction.z).atan2(direction.x) - std::f32::consts::FRAC_PI_2), ..Camera::default() };
             self.zone_fog = ZoneFog::default();
-            self.characters.tracker.clear();
+            self.characters.clear();
+            natives::with_context(|ctx| ctx.actor_draws.clear());
         }
         match session::step(&mut self.game, dt, self.world_frames) {
             session::Step::Held => {}
@@ -185,7 +216,13 @@ impl App {
         }
         self.level.bake(&self.game, &mut self.store, &mut screen.link, self.world_frames);
 
-        // Script: input, PlayerTick, HUD and menus.
+        // Scheduled test commands, then script: input, PlayerTick, HUD and menus.
+        p2game::viewport::set_size(w, h);
+        let hooked = self.hooks.run(&mut self.game);
+        self.shots.queued.extend(hooked.shots);
+        if hooked.exit {
+            events.exit();
+        }
         let input = self.input.take();
         self.canvas.begin_frame(w as i32, h as i32, self.started.elapsed().as_secs_f32());
         let out = screen.front.frame(&mut self.game, FrameInput { events: &input.events, typed: &input.typed, mouse: self.input.cursor, width: w as i32, height: h as i32, dt });
@@ -222,10 +259,6 @@ impl App {
             }
             self.camera.fov = player_fov(&self.game, aspect).unwrap_or(DEFAULT_FOV_DEG.to_radians());
         }
-        if let Some((c, start, end)) = self.zone_fog.update(&self.game, self.camera.eye) {
-            self.camera.fog = (start, end, c.map(|v| v as f32 / 255.0));
-        }
-
         if let Some(n) = self.view_npc.filter(|_| self.world_frames > 60)
             && let Some((location, rotation)) = self.characters.tracker.pick_npc(&self.game.world.vm, n)
         {
@@ -233,12 +266,16 @@ impl App {
             (self.camera.eye, self.camera.rotation) = facing(location, rotation);
         }
 
-        if let Some((eye, target)) = self.effects.receive() {
-            (self.camera.eye, self.camera.rotation) = (eye, looking_along(target - eye));
-        }
         self.script.log(self.world_frames, self.camera.eye, self.camera.rotation * Vec3::NEG_Z);
         if let Some((position, direction)) = self.script.at(self.world_frames) {
             (self.camera.eye, self.camera.rotation) = (position, looking_along(direction));
+        }
+        // The fog is that of the zone the camera is in.
+        if let Some((c, start, end)) = self.zone_fog.update(&self.game, self.camera.eye) {
+            self.camera.fog = (start, end, c.map(|v| v as f32 / 255.0));
+        }
+        if let Some((eye, target)) = self.effects.receive() {
+            (self.camera.eye, self.camera.rotation) = (eye, looking_along(target - eye));
         }
 
         // The picture.
@@ -253,8 +290,26 @@ impl App {
         let min_radius = min_screen_radius(h as f32);
         let mut meshes = Vec::new();
         let mut particles = Vec::new();
+        // What the HUD script asked Canvas.DrawActor for: the view model and its camera.
+        let host = self.game.host.clone();
+        let draws = natives::with_context(|ctx| std::mem::take(&mut ctx.actor_draws));
+        let Requests { view_model, statics } = firstperson::requests(&host, &mut self.game.world.vm, draws, false);
+        let canvas_camera = natives::with_context(|ctx| ctx.camera);
+        let (held_eye, forward, up) = camera_pose(&canvas_camera);
+        let held_rotation = looking(forward, up);
+        let overlay = |fov: f32| View::perspective(vertical_fov(fov, aspect), aspect, firstperson::NEAR, firstperson::FAR, Mat4::from_rotation_translation(held_rotation, held_eye));
+        let mut held_meshes = Vec::new();
+        let mut held_particles = Vec::new();
+        let mut canvas_meshes = Vec::new();
+        let view_model_shown = !view_model.is_empty() && std::env::var_os("P2GAME_NO_FP").is_none();
+        if view_model_shown {
+            self.characters.view_model(&host, &mut self.game.world.vm, &view_model, held_eye, &mut self.store, &mut screen.link, &mut held_meshes);
+        }
+        let held_view_proj = overlay(horizontal_fov(view_model.iter().map(|w| w.1), canvas_camera.fov));
+        let canvas_wanted = canvas_requests(&self.game.world.vm, &statics);
+        let canvas_view_proj = overlay(horizontal_fov(canvas_wanted.iter().map(|w| w.1), canvas_camera.fov));
+        self.props.canvas_draws(&host.lib, &self.game.world.vm, &canvas_wanted, held_eye, &mut self.store, &mut screen.link, &mut canvas_meshes);
         {
-            let host = self.game.host.clone();
             let player = self.game.player_controller;
             let vm = &self.game.world.vm;
             // The scene's geometry is of no use before the world is baked.
@@ -267,7 +322,7 @@ impl App {
             self.characters.sync(&host, vm, &mut self.store, &mut screen.link);
             let own = OwnBody::hidden(vm, player, out.player_view);
             self.characters.draws(&host, vm, &view, own.as_ref(), &mut meshes);
-            self.effects.draws(self.camera.eye, self.camera.rotation, &mut self.store, &mut screen.link, &mut particles);
+            self.effects.draws(self.camera.eye, self.camera.rotation, (held_eye, held_rotation), &mut self.store, &mut screen.link, &mut particles, &mut held_particles);
         }
         let sky = self.level.scenery.sky(self.camera.rotation, self.camera.fov, aspect, time);
         let (db, items) = natives::with_context(|ctx| (ctx.db.clone(), std::mem::take(&mut ctx.canvas.items)));
@@ -275,7 +330,7 @@ impl App {
         let hud = self.hud.draws(&mut screen.link, &mut self.canvas, &db);
         let collected = collect.elapsed();
         if let Some(done) = screen.link.wait() {
-            finished(&mut self.stats, &mut self.shot, done, events);
+            finished(&mut self.stats, &mut self.shots, done, events);
         }
         let waited = collect.elapsed() - collected;
         // A level just loaded: keep the previous picture until its world is there.
@@ -288,43 +343,57 @@ impl App {
         let camera = &self.camera;
         let (fog_start, fog_end, fog_color) = camera.fog;
         let light = self.level.lighting;
-        let env = Env { fog_start, fog_end, fog_color, ambient: light.ambient, sun_dir: light.sun_direction, sun_color: light.sun_color };
+        let (sun_dir, sun_color) = light.directional(key_direction(canvas_camera.location, forward, up, light.sun_direction()));
+        let env = Env { fog_start, fog_end, fog_color, ambient: light.ambient, sun_dir, sun_color };
+        let unfogged = Env { fog_start: 1.0e8, fog_end: 2.0e8, fog_color: [0.0; 3], ..env };
         let mut cameras = Vec::new();
         if let Some((pos, view_proj, meshes)) = sky {
-            let env = Env { fog_start: 1.0e8, fog_end: 2.0e8, fog_color: [0.0; 3], ..env };
-            cameras.push(CameraFrame { view_proj, pos, clear: Some(fog_color), fog: None, world: false, env, meshes, particles: Vec::new() });
+            cameras.push(CameraFrame { view_proj, pos, clear: Some(fog_color), fog: None, world: false, env: unfogged, meshes, particles: Vec::new() });
         }
         // The sky zone shows wherever the world does not cover it.
         let clear = (!self.level.scenery.has_sky()).then_some(fog_color);
         cameras.push(CameraFrame { view_proj, pos: camera.eye, clear, fog: Some(camera.fog), world: true, env, meshes, particles });
+        // Over the world with fresh depth: the view model, then what the canvas draws in 3D.
+        let over = |view_proj, meshes, particles| CameraFrame { view_proj, pos: held_eye, clear: None, fog: None, world: false, env: unfogged, meshes, particles };
+        if view_model_shown {
+            cameras.push(over(held_view_proj, held_meshes, held_particles));
+        }
+        if !canvas_meshes.is_empty() {
+            cameras.push(over(canvas_view_proj, canvas_meshes, Vec::new()));
+        }
         screen.link.send(Cmd::Frame(Box::new(Frame {
             size: (w, h),
             cameras,
             hud,
             hud_size: (self.canvas.size_x.max(1) as u32, self.canvas.size_y.max(1) as u32),
             grade: None,
-            capture: self.shot.as_ref().is_some_and(|(_, at)| *at == self.frames),
+            capture: self.shots.capture(self.frames),
         })));
         // Inline, the frame is already drawn.
         if !screen.link.threaded()
             && let Some(done) = screen.link.wait()
         {
-            finished(&mut self.stats, &mut self.shot, done, events);
+            finished(&mut self.stats, &mut self.shots, done, events);
         }
         self.stats.record(collected, waited, screen.link.threaded());
     }
 }
 
-/// Takes in the answer to a drawn frame; a captured one is the screenshot asked for.
-fn finished(stats: &mut FrameStats, shot: &mut Option<(PathBuf, u64)>, done: Done, events: &ActiveEventLoop) {
+/// Takes in the answer to a drawn frame, writing the pictures asked of it.
+fn finished(stats: &mut FrameStats, shots: &mut Shots, done: Done, events: &ActiveEventLoop) {
     stats.drawn(&done);
     let Some((width, height, pixels)) = done.capture else { return };
-    let Some((path, _)) = shot.take() else { return };
-    match crate::draw::stats::save_png(&path, width, height, &top_down(&pixels, width)) {
-        Ok(()) => println!("screenshot -> {}", path.display()),
-        Err(e) => eprintln!("screenshot {}: {e}", path.display()),
+    let Some((files, quit)) = shots.capturing.take() else { return };
+    let pixels = top_down(&pixels, width);
+    for path in files {
+        match crate::draw::stats::save_png(&path, width, height, &pixels) {
+            Ok(()) => println!("screenshot -> {}", path.display()),
+            Err(e) => eprintln!("screenshot {}: {e}", path.display()),
+        }
     }
-    events.exit();
+    if quit {
+        events.exit();
+    }
 }
 
 impl ApplicationHandler for App {

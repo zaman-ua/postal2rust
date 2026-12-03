@@ -121,13 +121,20 @@ impl Effects {
         Some((to_bevy(Vec3::from(eye)), to_bevy(Vec3::from(target))))
     }
 
-    /// Adds the particle and decal draws as seen from `eye` / `rotation` (render space).
-    pub(super) fn draws(&mut self, eye: Vec3, rotation: Quat, store: &mut Store, link: &mut Link, out: &mut Vec<ParticleDraw>) {
+    /// Adds the particle and decal draws as seen from `eye` / `rotation` (render space); those of
+    /// systems on the held weapon go to `first_person`, facing that camera.
+    pub(super) fn draws(&mut self, eye: Vec3, rotation: Quat, held: (Vec3, Quat), store: &mut Store, link: &mut Link, out: &mut Vec<ParticleDraw>, first_person: &mut Vec<ParticleDraw>) {
         let Effects { frame, batches, systems, decals, gpu, .. } = self;
         let Some(frame) = frame else { return };
-        let direction = |v: Vec3| Vec3::new(v.x, v.z, v.y);
-        let view = View { location: to_unreal(eye), forward: direction(rotation * Vec3::NEG_Z), up: direction(rotation * Vec3::Y), right: direction(rotation * Vec3::X) };
-        batches.systems(frame, &view, None, |s| gpu.show(store, link, systems.entry(s.key).or_default(), s.batch, || s.look(), out));
+        let facing = |eye: Vec3, rotation: Quat| {
+            let direction = |v: Vec3| Vec3::new(v.x, v.z, v.y);
+            View { location: to_unreal(eye), forward: direction(rotation * Vec3::NEG_Z), up: direction(rotation * Vec3::Y), right: direction(rotation * Vec3::X) }
+        };
+        let held = Some(facing(held.0, held.1)).filter(|_| std::env::var_os("P2FX_NO_FP_LAYER").is_none());
+        batches.systems(frame, &facing(eye, rotation), held.as_ref(), |s| {
+            let out = if s.first_person { &mut *first_person } else { &mut *out };
+            gpu.show(store, link, systems.entry(s.key).or_default(), s.batch, || s.look(), out)
+        });
         systems.retain(|key, slot| {
             let keep = batches.contains(key);
             if let (false, Some(s)) = (keep, slot) {

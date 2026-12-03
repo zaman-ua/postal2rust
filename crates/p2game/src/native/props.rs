@@ -2,9 +2,13 @@
 //! things, attachments such as glasses and weapons.
 
 use super::store::Store;
+use crate::draw::characters::skins_of_lib as skins_of;
+use crate::draw::firstperson::canvas_darken;
 use crate::draw::props::{prop_key, prop_model, Finish, PropTracker, Props};
 use glam::{Mat3, Mat4, Vec3};
 use p2anim::model::StaticGeometry;
+use p2game::host::actor_world;
+use p2scene::scene::PixelFormat;
 use p2gles::bridge::{Link, View};
 use p2gles::dynamic::{Blend, Draw, Light, MeshIn};
 use std::collections::HashMap;
@@ -46,6 +50,32 @@ struct Models(HashMap<String, Option<Arc<Model>>>);
 pub(super) struct PropScene {
     pub(super) tracker: PropTracker<Prop>,
     models: Models,
+    /// Inverted textures of canvas-drawn darkening meshes, by mesh path.
+    inverted: HashMap<String, Option<u64>>,
+}
+
+fn blend_of(finish: Finish) -> (Blend, f32) {
+    match finish {
+        Finish::Opaque => (Blend::Opaque, 0.0),
+        Finish::Masked => (Blend::Mask, 0.5),
+        Finish::Glass => (Blend::Alpha, 0.0),
+        Finish::Additive => (Blend::Add, 0.0),
+        Finish::Modulate => (Blend::Multiply, 0.0),
+    }
+}
+
+/// The first section's texture with its colours inverted.
+fn inverted_texture(store: &mut Store, link: &mut Link, lib: &Library, path: &str, skins: &[Option<Obj>]) -> Option<u64> {
+    let (_, looks) = prop_model(lib, path, skins)?;
+    let t = lib.material_texture(looks.first()?.material.as_ref()?)?.texture?;
+    let texture = upkg::texture::read_texture(&t.pkg, t.export).ok()?;
+    let (width, height, mut rgba) = texture.decode_rgba(0).ok()?;
+    for texel in rgba.chunks_exact_mut(4) {
+        for c in &mut texel[..3] {
+            *c = 255 - *c;
+        }
+    }
+    store.texture(link, width, height, PixelFormat::Rgba8, vec![rgba], true)
 }
 
 fn upload(store: &mut Store, link: &mut Link, g: &StaticGeometry, section: usize, colors: Option<&[[f32; 4]]>) -> Option<u64> {
@@ -134,6 +164,46 @@ impl PropScene {
         self.tracker.update(lib, vm, player, &mut Maker { models: &mut self.models, store, link, lib });
     }
 
+    /// Adds the static mesh actors drawn through `Canvas.DrawActor` ([`canvas_requests`]): unlit,
+    /// at their texture colour.
+    pub(super) fn canvas_draws(&mut self, lib: &Library, vm: &Vm, wanted: &[(ObjId, f32, String)], eye: Vec3, store: &mut Store, link: &mut Link, out: &mut Vec<Draw>) {
+        let c = p2anim::model::c_mat();
+        let ci = c.inverse();
+        for (a, _, path) in wanted {
+            let skins = skins_of(vm, lib, *a);
+            let Some(model) = self.models.get(store, link, lib, path, &skins) else { continue };
+            // Shader OB_Darken (MapScreen's ArrowBox: a cyan arrow on black) multiplies the frame
+            // by (1 - texel): Multiply with an inverted texture copy gives the red arrow.
+            let inverted = canvas_darken(lib, path, skins.first().and_then(|s| s.as_ref())).then(|| {
+                self.inverted.entry(path.clone()).or_insert_with(|| inverted_texture(store, link, lib, path, &skins)).as_ref().copied()
+            });
+            let world = c * actor_world(vm, *a) * ci;
+            let distance = (world.w_axis.truncate() - eye).length();
+            for s in &model.sections {
+                let (mut blend, cutoff) = blend_of(s.finish);
+                let mut texture = s.texture;
+                if let Some(Some(t)) = inverted {
+                    (texture, blend) = (Some(t), Blend::Multiply);
+                }
+                out.push(Draw {
+                    mesh: s.mesh,
+                    tex: texture,
+                    lightmap: None,
+                    model: world,
+                    joints: None,
+                    color: if texture.is_none() { [0.5, 0.5, 0.5, 1.0] } else { [1.0; 4] },
+                    blend,
+                    cutoff,
+                    two_sided: s.two_sided,
+                    light: if s.finish == Finish::Modulate { Light::Unlit2x } else { Light::Unlit },
+                    uv: Mat3::IDENTITY.to_cols_array(),
+                    depth: distance - s.bias,
+                    overlay: false,
+                });
+            }
+        }
+    }
+
     /// Adds the draws of the props `view` sees; those under `min_radius` (screen half heights) are
     /// not worth a draw call.
     pub(super) fn draws(&self, view: &View, min_radius: f32, out: &mut Vec<Draw>) {
@@ -147,13 +217,7 @@ impl PropScene {
                 continue;
             }
             for (s, lit) in model.sections.iter().zip(&prop.lit) {
-                let (blend, cutoff) = match s.finish {
-                    Finish::Opaque => (Blend::Opaque, 0.0),
-                    Finish::Masked => (Blend::Mask, 0.5),
-                    Finish::Glass => (Blend::Alpha, 0.0),
-                    Finish::Additive => (Blend::Add, 0.0),
-                    Finish::Modulate => (Blend::Multiply, 0.0),
-                };
+                let (blend, cutoff) = blend_of(s.finish);
                 let light = match s.finish {
                     Finish::Modulate => Light::Unlit2x,
                     _ if lit.is_some() => Light::Vertex,

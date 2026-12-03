@@ -2,17 +2,18 @@
 //! instance and skinned on the GPU.
 
 use super::store::Store;
-use crate::draw::characters::{bounds, draw_scale, mesh_to_world, pick_lod, render_hidden, OwnBody, RigTracker, Rigs, Watch};
+use crate::draw::characters::{bounds, draw_scale, mesh_to_world, pick_lod, render_hidden, skins_of, OwnBody, RigTracker, Rigs, Watch};
 use glam::{Mat3, Mat4, Vec3};
 use p2anim::model::{c_mat, rig_model, skin_alpha, RigData, SkinAlpha, SkinSection};
-use p2game::host::GameHost;
+use p2game::host::{ActorAnim, GameHost};
 use p2gles::bridge::{Link, View};
 use p2gles::dynamic::{Blend, Draw, Light, MeshIn};
 use p2scene::scene::to_bevy;
 use std::collections::HashMap;
 use std::sync::Arc;
 use upkg::library::{Library, Obj};
-use uscript::vm::{ObjId, Vm};
+use uscript::prop;
+use uscript::vm::{ObjId, Value, Vm};
 
 /// A decoded mesh on the GPU, shared by every skin of it.
 struct Mesh {
@@ -44,6 +45,38 @@ pub(super) struct Rig {
     pose: Option<Arc<Vec<Mat4>>>,
 }
 
+impl Rig {
+    /// Skinning matrices from the animation instance, placed by `to_world` (Unreal space).
+    fn skin(&mut self, to_world: Mat4, x: &mut ActorAnim) {
+        let c = c_mat();
+        let (to_world, ci) = (c * to_world, c.inverse());
+        self.pose = Some(Arc::new(x.inst.bone_matrices().iter().zip(&self.mesh.inverse_bind).map(|(m, bind)| to_world * *m * ci * *bind).collect()));
+    }
+
+    fn draws(&self, distance: f32, out: &mut Vec<Draw>) {
+        let Some(pose) = &self.pose else { return };
+        for (i, (part, surface)) in self.mesh.parts.iter().zip(&self.surfaces).enumerate() {
+            // The wanted level, or the nearest finer one that has faces for this part.
+            let mesh = (1..=self.lod).rev().find_map(|k| self.mesh.lods[k - 1][i]).unwrap_or(part.mesh);
+            out.push(Draw {
+                mesh,
+                tex: surface.texture,
+                lightmap: None,
+                model: Mat4::IDENTITY,
+                joints: Some(pose.clone()),
+                color: if surface.texture.is_some() { [1.0; 4] } else { [0.7, 0.6, 0.5, 1.0] },
+                blend: if surface.masked { Blend::Mask } else { Blend::Opaque },
+                cutoff: if surface.masked { 0.5 } else { 0.0 },
+                two_sided: false,
+                light: Light::Dynamic,
+                uv: Mat3::IDENTITY.to_cols_array(),
+                depth: distance,
+                overlay: false,
+            });
+        }
+    }
+}
+
 #[derive(Default)]
 struct Meshes(HashMap<(String, usize), Option<Arc<Mesh>>, foldhash::fast::FixedState>);
 
@@ -51,6 +84,8 @@ struct Meshes(HashMap<(String, usize), Option<Arc<Mesh>>, foldhash::fast::FixedS
 pub(super) struct Characters {
     meshes: Meshes,
     pub(super) tracker: RigTracker<Rig>,
+    /// First-person rigs by actor, with the mesh they were made for; None: that mesh cannot be.
+    view_models: HashMap<ObjId, (String, Option<Rig>), foldhash::fast::FixedState>,
 }
 
 fn upload(store: &mut Store, link: &mut Link, s: &SkinSection) -> Option<u64> {
@@ -120,11 +155,46 @@ impl Characters {
         self.tracker.sync(host, vm, &mut Maker { meshes: &mut self.meshes, store, link, lib: &host.lib })
     }
 
+    /// Forgets every rig (the level went away).
+    pub(super) fn clear(&mut self) {
+        self.tracker.clear();
+        self.view_models.clear();
+    }
+
+    /// Adds the draws of the view model's actors, each posed by its own animation instance.
+    pub(super) fn view_model(&mut self, host: &GameHost, vm: &mut Vm, wanted: &[(ObjId, f32)], eye: Vec3, store: &mut Store, link: &mut Link, out: &mut Vec<Draw>) {
+        self.view_models.retain(|&a, _| vm.objects.get(a).is_some_and(|o| !o.deleted));
+        for &(a, _) in wanted {
+            let path = vm.field(a, prop!("Mesh")).and_then(Value::as_resource).unwrap_or_default().to_string();
+            if self.view_models.get(&a).is_some_and(|(made, _)| made.eq_ignore_ascii_case(&path)) {
+                continue;
+            }
+            let mut rig = None;
+            if !path.is_empty() && host.ensure(vm, a) {
+                let mesh = host.anims.borrow().get(&a).map(|x| x.mesh.obj.clone());
+                if let Some(mesh) = mesh {
+                    rig = Maker { meshes: &mut self.meshes, store, link, lib: &host.lib }.create(a, &mesh, &skins_of(vm, host, a));
+                }
+            }
+            match &rig {
+                Some(_) => println!("FP rig for {} ({path})", vm.object_name(a)),
+                None => println!("FP rig FAILED for {} ({path:?})", vm.object_name(a)),
+            }
+            self.view_models.insert(a, (path, rig));
+        }
+        let mut anims = host.anims.borrow_mut();
+        for &(a, _) in wanted {
+            let Some((_, Some(rig))) = self.view_models.get_mut(&a) else { continue };
+            if let Some(x) = anims.get_mut(&a) {
+                rig.skin(mesh_to_world(vm, a, x), x);
+            }
+            rig.draws((Vec3::ZERO - eye).length().min(1.0), out);
+        }
+    }
+
     /// Poses the rigs `view` could see and adds their draws. The others cost neither a pose nor
     /// matrices (script reads bones through the animation instance, which computes them on demand).
     pub(super) fn draws(&mut self, host: &GameHost, vm: &Vm, view: &View, own: Option<&OwnBody>, out: &mut Vec<Draw>) {
-        let c = c_mat();
-        let ci = c.inverse();
         let mut anims = host.anims.borrow_mut();
         let watch = Watch::frame(vm);
         for (&a, tracked) in &mut self.tracker.rigs {
@@ -142,8 +212,7 @@ impl Characters {
             }
             // A rig whose actor lost its animation instance keeps its last pose.
             if let Some(x) = anims.get_mut(&a) {
-                let to_world = c * mesh_to_world(vm, a, x);
-                rig.pose = Some(Arc::new(x.inst.bone_matrices().iter().zip(&rig.mesh.inverse_bind).map(|(m, bind)| to_world * *m * ci * *bind).collect()));
+                rig.skin(mesh_to_world(vm, a, x), x);
             }
             let Some(pose) = &rig.pose else { continue };
             // A sphere of 3 m about the root bone, as the Bevy frontend culls.
@@ -152,25 +221,7 @@ impl Characters {
             if !view.sees_at_distance(root, 3.0, distance) {
                 continue;
             }
-            for (i, (part, surface)) in rig.mesh.parts.iter().zip(&rig.surfaces).enumerate() {
-                // The wanted level, or the nearest finer one that has faces for this part.
-                let mesh = (1..=rig.lod).rev().find_map(|k| rig.mesh.lods[k - 1][i]).unwrap_or(part.mesh);
-                out.push(Draw {
-                    mesh,
-                    tex: surface.texture,
-                    lightmap: None,
-                    model: Mat4::IDENTITY,
-                    joints: Some(pose.clone()),
-                    color: if surface.texture.is_some() { [1.0; 4] } else { [0.7, 0.6, 0.5, 1.0] },
-                    blend: if surface.masked { Blend::Mask } else { Blend::Opaque },
-                    cutoff: if surface.masked { 0.5 } else { 0.0 },
-                    two_sided: false,
-                    light: Light::Dynamic,
-                    uv: Mat3::IDENTITY.to_cols_array(),
-                    depth: distance,
-                    overlay: false,
-                });
-            }
+            rig.draws(distance, out);
         }
     }
 }
