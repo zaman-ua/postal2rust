@@ -478,9 +478,16 @@ fn static_mesh_path(vm: &Vm, a: ObjId, player: Option<ObjId>) -> Option<&str> {
 }
 
 /// True if [`static_mesh_path`] and `render_hidden` follow from `a`'s own properties alone: they
-/// walk the Base chain only for an actor that has a Base, the Owner chain only under `bOwnerNoSee`.
+/// walk the Owner chain only under `bOwnerNoSee`, and the Base chain only for what it leads to. A
+/// Base that is part of the level (`bStatic`, itself resting on nothing) leads nowhere and stays so.
 fn answers_alone(vm: &Vm, a: ObjId) -> bool {
-    vm.field(a, prop!("Base")).and_then(|v| v.as_obj()).is_none() && !vm.field(a, prop!("bOwnerNoSee")).is_some_and(Value::as_bool)
+    if vm.field(a, prop!("bOwnerNoSee")).is_some_and(Value::as_bool) {
+        return false;
+    }
+    let Some(base) = vm.field(a, prop!("Base")).and_then(|v| v.as_obj()) else { return true };
+    // Riding a bone takes the visibility of what carries it.
+    let on_bone = matches!(vm.field(a, prop!("AttachmentBone")), Some(Value::Name(n)) if !n.is_empty() && !n.eq_ignore_ascii_case("None"));
+    !on_bone && vm.field(base, prop!("bStatic")).is_some_and(Value::as_bool) && vm.field(base, prop!("Base")).and_then(|v| v.as_obj()).is_none()
 }
 
 /// True if `a`'s Base chain reaches `pawn`.
@@ -536,7 +543,7 @@ pub fn update(
     }
     static MODE: std::sync::OnceLock<(bool, bool)> = std::sync::OnceLock::new();
     let (cache, verify) = *MODE.get_or_init(|| (std::env::var("P2GAME_DYN_CACHE").map_or(true, |v| v != "0"), std::env::var_os("P2GAME_DYN_VERIFY").is_some()));
-    let (mut examined, mut skipped) = (0u32, 0u32);
+    let (mut examined, mut alone) = (0u32, 0u32);
     let (seen, actors, verify_wrong) = (&mut tracker.seen, &tracker.actors, &mut tracker.verify_wrong);
     let mut consider = |a: ObjId, want: &mut Vec<(ObjId, String)>| {
         let Some(o) = vm.objects.get(a).filter(|o| !o.deleted) else { return };
@@ -544,7 +551,6 @@ pub fn update(
         let s = &mut seen[a];
         let known = cache && s.own && s.generation == generation;
         if known && !verify {
-            skipped += 1;
             if s.drawn {
                 s.frame = frame;
             }
@@ -558,6 +564,7 @@ pub fn update(
         }
         // A first-person-only mesh is never drawn, whatever it is attached to.
         let own = answers_alone(vm, a) || !matches!(vm.field(a, prop!("DrawType")), Some(Value::Byte(DT_STATIC_MESH)));
+        alone += own as u32;
         *s = Seen { generation, own, drawn: path.is_some(), frame: if path.is_some() { frame } else { s.frame } };
         if changed && let Some(p) = path {
             want.push((a, p.to_string()));
@@ -567,7 +574,7 @@ pub fn update(
         consider(a, &mut want);
     }
     if verify && frame % 300 == 0 {
-        println!("dynmesh verify: {} candidates examined, {skipped} skipped, {} drawn, wrong {}", examined, tracker.actors.len(), tracker.verify_wrong);
+        println!("dynmesh verify: {examined} candidates examined, {alone} answer alone, {} drawn, wrong {}", tracker.actors.len(), tracker.verify_wrong);
     }
     if want.len() > 4 && std::env::var_os("P2GAME_SPIKES").is_some() {
         println!("dynmesh: {} new actors this frame ({} cached meshes)", want.len(), tracker.cache.len());
