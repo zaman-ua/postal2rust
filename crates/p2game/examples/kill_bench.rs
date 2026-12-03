@@ -97,8 +97,20 @@ fn main() {
             game.world.vm.profile_funcs.clear();
             game.world.vm.profile_natives.clear();
         }
-        for _ in 0..20 {
+        // The heaviest phase of the ticks that follow (death animation, notifies, ragdoll start).
+        let mut lap = Vec::new();
+        game.lap(&mut lap);
+        let mut worst: Vec<(f64, usize, String)> = Vec::new();
+        for k in 0..20 {
+            let t = Instant::now();
             game.tick(1.0 / 30.0);
+            let total = t.elapsed().as_secs_f64() * 1000.0;
+            let phases = game.lap(&mut lap).into_iter().filter(|p| p.1 > 0.3).map(|p| format!("{} {:.1}", p.0, p.1)).collect::<Vec<_>>().join(", ");
+            worst.push((total, k + 1, phases));
+        }
+        worst.sort_by(|a, b| b.0.total_cmp(&a.0));
+        for (total, k, phases) in worst.iter().take(2) {
+            println!("      tick +{k}: {total:.2} ms [{phases}]");
         }
         game.world.vm.log.clear();
     }

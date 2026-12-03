@@ -124,6 +124,10 @@ pub struct VmBridge {
     epoch: Rc<std::cell::Cell<u64>>,
     /// (pulls skipped, verified skips, verify mismatches) for `P2GAME_SPIKES`/verify reports.
     dirty_stats: Rc<std::cell::Cell<(u64, u64, u64)>>,
+    /// What each object's last push wrote (see [`PushImage`]); dropped when a pull reads the object.
+    pushed: Rc<RefCell<FastMap<ObjId, PushImage>>>,
+    /// (verified push skips, mismatches) under `P2GAME_PUSH_VERIFY`.
+    push_stats: Rc<std::cell::Cell<(u64, u64)>>,
 }
 
 /// Where script and a physics actor last agreed: the object's slot write generation, the map
@@ -143,6 +147,89 @@ impl SyncPoint {
     fn new(wgen: u64, epoch: u64, a: &Actor) -> Self {
         SyncPoint { wgen, epoch, location: a.location, rotation: a.rotation, velocity: a.velocity, physics: a.physics }
     }
+}
+
+/// What the last push of an object wrote. A push that would write the same values over an object
+/// nobody has written since is skipped: on a played level about 94% of the per-frame pushes are
+/// such repeats (standing pawns, items with a physics mode but no motion).
+#[derive(PartialEq, Debug)]
+struct PushImage {
+    /// The object's slot write generation right after that push, and the map epoch (Base,
+    /// Touching and the volumes are written as objects resolved through the bridge's maps).
+    wgen: u64,
+    epoch: u64,
+    /// Location and velocity as bits, so a sign or NaN change is not taken for equality.
+    location: [u32; 3],
+    rotation: [i32; 3],
+    velocity: [u32; 3],
+    physics: Physics,
+    collision: [u32; 2],
+    base: Option<ActorId>,
+    touching: Vec<ActorId>,
+    physics_volume: Option<ActorId>,
+    head_volume: Option<ActorId>,
+    /// Pawns: Floor and bIsCrouched.
+    pawn: Option<([u32; 3], bool)>,
+    /// Movers: KeyNum, PrevKeyNum, PhysAlpha, bInterpolating.
+    mover: Option<(u8, u8, u32, bool)>,
+}
+
+impl PushImage {
+    fn bits(v: Vec3) -> [u32; 3] {
+        v.to_array().map(f32::to_bits)
+    }
+
+    fn of(wgen: u64, epoch: u64, a: &Actor) -> Self {
+        PushImage { touching: a.touching.clone(), ..Self::of_without_touching(wgen, epoch, a) }
+    }
+
+    fn of_without_touching(wgen: u64, epoch: u64, a: &Actor) -> Self {
+        PushImage {
+            wgen,
+            epoch,
+            location: Self::bits(a.location),
+            rotation: a.rotation,
+            velocity: Self::bits(a.velocity),
+            physics: a.physics,
+            collision: [a.collision_radius.to_bits(), a.collision_height.to_bits()],
+            base: a.base,
+            touching: Vec::new(),
+            physics_volume: a.physics_volume,
+            head_volume: a.head_volume,
+            pawn: a.pawn.as_ref().map(|p| (Self::bits(p.floor), p.is_crouched)),
+            mover: a.mover.as_ref().map(|m| (m.key_num, m.prev_key_num, m.phys_alpha.to_bits(), m.interpolating)),
+        }
+    }
+
+    /// `self == PushImage::of(wgen, epoch, a)` without building one.
+    fn matches(&self, wgen: u64, epoch: u64, a: &Actor) -> bool {
+        self.wgen == wgen
+            && self.epoch == epoch
+            && self.location == Self::bits(a.location)
+            && self.rotation == a.rotation
+            && self.velocity == Self::bits(a.velocity)
+            && self.physics == a.physics
+            && self.collision == [a.collision_radius.to_bits(), a.collision_height.to_bits()]
+            && self.base == a.base
+            && self.touching == a.touching
+            && self.physics_volume == a.physics_volume
+            && self.head_volume == a.head_volume
+            && self.pawn == a.pawn.as_ref().map(|p| (Self::bits(p.floor), p.is_crouched))
+            && self.mover == a.mover.as_ref().map(|m| (m.key_num, m.prev_key_num, m.phys_alpha.to_bits(), m.interpolating))
+    }
+}
+
+/// `P2GAME_PUSH_ALL=1`: write every push, also the repeats (the old path).
+fn push_skip_off() -> bool {
+    static OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *OFF.get_or_init(|| std::env::var_os("P2GAME_PUSH_ALL").is_some())
+}
+
+/// `P2GAME_PUSH_VERIFY=1`: pushes that would be skipped are done anyway and any value they change
+/// is reported as a mismatch: proof the skip changes nothing.
+fn push_verify() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("P2GAME_PUSH_VERIFY").is_some())
 }
 
 /// `P2GAME_NO_DIRTY=1`: `pull_dynamic` re-reads every actor every frame (the old path).
@@ -316,6 +403,7 @@ impl VmBridge {
         if let Some(id) = self.to_phys.remove(&obj) {
             self.to_obj.remove(&id);
             self.pushed_physics.borrow_mut().remove(&obj);
+            self.pushed.borrow_mut().remove(&obj);
             world.remove(id);
             self.order = None;
             self.epoch.set(self.epoch.get() + 1);
@@ -439,6 +527,8 @@ impl VmBridge {
         }
         // Physics now matches script again (see `pushed_physics`).
         self.pushed_physics.borrow_mut().insert(obj, a.physics as u8);
+        // The pushed-physics record just changed: the next push must be written again.
+        self.pushed.borrow_mut().remove(&obj);
         // ... and so do all the fields read above: a sync point for `pull_dynamic`.
         self.sync.borrow_mut().insert(obj, SyncPoint::new(vm.objects[obj].slots.generation(), self.epoch.get(), a));
         // Script ownership (e.g. a pawn's head, spawned with the pawn as Owner): traces from the
@@ -558,6 +648,17 @@ impl VmBridge {
     /// Physics, Base, Touching, PhysicsVolume, HeadVolume, Floor and bIsCrouched.
     pub fn push(&self, vm: &mut Vm, world: &PhysWorld, id: ActorId) {
         let (Some(obj), Some(a)) = (self.obj(id), world.get(id)) else { return };
+        let gen_before = vm.objects[obj].slots.generation();
+        let epoch = self.epoch.get();
+        let repeat = !push_skip_off() && self.pushed.borrow().get(&obj).is_some_and(|p| p.matches(gen_before, epoch, a));
+        if repeat && !push_verify() {
+            // The object already holds these values. Carry the sync point as a push would.
+            if let Some(e) = self.sync.borrow_mut().get_mut(&obj).filter(|e| (e.wgen, e.epoch) == (gen_before, epoch)) {
+                *e = SyncPoint::new(gen_before, epoch, a);
+            }
+            return;
+        }
+        let verify: Option<Vec<Value>> = repeat.then(|| vm.objects[obj].slots.to_vec());
         let s = self.slots_of(vm, obj);
         let script_physics = s.0[P::Physics as usize].and_then(|i| vm.objects[obj].slots.get(i)).map(|v| v.as_int() as u8);
         if jump_trace() && a.is_player() {
@@ -566,7 +667,6 @@ impl VmBridge {
                 println!("PUSHOVER {} script vz {sv:.0} phys {:?} vz {:.0} script phys {script_physics:?} stack {}", vm.object_name(obj), a.physics, a.velocity.z, vm.call_stack_summary());
             }
         }
-        let gen_before = vm.objects[obj].slots.generation();
         let slots = &mut vm.objects[obj].slots;
         let mut set = |p: P, v: Value| {
             if let Some(slot) = s.0[p as usize].and_then(|i| slots.get_mut(i)) {
@@ -607,9 +707,35 @@ impl VmBridge {
         // Script had not written the object since it was last in sync with physics, and push only
         // copied physics' own values into it: the two still agree at the new generation.
         let g = vm.objects[obj].slots.generation();
-        let epoch = self.epoch.get();
         if let Some(e) = self.sync.borrow_mut().get_mut(&obj).filter(|e| (e.wgen, e.epoch) == (gen_before, epoch)) {
             *e = SyncPoint::new(g, epoch, a);
+        }
+        if let Some(before) = verify {
+            let (n, mut bad) = self.push_stats.get();
+            let after = vm.objects[obj].slots.to_vec();
+            if before != after {
+                bad += 1;
+                if bad <= 50 {
+                    let changed: Vec<usize> = (0..after.len()).filter(|&i| before[i] != after[i]).collect();
+                    println!("PUSH_VERIFY MISMATCH {} ({obj}) slots {changed:?}", vm.object_name(obj));
+                }
+            }
+            self.push_stats.set((n + 1, bad));
+            if (n + 1) % 20000 == 0 {
+                println!("PUSH_VERIFY {} skips checked, {bad} mismatches", n + 1);
+            }
+        }
+        let mut pushed = self.pushed.borrow_mut();
+        match pushed.get_mut(&obj) {
+            Some(p) => {
+                // Keep the list's allocation.
+                let mut touching = std::mem::take(&mut p.touching);
+                touching.clone_from(&a.touching);
+                *p = PushImage { touching, ..PushImage::of_without_touching(g, epoch, a) };
+            }
+            None => {
+                pushed.insert(obj, PushImage::of(g, epoch, a));
+            }
         }
     }
 
