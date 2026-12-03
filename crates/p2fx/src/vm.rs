@@ -211,6 +211,9 @@ impl FxWorld {
             Some(Value::Array(v)) => v.iter().map(|x| x.as_obj()).collect(),
             _ => vec![],
         };
+        if let Some(Some(first)) = objs.first() {
+            tracer_from_the_gun(vm, a, *first);
+        }
         let mut defs = Vec::new();
         let mut res = Vec::new();
         let mut kept = Vec::new();
@@ -225,6 +228,7 @@ impl FxWorld {
             };
             let mut d = fx.data.clone();
             read_script_fields(vm, o, &mut d);
+            bolder_tracer(&class_of(vm, a), &mut d);
             // A script may assign another texture before the first sync (xMuzzleFlashEmitter.
             // SetEmitterTexture right after Spawn: the pistol's pistol_corona replaces the class
             // default machine_gun_corona).
@@ -629,6 +633,108 @@ fn mirror_of(d: &ParticleEmitter) -> Mirror {
 }
 
 /// Reads every field scripts are known to change from a ParticleEmitter sub-object.
+fn class_of(vm: &Vm, a: ObjId) -> String {
+    vm.classes[vm.objects[a].class].name.clone()
+}
+
+/// `P2FX_TRACERS=original` draws the bullet tracers exactly as the original does.
+fn original_tracers() -> bool {
+    static ORIGINAL: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ORIGINAL.get_or_init(|| std::env::var("P2FX_TRACERS").is_ok_and(|v| v.trim().eq_ignore_ascii_case("original")))
+}
+
+/// The bullet tracers of the original (`BulletTracer`, Options > Game > Show Tracers) are a
+/// 0.5 UU wide dim streak that lives 0.3-0.4 s: about a pixel at 800x480 and hardly ever seen.
+/// They are drawn wider (`P2FX_TRACER_WIDTH`, default 3), brighter (`P2FX_TRACER_GLOW`, default 4)
+/// and longer (`P2FX_TRACER_LIFE`, default 1.5), and with only the bright band of their texture
+/// (`Zo_Smeg.zo_falls` runs from black at one end to light at the other, so the half toward the
+/// shooter was invisible). `P2FX_TRACERS=original` keeps them as they were.
+fn bolder_tracer(class: &str, d: &mut ParticleEmitter) {
+    if !class.eq_ignore_ascii_case("BulletTracer") || original_tracers() {
+        return;
+    }
+    fn factor(name: &str, default: f32, cell: &'static std::sync::OnceLock<f32>) -> f32 {
+        *cell.get_or_init(|| std::env::var(name).ok().and_then(|s| s.trim().parse::<f32>().ok()).filter(|k| *k > 0.0).unwrap_or(default))
+    }
+    static WIDTH: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
+    static GLOW: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
+    static LIFE: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
+    let width = factor("P2FX_TRACER_WIDTH", 3.0, &WIDTH);
+    let life = factor("P2FX_TRACER_LIFE", 1.5, &LIFE);
+    // The script's values are read again whenever it writes the emitter, so this scales them
+    // afresh each time rather than compounding.
+    d.start_size_range.x.min *= width;
+    d.start_size_range.x.max *= width;
+    d.lifetime_range.min *= life;
+    d.lifetime_range.max *= life;
+    d.glow = factor("P2FX_TRACER_GLOW", 4.0, &GLOW);
+    // Rows 80..112 of the 128: eighths 5 and 6, one picked per particle.
+    d.texture_u_subdivisions = 1;
+    d.texture_v_subdivisions = 8;
+    d.use_random_subdivision = true;
+    d.subdivision_start = 5;
+    d.subdivision_end = 7;
+}
+
+/// The original starts a tracer at the shooter's eyes, so the player's own shots run straight
+/// along the view and are not seen at all. The player's tracers start at the gun instead, a little
+/// right of and ahead of the eyes (`P2FX_TRACER_GUN=0` or `P2FX_TRACERS=original`: from
+/// the eyes, as the original).
+/// Done once, before the tracer's particle exists: the actor's place and its emitter's direction
+/// and length (`BulletTracer.SetDirection`) are rewritten in the VM.
+fn tracer_from_the_gun(vm: &mut Vm, a: ObjId, emitter: ObjId) {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if original_tracers() || !*ON.get_or_init(|| std::env::var("P2FX_TRACER_GUN").map_or(true, |v| v.trim() != "0")) {
+        return;
+    }
+    if !vm.classes[vm.objects[a].class].name.eq_ignore_ascii_case("BulletTracer") {
+        return;
+    }
+    // Only the local player's shots (the tracer's Owner is the shooting pawn).
+    let pawn = vm.get_prop(a, "Owner").and_then(|v| v.as_obj());
+    let controller = pawn.and_then(|p| vm.get_prop(p, "Controller")).and_then(|v| v.as_obj());
+    if std::env::var_os("P2FX_DEBUG").is_some() {
+        eprintln!("p2fx tracer {} owner {:?} controller {:?} velocity {:?} size {:?}", vm.object_name(a), pawn.map(|p| vm.object_name(p)), controller.map(|c| vm.object_name(c)), vm.get_prop(emitter, "StartVelocityRange"), vm.get_prop(emitter, "StartSizeRange"));
+    }
+    if !controller.is_some_and(|c| vm.class_is_a(vm.objects[c].class, "PlayerController")) {
+        return;
+    }
+    // BulletTracer.SetDirection: velocity 10 * direction, length (size Y) 0.6 * distance; the
+    // actor sits halfway between the eyes and the hit.
+    const VEL_FACTOR: f32 = 10.0;
+    const SIZE_FACTOR: f32 = 0.6;
+    let Some(velocity) = rv_of(vm.get_prop(emitter, "StartVelocityRange")) else { return };
+    let Some(size) = rv_of(vm.get_prop(emitter, "StartSizeRange")) else { return };
+    let dir = Vec3::new(velocity.x.max, velocity.y.max, velocity.z.max) / VEL_FACTOR;
+    if !(0.9..1.1).contains(&dir.length()) || size.y.max <= 0.0 {
+        return;
+    }
+    let dist = size.y.max / SIZE_FACTOR;
+    let mid = Vec3::from(vm.actor_loc(a));
+    let (eye, hit) = (mid - dir * dist * 0.5, mid + dir * dist * 0.5);
+    // UE axes: X forward, Y right, Z up.
+    let right = Vec3::Z.cross(dir).normalize_or_zero();
+    let up = dir.cross(right);
+    // Far enough along that the near end is narrow on screen and starts under the weapon model.
+    let gun = eye + dir * 70.0 + right * 32.0 - up * 6.0;
+    let span = hit - gun;
+    let length = span.length();
+    if length < 40.0 {
+        return;
+    }
+    let along = span / length;
+    let place = (gun + hit) * 0.5;
+    vm.set_prop(a, "Location", Value::Vector(place.to_array()));
+    let range = |min: f32, max: f32| Value::Struct(vec![("Min".into(), Value::Float(min)), ("Max".into(), Value::Float(max))].into());
+    let vector = |v: Vec3| Value::Struct(vec![("X".into(), range(v.x, v.x)), ("Y".into(), range(v.y, v.y)), ("Z".into(), range(v.z, v.z))].into());
+    vm.set_prop(emitter, "StartVelocityRange", vector(along * VEL_FACTOR));
+    // Size Y is half the drawn length; the script's 0.6 overshoots both ends by a tenth, which
+    // here would run past the gun toward the eyes.
+    let y = (0.5 * length).min(3000.0);
+    let sized = Value::Struct(vec![("X".into(), range(size.x.min, size.x.max)), ("Y".into(), range(y, y)), ("Z".into(), range(size.z.min, size.z.max))].into());
+    vm.set_prop(emitter, "StartSizeRange", sized);
+}
+
 fn read_script_fields(vm: &Vm, o: ObjId, d: &mut ParticleEmitter) {
     // Runs for every live emitter every frame. Name lookups dominated it, so remember, per class,
     // the slot each call (in call order) resolved to. The entry also holds the name literal's
@@ -788,6 +894,7 @@ impl VmFx {
             let before = self.seen[i].clone();
             let d = &mut self.defs[i];
             read_script_fields(vm, o, d);
+            bolder_tracer(&self.class, d);
             let now = mirror_of(d);
             if now == before {
                 continue;

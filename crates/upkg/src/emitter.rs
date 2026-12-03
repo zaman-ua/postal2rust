@@ -219,6 +219,9 @@ pub struct ParticleEmitter {
     pub color_scale: Vec<ColorKey>,
     pub color_scale_repeats: f32,
     pub color_multiplier_range: RangeVector,
+    /// Not a UE2 property: the host scales the drawn colour by this (more than 1 brightens past
+    /// what the 8-bit particle colour can hold). 1 everywhere except where the host asks.
+    pub glow: f32,
     // Fading
     pub fade_out_factor: Plane,
     pub fade_out_start_time: f32,
@@ -390,6 +393,7 @@ impl ParticleEmitter {
             color_scale: vec![],
             color_scale_repeats: 0.0,
             color_multiplier_range: RangeVector::splat(1.0),
+            glow: 1.0,
             fade_out_factor: [1.0; 4],
             fade_out_start_time: 0.0,
             fade_out: false,

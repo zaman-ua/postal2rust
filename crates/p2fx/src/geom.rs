@@ -85,6 +85,12 @@ fn rgba(c: [u8; 4]) -> [f32; 4] {
     [c[0] as f32 / 255.0, c[1] as f32 / 255.0, c[2] as f32 / 255.0, c[3] as f32 / 255.0]
 }
 
+/// The particle colour with the emitter's [`ParticleEmitter::glow`] applied to RGB.
+fn lit(def: &ParticleEmitter, c: [u8; 4]) -> [f32; 4] {
+    let [r, g, b, a] = rgba(c);
+    [r * def.glow, g * def.glow, b * def.glow, a]
+}
+
 fn safe_normal(v: Vec3) -> Vec3 {
     let l = v.length_squared();
     if l < 1e-8 { Vec3::ZERO } else { v / l.sqrt() }
@@ -214,7 +220,7 @@ pub fn build_sprites(def: &ParticleEmitter, st: &EmitterState, owner: &Owner, vi
             b = rotate_angle_axis(b, ang, axis);
         }
         let (r0, r1, blend) = frames(def, p);
-        let color = rgba(p.color);
+        let color = lit(def, p.color);
         out.quad([loc - a - b, loc - a + b, loc + a - b, loc + a + b], rect_uvs(r0), rect_uvs(r1), color, blend);
     }
 }
@@ -238,7 +244,7 @@ pub fn build_strip(def: &ParticleEmitter, st: &EmitterState, owner: &Owner, view
         let along = if k + 1 < locs.len() { locs[k + 1] - here } else { here - locs[k - 1] };
         let n = if def.use_direction_as == 1 { Vec3::from(def.projection_normal) } else { here - view.location };
         let w = safe_normal(along.cross(n)) * p.size.x;
-        let color = rgba(p.color);
+        let color = lit(def, p.color);
         let v = k as f32 / (locs.len() - 1) as f32;
         let l = out.push(here - w, [0.0, v], [0.0, v], color, 0.0);
         out.push(here + w, [1.0, v], [1.0, v], color, 0.0);
@@ -263,7 +269,7 @@ pub fn build_sparks(def: &ParticleEmitter, st: &EmitterState, owner: &Owner, out
             continue;
         }
         let step = if sd.time_between_segments > 0.0 { sd.time_between_segments } else { (age / segs as f32).max(1e-3) };
-        let color = rgba(p.color);
+        let color = lit(def, p.color);
         let mut prev: Option<u32> = None;
         for k in 0..=segs {
             let t = (age - k as f32 * step).max(sd.time_before_visible.max(0.0));
@@ -331,7 +337,7 @@ pub fn build_beams(def: &ParticleEmitter, st: &EmitterState, owner: &Owner, view
         }
         pts.push(lf_pts[lf - 1]);
         let len = (end - start).length().max(1e-3);
-        let color = rgba(p.color);
+        let color = lit(def, p.color);
         let mut prev: Option<u32> = None;
         let mut dist = 0.0;
         for k in 0..pts.len() {
@@ -380,7 +386,7 @@ pub fn build_mesh_section(def: &ParticleEmitter, st: &EmitterState, owner: &Owne
             continue;
         }
         let (loc, rot, scale) = mesh_particle_transform(def, p, owner);
-        let color = if use_color { rgba(p.color) } else { [1.0; 4] };
+        let color = if use_color { lit(def, p.color) } else { [1.0; 4] };
         let base = out.positions.len() as u32;
         // Only the vertices this section uses are emitted (remapped).
         let mut remap = std::collections::HashMap::new();
