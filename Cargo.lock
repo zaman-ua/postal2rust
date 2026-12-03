@@ -1379,6 +1379,7 @@ version = "0.1.0"
 dependencies = [
  "foldhash",
  "glam",
+ "libloading",
  "mimalloc",
  "p2anim",
  "p2canvas",
