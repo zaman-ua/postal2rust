@@ -22,6 +22,9 @@ pub struct PackageIndex {
     pub imports: Vec<TableEntry>,
     /// (class raw ref, outer raw ref, object name index) per export. `class` is a raw ObjRef here.
     pub exports: Vec<(i32, i32, usize)>,
+    /// Lowercased object name -> its exports in table order, built at the first [`PackageIndex::find`]
+    /// (a level or a save load resolves thousands of imports; a scan per import was a third of it).
+    by_name: std::sync::OnceLock<HashMap<String, Vec<u32>, foldhash::fast::FixedState>>,
 }
 
 fn read_window(f: &mut File, offset: u64, len: usize) -> Option<Vec<u8>> {
@@ -93,7 +96,7 @@ impl PackageIndex {
             }
             Ok((class, outer, name))
         })?;
-        Some(Self { names, imports, exports })
+        Some(Self { names, imports, exports, by_name: Default::default() })
     }
 
     fn name(&self, i: usize) -> &str {
@@ -108,12 +111,23 @@ impl PackageIndex {
         }
     }
 
-    /// Finds an export by leaf name and outer group chain (innermost first), optionally by class.
-    pub fn find(&self, leaf: &str, groups: &[String], class: Option<&str>) -> Option<usize> {
-        'next: for (i, &(cls, outer, name)) in self.exports.iter().enumerate() {
-            if !self.name(name).eq_ignore_ascii_case(leaf) {
-                continue;
+    fn named(&self, leaf: &str) -> &[u32] {
+        let by_name = self.by_name.get_or_init(|| {
+            let mut m: HashMap<String, Vec<u32>, foldhash::fast::FixedState> = Default::default();
+            for (i, &(_, _, name)) in self.exports.iter().enumerate() {
+                m.entry(self.name(name).to_ascii_lowercase()).or_default().push(i as u32);
             }
+            m
+        });
+        by_name.get(&leaf.to_ascii_lowercase()).map_or(&[], Vec::as_slice)
+    }
+
+    /// Finds an export by leaf name and outer group chain (innermost first), optionally by class.
+    /// The first in table order wins.
+    pub fn find(&self, leaf: &str, groups: &[String], class: Option<&str>) -> Option<usize> {
+        'next: for &i in self.named(leaf) {
+            let i = i as usize;
+            let (cls, outer, _) = self.exports[i];
             if let Some(c) = class {
                 let cn = if cls == 0 { "Class" } else { self.ref_name(cls) };
                 if !cn.eq_ignore_ascii_case(c) {
