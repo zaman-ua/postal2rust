@@ -11,3 +11,5 @@ out_*.diff
 out_*.png 
 .idea/*
 target-prof/
+CLAUDE.md
+sol.md

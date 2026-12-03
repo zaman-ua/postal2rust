@@ -1,6 +1,6 @@
 #!/bin/bash
 # Everything to check on the board in one go, after it is switched on again.
-#   tools/board-evening.sh <dir with p2g-plain p2g-pgo tick_bench-arm* hud_bench-arm*>   (built by the PC, see docs/PERFORMANCE.md)
+#   tools/board-evening.sh <dir with p2g-plain p2g-pgo tick_bench-arm* hud_bench-arm*>   (built by the PC)
 # 1. copies the binaries, 2. PGO A/B of the headless benches, 3. A/B of the draw-call reductions on four views with the
 # plain build, 4. the PGO build with everything on, 5. screenshots of the +180 view (scp'ed back to ./board-shots).
 # Nothing here replaces ~/games/postal2rust/Postal2Rust: install the winner by hand (keep Postal2Rust.prev).
