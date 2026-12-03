@@ -4245,6 +4245,7 @@ name = "p2input"
 version = "0.1.0"
 dependencies = [
  "bevy",
+ "winit",
 ]
 
 [[package]]

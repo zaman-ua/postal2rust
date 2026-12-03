@@ -7,8 +7,11 @@ version.workspace = true
 
 [dependencies]
 bevy = { version = "0.19", optional = true }
+winit = { version = "0.30", default-features = false, features = ["rwh_06", "x11"], optional = true }
 
 [features]
 default = []
 # Bevy keyboard/mouse/gamepad -> EInputKey mapping.
 bevy = ["dep:bevy"]
+# winit keyboard/mouse -> EInputKey mapping (the native frontend).
+winit = ["dep:winit"]

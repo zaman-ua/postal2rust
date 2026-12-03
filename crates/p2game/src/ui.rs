@@ -9,7 +9,7 @@
 //! While a menu or screen wants the mouse, the OS cursor drives the UWindow cursor and
 //! [`UiInput::captured`] is set so the fly camera stays still.
 
-use p2game::frontend::{FrameInput, Frontend, eye_position};
+use p2game::frontend::{draw_scene_titles, player_camera, third_person, FrameInput, Frontend};
 use crate::window::Sim;
 use bevy::input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll};
 use bevy::prelude::*;
@@ -59,43 +59,6 @@ pub(crate) fn install(app: &mut App, sim: &mut Sim, game_root: &std::path::Path)
     app.add_plugins(CanvasPlugin { lib, clear: None, bevy_flush: !crate::gles::hud_direct() }).insert_non_send(UiState { front, smoke, shots: Vec::new() });
 }
 
-/// Whole wheel notches to deliver this frame. High-resolution wheels (and touchpads) report many small fractions per
-/// notch; every one of them used to count as a full step, so a light roll ran the weapon selector from end to end.
-/// Fractions now add up across frames, and only whole notches go out (reversing direction drops the remainder).
-fn wheel_steps(scroll: &AccumulatedMouseScroll) -> f32 {
-    thread_local! {
-        static ACC: std::cell::Cell<f32> = const { std::cell::Cell::new(0.0) };
-    }
-    // Pixel deltas (smooth scrolling): about 20 px to a notch.
-    let lines = match scroll.unit {
-        bevy::input::mouse::MouseScrollUnit::Line => scroll.delta.y,
-        bevy::input::mouse::MouseScrollUnit::Pixel => scroll.delta.y / 20.0,
-    };
-    if lines != 0.0 {
-        // What the wheel really sends (a high-resolution wheel or a touchpad sends many small values per notch): the first events of a run
-        // go to the log, to tell a jumpy selector from a jumpy device (`P2GAME_WHEEL_LOG=0` silences it).
-        thread_local! {
-            static LOGGED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
-        }
-        LOGGED.with(|n| {
-            if n.get() < 200 && std::env::var("P2GAME_WHEEL_LOG").map_or(true, |v| v != "0") {
-                n.set(n.get() + 1);
-                println!("wheel: {:?} {:.3} (raw y {:.3})", scroll.unit, lines, scroll.delta.y);
-            }
-        });
-    }
-    ACC.with(|a| {
-        let mut acc = a.get();
-        if lines != 0.0 && acc * lines < 0.0 {
-            acc = 0.0;
-        }
-        acc += lines;
-        let whole = acc.trunc();
-        a.set(acc - whole);
-        whole
-    })
-}
-
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn ui_frame(
     mut sim: NonSendMut<Sim>,
@@ -107,6 +70,7 @@ pub(crate) fn ui_frame(
     mouse: Res<ButtonInput<MouseButton>>,
     motion: Res<AccumulatedMouseMotion>,
     scroll: Res<AccumulatedMouseScroll>,
+    mut wheel: Local<p2input::raw::Wheel>,
     mut windows: Query<&mut Window, With<bevy::window::PrimaryWindow>>,
     mut commands: Commands,
     mut exit: MessageWriter<AppExit>,
@@ -115,9 +79,11 @@ pub(crate) fn ui_frame(
     let _t = crate::window::SysTimer::new("ui_frame");
     let (w, h) = (win.physical_width().max(1) as i32, win.physical_height().max(1) as i32);
     let dt = time.delta_secs().clamp(0.0, 0.2);
-    let mut events = p2input::bevy_map::collect_events(&keys, &mouse, motion.delta, wheel_steps(&scroll), &[]);
+    let pixels = scroll.unit == bevy::input::mouse::MouseScrollUnit::Pixel;
+    let lines = if pixels { scroll.delta.y / p2input::raw::PIXELS_PER_NOTCH } else { scroll.delta.y };
+    let mut events = p2input::bevy_map::collect_events(&keys, &mouse, motion.delta, wheel.add(lines, pixels), &[]);
     let shift = keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight);
-    let mut typed: Vec<char> = keys.get_just_pressed().filter_map(|k| keycode_char(*k, shift)).collect();
+    let mut typed: Vec<char> = keys.get_just_pressed().filter_map(|k| p2input::bevy_map::char_from_keycode(*k, shift)).collect();
     let mut mouse_pos = win.cursor_position().map(|p| (p.x, p.y));
     // Scripted test runs (P2GAME_EXEC/HOLD) ignore the OS keyboard and mouse: whatever window
     // has focus on the desktop would otherwise move, fire or even suicide the player. (P2GAME_REAL
@@ -214,72 +180,14 @@ thread_local! {
     static LAST_MAP: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
     static DONE_FRAMES: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
-/// In game, the 3D camera views from the player (`PlayerCalcView`: the pawn's eye at the
-/// controller's rotation), so script-driven movement and look are what the player sees.
+/// In game, the 3D camera views from the player ([`player_camera`]), so script-driven movement and
+/// look are what the player sees.
 pub(crate) fn follow_player(mut sim: NonSendMut<Sim>, ui: Res<UiInput>, mut cams: Query<&mut Transform, With<crate::window::FlyCam>>) {
-    if !ui.game_look && !ui.player_view {
-        return;
-    }
     let Some(pc) = sim.game.player_controller else { return };
-    // Third-person views (death/suicide cameras, other view targets): the engine asks the
-    // controller's `PlayerCalcView` for the camera every frame, so do the same.
-    if let Some((loc, r)) = script_view(&mut sim.game.world.vm, pc) {
-        let Ok(mut tf) = cams.single_mut() else { return };
-        tf.translation = p2view::scene::to_bevy(loc);
-        tf.look_to(unreal_forward(r), Vec3::Y);
-        return;
-    }
-    if !ui.game_look {
-        return;
-    }
-    let vm = &sim.game.world.vm;
-    let Some(pawn) = vm.get_prop(pc, "Pawn").and_then(|v| v.as_obj()) else { return };
-    if vm.objects[pawn].deleted {
-        return;
-    }
-    let l = vm.get_prop(pawn, "Location").map(|v| v.as_vec()).unwrap_or_default();
-    let eye = vm.get_prop(pawn, "EyeHeight").or_else(|| vm.get_prop(pawn, "BaseEyeHeight")).map(|v| v.as_float()).unwrap_or(0.0);
-    let r = vm.get_prop(pc, "Rotation").map(|v| v.as_rot()).unwrap_or_default();
+    let Some((eye, rot)) = player_camera(&mut sim.game.world.vm, pc, ui.game_look, ui.player_view) else { return };
     let Ok(mut tf) = cams.single_mut() else { return };
-    let (r, e3) = p2game::frontend::apply_view_shake(vm, pc, r, eye_position(vm, pawn, l, eye));
-    if std::env::var_os("P2GAME_VIEW_TRACE").is_some() {
-        println!("VIEW eye {:.1} {:.1} {:.1} eyeheight {eye:.1} walkbob {:?} crouch {:?}/{:?}", e3[0], e3[1], e3[2], vm.get_prop(pawn, "WalkBob").map(|v| v.as_vec()), vm.get_prop(pawn, "bWantsToCrouch").map(|v| v.as_bool()), vm.get_prop(pawn, "bIsCrouched").map(|v| v.as_bool()));
-    }
-    tf.translation = p2view::scene::to_bevy(e3);
-    tf.look_to(unreal_forward(r), Vec3::Y);
-}
-
-/// Unreal yaw turns from +X towards +Y; pitch up is positive. In Bevy space (Y up, Unreal Y
-/// -> Bevy Z) the forward vector is (cos p cos y, sin p, cos p sin y).
-fn unreal_forward(r: [i32; 3]) -> Vec3 {
-    const U: f32 = std::f32::consts::TAU / 65536.0;
-    let (yaw, pitch) = (r[1] as f32 * U, ((r[0] as i16) as f32) * U);
-    Vec3::new(pitch.cos() * yaw.cos(), pitch.sin(), pitch.cos() * yaw.sin())
-}
-
-/// True when the player is not looking through their own pawn's eyes (`bBehindView`, or a view
-/// target other than the pawn).
-pub(crate) fn third_person(vm: &uscript::vm::Vm, pc: ObjId) -> bool {
-    let pawn = vm.get_prop(pc, "Pawn").and_then(|v| v.as_obj());
-    let vt = vm.get_prop(pc, "ViewTarget").and_then(|v| v.as_obj());
-    let behind = vm.get_prop(pc, "bBehindView").is_some_and(|v| v.as_bool());
-    behind || (vt.is_some() && vt != pawn && vt != Some(pc))
-}
-
-/// The camera from script `PlayerCalcView` when the view is third person, else None.
-fn script_view(vm: &mut uscript::vm::Vm, pc: ObjId) -> Option<([f32; 3], [i32; 3])> {
-    if vm.objects[pc].deleted || !third_person(vm, pc) {
-        return None;
-    }
-    let args = vec![uscript::vm::Value::Object(None), uscript::vm::Value::Vector([0.0; 3]), uscript::vm::Value::Rotator([0; 3])];
-    match vm.call_event_out(pc, "PlayerCalcView", args) {
-        Ok(Some((_, out))) => Some((out.get(1)?.as_vec(), out.get(2)?.as_rot())),
-        Ok(None) => None,
-        Err(e) => {
-            vm.record_error("PlayerCalcView", &e);
-            None
-        }
-    }
+    tf.translation = p2view::scene::to_bevy(eye);
+    tf.look_to(Vec3::from(p2game::frontend::view_forward(rot)), Vec3::Y);
 }
 
 /// In first person the player's own body parts (head, glasses, body: separate attached actors in
@@ -323,67 +231,4 @@ pub(crate) fn hide_own_body(sim: NonSend<Sim>, ui: Res<UiInput>, rigs: Query<&cr
             }
         }
     }
-}
-
-
-/// Draws the running scene's `CameraTitle`s: the material centred at (`x`,`y`) of the screen,
-/// `size_factor` of the screen width wide (aspect kept), in its render style with the title's
-/// colour and alpha.
-fn draw_scene_titles(w: i32, h: i32) {
-    let Some(view) = p2game::cinema::cinema().and_then(|c| c.view.borrow().clone()) else { return };
-    if view.titles.is_empty() {
-        return;
-    }
-    natives::with_context(|ctx| {
-        for (t, alpha) in &view.titles {
-            let Some(mat) = ctx.object(&t.material) else { continue };
-            let (mw, mh) = p2canvas::canvas::MaterialSizer::material_size(&*ctx.db, &mat);
-            if mw <= 0 || mh <= 0 {
-                continue;
-            }
-            let dw = w as f32 * t.size_factor;
-            let dh = dw * mh as f32 / mw as f32;
-            let a = (alpha.clamp(0.0, 1.0) * t.color[3] as f32) as u8;
-            let cv = &mut ctx.canvas;
-            let (style, color) = (cv.style, cv.draw_color);
-            cv.style = t.style;
-            cv.draw_color = p2canvas::canvas::Rgba([t.color[0], t.color[1], t.color[2], a]);
-            cv.set_pos(w as f32 * t.x - dw / 2.0, h as f32 * t.y - dh / 2.0);
-            let db = ctx.db.clone();
-            ctx.canvas.draw_tile(&*db, Some(&mat), dw, dh, 0.0, 0.0, mw as f32, mh as f32);
-            ctx.canvas.style = style;
-            ctx.canvas.draw_color = color;
-        }
-    });
-}
-
-/// Printable character for a key press (US layout), for `KeyType`.
-fn keycode_char(k: KeyCode, shift: bool) -> Option<char> {
-    let c = match k {
-        KeyCode::Space => ' ',
-        KeyCode::Digit0 => if shift { ')' } else { '0' },
-        KeyCode::Digit1 => if shift { '!' } else { '1' },
-        KeyCode::Digit2 => if shift { '@' } else { '2' },
-        KeyCode::Digit3 => if shift { '#' } else { '3' },
-        KeyCode::Digit4 => if shift { '$' } else { '4' },
-        KeyCode::Digit5 => if shift { '%' } else { '5' },
-        KeyCode::Digit6 => if shift { '^' } else { '6' },
-        KeyCode::Digit7 => if shift { '&' } else { '7' },
-        KeyCode::Digit8 => if shift { '*' } else { '8' },
-        KeyCode::Digit9 => if shift { '(' } else { '9' },
-        KeyCode::Minus => if shift { '_' } else { '-' },
-        KeyCode::Equal => if shift { '+' } else { '=' },
-        KeyCode::Period => if shift { '>' } else { '.' },
-        KeyCode::Comma => if shift { '<' } else { ',' },
-        KeyCode::Slash => if shift { '?' } else { '/' },
-        KeyCode::Semicolon => if shift { ':' } else { ';' },
-        KeyCode::Quote => if shift { '"' } else { '\'' },
-        _ => {
-            let name = format!("{k:?}");
-            let l = name.strip_prefix("Key")?;
-            let ch = l.chars().next().filter(|_| l.len() == 1)?;
-            if shift { ch.to_ascii_uppercase() } else { ch.to_ascii_lowercase() }
-        }
-    };
-    Some(c)
 }

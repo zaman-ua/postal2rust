@@ -115,6 +115,99 @@ fn level_hook(host: &GameHost, _vm: &mut Vm) {
     }
 }
 
+/// Where the 3D camera views from when it follows the player (Unreal units and angles): the
+/// pawn's eye at the controller's rotation with view shake, or what script's `PlayerCalcView` says
+/// for third-person views. None: the camera stays where it is.
+pub fn player_camera(vm: &mut Vm, pc: ObjId, game_look: bool, player_view: bool) -> Option<([f32; 3], [i32; 3])> {
+    if !game_look && !player_view {
+        return None;
+    }
+    // Third-person views (death/suicide cameras, other view targets): the engine asks the
+    // controller's `PlayerCalcView` for the camera every frame, so do the same.
+    if let Some(view) = script_view(vm, pc) {
+        return Some(view);
+    }
+    if !game_look {
+        return None;
+    }
+    let pawn = vm.get_prop(pc, "Pawn").and_then(|v| v.as_obj())?;
+    if vm.objects[pawn].deleted {
+        return None;
+    }
+    let l = vm.get_prop(pawn, "Location").map(|v| v.as_vec()).unwrap_or_default();
+    let eye = vm.get_prop(pawn, "EyeHeight").or_else(|| vm.get_prop(pawn, "BaseEyeHeight")).map(|v| v.as_float()).unwrap_or(0.0);
+    let r = vm.get_prop(pc, "Rotation").map(|v| v.as_rot()).unwrap_or_default();
+    let (r, e3) = apply_view_shake(vm, pc, r, eye_position(vm, pawn, l, eye));
+    if std::env::var_os("P2GAME_VIEW_TRACE").is_some() {
+        println!("VIEW eye {:.1} {:.1} {:.1} eyeheight {eye:.1} walkbob {:?} crouch {:?}/{:?}", e3[0], e3[1], e3[2], vm.get_prop(pawn, "WalkBob").map(|v| v.as_vec()), vm.get_prop(pawn, "bWantsToCrouch").map(|v| v.as_bool()), vm.get_prop(pawn, "bIsCrouched").map(|v| v.as_bool()));
+    }
+    Some((e3, r))
+}
+
+/// The view direction of a rotation in render space (Y up, Unreal Y -> render Z): Unreal yaw
+/// turns from +X towards +Y, pitch up is positive.
+pub fn view_forward(r: [i32; 3]) -> [f32; 3] {
+    const U: f32 = std::f32::consts::TAU / 65536.0;
+    let (yaw, pitch) = (r[1] as f32 * U, ((r[0] as i16) as f32) * U);
+    [pitch.cos() * yaw.cos(), pitch.sin(), pitch.cos() * yaw.sin()]
+}
+
+/// True when the player is not looking through their own pawn's eyes (`bBehindView`, or a view
+/// target other than the pawn).
+pub fn third_person(vm: &uscript::vm::Vm, pc: ObjId) -> bool {
+    let pawn = vm.get_prop(pc, "Pawn").and_then(|v| v.as_obj());
+    let vt = vm.get_prop(pc, "ViewTarget").and_then(|v| v.as_obj());
+    let behind = vm.get_prop(pc, "bBehindView").is_some_and(|v| v.as_bool());
+    behind || (vt.is_some() && vt != pawn && vt != Some(pc))
+}
+
+/// The camera from script `PlayerCalcView` when the view is third person, else None.
+fn script_view(vm: &mut uscript::vm::Vm, pc: ObjId) -> Option<([f32; 3], [i32; 3])> {
+    if vm.objects[pc].deleted || !third_person(vm, pc) {
+        return None;
+    }
+    let args = vec![uscript::vm::Value::Object(None), uscript::vm::Value::Vector([0.0; 3]), uscript::vm::Value::Rotator([0; 3])];
+    match vm.call_event_out(pc, "PlayerCalcView", args) {
+        Ok(Some((_, out))) => Some((out.get(1)?.as_vec(), out.get(2)?.as_rot())),
+        Ok(None) => None,
+        Err(e) => {
+            vm.record_error("PlayerCalcView", &e);
+            None
+        }
+    }
+}
+
+/// Draws the running scene's `CameraTitle`s: the material centred at (`x`,`y`) of the screen,
+/// `size_factor` of the screen width wide (aspect kept), in its render style with the title's
+/// colour and alpha.
+pub fn draw_scene_titles(w: i32, h: i32) {
+    let Some(view) = crate::cinema::cinema().and_then(|c| c.view.borrow().clone()) else { return };
+    if view.titles.is_empty() {
+        return;
+    }
+    natives::with_context(|ctx| {
+        for (t, alpha) in &view.titles {
+            let Some(mat) = ctx.object(&t.material) else { continue };
+            let (mw, mh) = p2canvas::canvas::MaterialSizer::material_size(&*ctx.db, &mat);
+            if mw <= 0 || mh <= 0 {
+                continue;
+            }
+            let dw = w as f32 * t.size_factor;
+            let dh = dw * mh as f32 / mw as f32;
+            let a = (alpha.clamp(0.0, 1.0) * t.color[3] as f32) as u8;
+            let cv = &mut ctx.canvas;
+            let (style, color) = (cv.style, cv.draw_color);
+            cv.style = t.style;
+            cv.draw_color = p2canvas::canvas::Rgba([t.color[0], t.color[1], t.color[2], a]);
+            cv.set_pos(w as f32 * t.x - dw / 2.0, h as f32 * t.y - dh / 2.0);
+            let db = ctx.db.clone();
+            ctx.canvas.draw_tile(&*db, Some(&mat), dw, dh, 0.0, 0.0, mw as f32, mh as f32);
+            ctx.canvas.style = style;
+            ctx.canvas.draw_color = color;
+        }
+    });
+}
+
 /// One frame of input for [`Frontend::frame`].
 pub struct FrameInput<'a> {
     pub events: &'a [InputEvent],

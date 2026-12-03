@@ -470,7 +470,7 @@ fn static_mesh_path(vm: &Vm, a: ObjId, player: Option<ObjId>) -> Option<&str> {
     // would otherwise float in front of the camera (FIDELITY #46). The behind view shows them.
     if let Some(p) = player {
         let pawn = vm.field(p, prop!("Pawn")).and_then(|v| v.as_obj());
-        if pawn.is_some_and(|pw| based_on(vm, a, pw)) && !crate::ui::third_person(vm, p) {
+        if pawn.is_some_and(|pw| based_on(vm, a, pw)) && !p2game::frontend::third_person(vm, p) {
             return None;
         }
     }
