@@ -21,6 +21,13 @@
 use crate::bindings::Bindings;
 use crate::keys::{Action, Key};
 
+/// Scale of joystick axes per second of stick (`P2GAME_PAD_SPEED`): with POSTAL 2's bindings
+/// (`JoyU=AXIS aBaseX SPEEDBASE=5.00`) the default 11 turns about 190 degrees a second at full stick.
+fn pad_rate() -> f32 {
+    static RATE: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
+    *RATE.get_or_init(|| std::env::var("P2GAME_PAD_SPEED").ok().and_then(|s| s.trim().parse().ok()).filter(|v: &f32| *v > 0.0).unwrap_or(11.0))
+}
+
 /// Where input lands: the PlayerController's `input` variables and its exec functions.
 pub trait InputTarget {
     /// Pointer-free access to an `input byte` variable (`bFire`, `bXAxis`, ...). None = unknown name.
@@ -39,6 +46,8 @@ pub struct Input {
     down: [bool; 256],
     action: Action,
     delta: f32,
+    /// The last frame's length, for joystick axes.
+    frame_dt: f32,
     /// Names of every `input float` touched this frame (for the end-of-frame scale).
     touched_axes: Vec<String>,
     /// Exclusive menu mode (`MENUEXCLUSIVEMODE 1`): only the menu-navigation buttons pass.
@@ -50,7 +59,7 @@ pub struct Input {
 
 impl Input {
     pub fn new(bindings: Bindings) -> Self {
-        Self { bindings, down: [false; 256], action: Action::None, delta: 0.0, touched_axes: Vec::new(), menu_exclusive: false, changed_bindings: Vec::new() }
+        Self { bindings, down: [false; 256], action: Action::None, delta: 0.0, frame_dt: 1.0 / 60.0, touched_axes: Vec::new(), menu_exclusive: false, changed_bindings: Vec::new() }
     }
 
     pub fn is_down(&self, key: Key) -> bool {
@@ -108,6 +117,9 @@ impl Input {
 
     /// Per-frame: `IST_Hold` for every held key, then axis scaling (`ReadInput`). `dt` in seconds.
     pub fn finish_frame(&mut self, target: &mut dyn InputTarget, dt: f32) {
+        if dt > 0.0 {
+            self.frame_dt = dt.min(0.1);
+        }
         for k in self.held_keys() {
             if !k.is_axis() {
                 self.process(target, k, Action::Hold, dt);
@@ -231,12 +243,16 @@ impl Input {
                         Action::Hold => delta * speed * invert,
                         _ => 0.0,
                     }
-                } else if speed.abs() > dead {
-                    let norm = if speed > 0.0 { (speed - dead) / (1.0 - dead) } else { -((-speed - dead) / (1.0 - dead)) };
-                    let d = if delta != 0.0 { delta } else { 1.0 / 60.0 };
-                    speed_base * d * 60.0 * norm * invert
                 } else {
-                    0.0
+                    // Joystick axis (`SpeedBase`): the event's delta is the stick position, -1..1,
+                    // sent every frame the stick is off centre.
+                    let stick = if self.action == Action::Axis { delta } else { speed };
+                    if stick.abs() > dead {
+                        let norm = stick.signum() * (stick.abs() - dead) / (1.0 - dead);
+                        speed_base * self.frame_dt * pad_rate() * norm * invert
+                    } else {
+                        0.0
+                    }
                 };
                 if add != 0.0 {
                     target.set_input_float(var, cur + add);

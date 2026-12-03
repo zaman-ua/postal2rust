@@ -102,11 +102,59 @@ pub struct Done {
 
 /// The window-system objects, made on the main thread and handed to whichever thread draws.
 pub struct Surfaces {
-    pub display: Display,
-    pub context: NotCurrentContext,
-    pub surface: Surface<WindowSurface>,
+    target: Made,
     pub size: (u32, u32),
     pub vsync: bool,
+}
+
+enum Made {
+    Egl { display: Display, context: NotCurrentContext, surface: Surface<WindowSurface> },
+    Foreign(Box<dyn ForeignGl>),
+}
+
+/// A GL ES 3 context and window surface made by someone else (SDL on a bare KMS display), drawn
+/// through by the render thread.
+pub trait ForeignGl: Send {
+    /// Makes the context current on the calling thread.
+    fn make_current(&self) -> Result<(), String>;
+    fn proc_address(&self, name: &std::ffi::CStr) -> *const std::ffi::c_void;
+    fn swap(&self);
+    fn set_vsync(&self, on: bool);
+}
+
+impl Surfaces {
+    /// Surfaces of a context made outside glutin.
+    pub fn foreign(gl: Box<dyn ForeignGl>, size: (u32, u32), vsync: bool) -> Surfaces {
+        Surfaces { target: Made::Foreign(gl), size, vsync }
+    }
+}
+
+/// The current context, whoever made it.
+enum Target {
+    Egl { display: Display, context: PossiblyCurrentContext, surface: Surface<WindowSurface> },
+    Foreign(Box<dyn ForeignGl>),
+}
+
+impl Target {
+    fn proc_address(&self, name: &std::ffi::CStr) -> *const std::ffi::c_void {
+        match self {
+            Target::Egl { display, .. } => display.get_proc_address(name),
+            Target::Foreign(gl) => gl.proc_address(name),
+        }
+    }
+    fn resize(&self, size: (u32, u32)) {
+        if let Target::Egl { context, surface, .. } = self {
+            surface.resize(context, NonZeroU32::new(size.0.max(1)).unwrap(), NonZeroU32::new(size.1.max(1)).unwrap());
+        }
+    }
+    fn swap(&self) {
+        match self {
+            Target::Egl { context, surface, .. } => {
+                let _ = surface.swap_buffers(context);
+            }
+            Target::Foreign(gl) => gl.swap(),
+        }
+    }
 }
 
 /// Makes an OpenGL ES 3.0 context and window surface on a native window.
@@ -139,7 +187,7 @@ pub unsafe fn surfaces(window: &(impl HasWindowHandle + HasDisplayHandle), size:
     let context = unsafe { display.create_context(&config, &cattrs) }.map_err(|e| format!("GLES 3.0 context: {e}"))?;
     let sattrs = SurfaceAttributesBuilder::<WindowSurface>::new().build(raw_window, NonZeroU32::new(size.0.max(1)).unwrap(), NonZeroU32::new(size.1.max(1)).unwrap());
     let surface = unsafe { display.create_window_surface(&config, &sattrs) }.map_err(|e| format!("surface: {e}"))?;
-    Ok(Surfaces { display, context, surface, size, vsync })
+    Ok(Surfaces { target: Made::Egl { display, context, surface }, size, vsync })
 }
 
 /// A [`Link`] on its own render thread unless `P2GAME_GLES_THREAD=0` or there is a single core.
@@ -151,9 +199,7 @@ pub fn link_from_env(surfaces: Surfaces) -> Result<Link, String> {
 
 pub struct Backend {
     gl: glow::Context,
-    ctx: PossiblyCurrentContext,
-    surface: Surface<WindowSurface>,
-    display: Display,
+    target: Target,
     /// The current level's static world.
     renderer: Option<Renderer>,
     /// Everything else, and the cache of GPU meshes and textures.
@@ -249,22 +295,32 @@ impl Phases {
     }
 }
 
-fn load_gl(display: &Display) -> glow::Context {
-    // SAFETY: the loader resolves symbols of the current context's display.
-    unsafe { glow::Context::from_loader_function_cstr(|s| display.get_proc_address(s)) }
+fn load_gl(target: &Target) -> glow::Context {
+    // SAFETY: the loader resolves symbols of the current context.
+    unsafe { glow::Context::from_loader_function_cstr(|s| target.proc_address(s)) }
 }
 
 impl Backend {
     /// Makes the context current on the calling thread, where it stays.
     fn new(s: Surfaces) -> Result<Backend, String> {
-        let ctx = s.context.make_current(&s.surface).map_err(|e| e.to_string())?;
-        let swap = if s.vsync { SwapInterval::Wait(NonZeroU32::new(1).unwrap()) } else { SwapInterval::DontWait };
-        if let Err(e) = s.surface.set_swap_interval(&ctx, swap) {
-            eprintln!("gles: swap interval: {e}");
-        }
-        let gl = load_gl(&s.display);
+        let target = match s.target {
+            Made::Egl { display, context, surface } => {
+                let context = context.make_current(&surface).map_err(|e| e.to_string())?;
+                let swap = if s.vsync { SwapInterval::Wait(NonZeroU32::new(1).unwrap()) } else { SwapInterval::DontWait };
+                if let Err(e) = surface.set_swap_interval(&context, swap) {
+                    eprintln!("gles: swap interval: {e}");
+                }
+                Target::Egl { display, context, surface }
+            }
+            Made::Foreign(gl) => {
+                gl.make_current()?;
+                gl.set_vsync(s.vsync);
+                Target::Foreign(gl)
+            }
+        };
+        let gl = load_gl(&target);
         let dynamic = Dynamic::new(&gl);
-        Ok(Backend { gl, ctx, surface: s.surface, display: s.display, renderer: None, dynamic, scaled: ScaledTarget::from_env(), size: s.size, skip: std::env::var("P2GAME_GLES_SKIP").unwrap_or_default().split(',').map(str::to_string).filter(|x| !x.is_empty()).collect(), census: std::env::var_os("P2GAME_GLES_CENSUS").map(|_| Census::new()), phases: std::env::var_os("P2GAME_GLES_PHASES").map(|_| Phases::new()), adapt: Default::default(), verified: (0, 0) })
+        Ok(Backend { gl, target, renderer: None, dynamic, scaled: ScaledTarget::from_env(), size: s.size, skip: std::env::var("P2GAME_GLES_SKIP").unwrap_or_default().split(',').map(str::to_string).filter(|x| !x.is_empty()).collect(), census: std::env::var_os("P2GAME_GLES_CENSUS").map(|_| Census::new()), phases: std::env::var_os("P2GAME_GLES_PHASES").map(|_| Phases::new()), adapt: Default::default(), verified: (0, 0) })
     }
 
     fn execute(&mut self, cmd: Cmd) -> Option<Done> {
@@ -291,7 +347,7 @@ impl Backend {
 
     /// Bakes a level's static geometry into GL buffers (replaces the previous level's).
     fn load_world(&mut self, data: &SceneData, skip_exports: HashSet<usize>) {
-        let dre = self.display.get_proc_address(c"glDrawRangeElements");
+        let dre = self.target.proc_address(c"glDrawRangeElements");
         if !dre.is_null() {
             let _ = crate::renderer::DRAW_RANGE_ELEMENTS.set(dre as usize);
         }
@@ -299,7 +355,7 @@ impl Backend {
         let t = Instant::now();
         let opts = Options { chunk: 48.0, fog: None, no_cull: false, skip_exports };
         // The renderer owns its own function table for the same context.
-        let mut r = Renderer::new(load_gl(&self.display), data, &opts);
+        let mut r = Renderer::new(load_gl(&self.target), data, &opts);
         // The bridge clears per camera.
         r.clear = false;
         self.renderer = Some(r);
@@ -309,7 +365,7 @@ impl Backend {
     fn present(&mut self, mut frame: Frame) -> Done {
         let start = Instant::now();
         if self.size != frame.size {
-            self.surface.resize(&self.ctx, NonZeroU32::new(frame.size.0).unwrap(), NonZeroU32::new(frame.size.1).unwrap());
+            self.target.resize(frame.size);
             self.size = frame.size;
         }
         if self.skip.iter().any(|x| x == "hud") {
@@ -333,7 +389,7 @@ impl Backend {
         self.finish_phase(4, t, 0, 0);
         let capture = frame.capture.then(|| self.read_frame());
         let t = Instant::now();
-        let _ = self.surface.swap_buffers(&self.ctx);
+        self.target.swap();
         if let Some(p) = &mut self.phases {
             p.add(5, t.elapsed().as_secs_f64() * 1000.0, 0, 0);
             p.frame_done();

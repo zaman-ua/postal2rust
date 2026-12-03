@@ -17,6 +17,8 @@
 pub mod bindings;
 pub mod input;
 pub mod keys;
+#[cfg(target_os = "linux")]
+pub mod pad;
 #[cfg(feature = "winit")]
 mod keytable;
 pub mod raw;

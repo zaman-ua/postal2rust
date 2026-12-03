@@ -1,7 +1,6 @@
 //! The window and its frame loop.
 
 use super::characters::Characters;
-use super::display;
 use super::fx::Effects;
 use super::input::Input;
 use super::props::PropScene;
@@ -25,16 +24,25 @@ use p2canvas::canvas::Canvas;
 use p2canvas::natives;
 use p2game::boot::Game;
 use p2game::frontend::{draw_scene_titles, player_camera, FrameInput, Frontend};
-use p2gles::bridge::{self, CameraFrame, Cmd, Done, Frame, Link, View};
+use p2gles::bridge::{self, CameraFrame, Cmd, Done, Frame, Link, Surfaces, View};
 use p2gles::dynamic::Env;
 use p2scene::scene::to_render;
 use std::path::PathBuf;
 use std::time::Instant;
-use winit::application::ApplicationHandler;
-use winit::dpi::PhysicalSize;
-use winit::event::{DeviceEvent, DeviceId, WindowEvent};
-use winit::event_loop::ActiveEventLoop;
-use winit::window::{CursorGrabMode, Window, WindowId};
+
+/// What the frame loop needs of the window system (winit on X11, SDL on a bare KMS display).
+pub(super) trait Shell {
+    /// Drawable size in pixels.
+    fn size(&self) -> (u32, u32);
+    /// Gives the window the video settings now wanted.
+    fn apply_video(&self);
+    fn warp_cursor(&self, x: f32, y: f32);
+    /// Locks and hides the cursor for first-person look, or lets it go.
+    fn grab(&self, on: bool);
+    fn focused(&self) -> bool;
+    fn exit(&self);
+    fn exiting(&self) -> bool;
+}
 
 /// The fog colour a level starts with.
 const CLEAR: [f32; 3] = [0.55, 0.68, 0.85];
@@ -83,10 +91,9 @@ impl Shots {
     }
 }
 
-/// What exists once the window does. The GL link comes first: it must go before the window.
+/// What exists once the window does. Dropped before the window (the GL link must go first).
 struct Screen {
     link: Link,
-    window: Window,
     front: Frontend,
 }
 
@@ -95,7 +102,7 @@ pub(super) struct App {
     root: PathBuf,
     started: Instant,
     screen: Option<Screen>,
-    input: Input,
+    pub(super) input: Input,
     level: Level,
     store: Store,
     characters: Characters,
@@ -118,6 +125,8 @@ pub(super) struct App {
     /// Transforms taken over from script so far.
     moved: u64,
     grabbed: bool,
+    /// The game looked around with the mouse last frame (first person, no menu).
+    look: bool,
     shots: Shots,
     hooks: TestHooks,
     timed: TimedRun,
@@ -176,6 +185,7 @@ impl App {
             travel_start: None,
             moved: 0,
             grabbed: false,
+            look: false,
             shots: Shots { screenshot: shot, ..Shots::default() },
             hooks: TestHooks::default(),
             timed: TimedRun::from_args(),
@@ -196,22 +206,29 @@ impl App {
         self.screen = None;
     }
 
-    fn open(&mut self, events: &ActiveEventLoop) -> Result<Screen, String> {
-        let settings = video::video();
-        let window = events.create_window(display::attributes(&settings)).map_err(|e| format!("window: {e}"))?;
-        display::list_modes(&window);
-        let size = window.inner_size();
-        // SAFETY: the window lives in the same `Screen` as the link and is dropped after it.
-        let surfaces = unsafe { bridge::surfaces(&window, (size.width, size.height), settings.vsync) }?;
+    pub(super) fn is_open(&self) -> bool {
+        self.screen.is_some()
+    }
+
+    /// Starts drawing on a window's GL surfaces. The window must outlive [`App::close`].
+    pub(super) fn open(&mut self, surfaces: Surfaces) -> Result<(), String> {
+        let (width, height) = surfaces.size;
         let link = bridge::link_from_env(surfaces)?;
-        println!("gles: rendering on {} ({}x{})", if link.threaded() { "its own thread" } else { "the main thread" }, size.width, size.height);
+        println!("gles: rendering on {} ({width}x{height})", if link.threaded() { "its own thread" } else { "the main thread" });
         let drive_player = !std::env::args().any(|a| a == "--fly");
-        let front = Frontend::install(&mut self.game, &self.root, size.width as i32, size.height as i32, drive_player);
-        Ok(Screen { link, window, front })
+        let front = Frontend::install(&mut self.game, &self.root, width as i32, height as i32, drive_player);
+        self.screen = Some(Screen { link, front });
+        self.last = Instant::now();
+        Ok(())
+    }
+
+    /// Whether first-person look has the mouse (the last frame's answer).
+    pub(super) fn game_look(&self) -> bool {
+        self.grabbed || self.look
     }
 
     /// One frame: input, the world, the front end, the camera, then the picture.
-    fn frame(&mut self, events: &ActiveEventLoop) {
+    pub(super) fn frame(&mut self, shell: &dyn Shell) {
         let Some(screen) = self.screen.as_mut() else { return };
         let now = Instant::now();
         let elapsed = (now - self.last).as_secs_f32();
@@ -227,10 +244,10 @@ impl App {
         // The menus change the settings through script.
         if video::take_dirty().is_some() || !self.video_applied {
             self.video_applied = true;
-            display::apply(&screen.window);
+            shell.apply_video();
         }
-        let size = screen.window.inner_size();
-        let (w, h) = (size.width.max(1), size.height.max(1));
+        let (w, h) = shell.size();
+        let (w, h) = (w.max(1), h.max(1));
         if std::mem::take(&mut self.reload) {
             self.effects.clear(&mut self.store, &mut screen.link);
             let (eye, direction) = self.level.load(&mut self.game, &mut self.props, &mut self.store, &mut screen.link, self.world_frames);
@@ -274,11 +291,11 @@ impl App {
         let timed_out = self.timed.run(&self.game, self.started.elapsed().as_secs_f32());
         // `quit` / `exit` from the menus or the console.
         let quit = p2game::host::quit_requested();
-        if quit && !events.exiting() {
+        if quit && !shell.exiting() {
             println!("quit: exit requested by script, closing");
         }
         if hooked.exit || timed_out || quit {
-            events.exit();
+            shell.exit();
         }
         let ui = Instant::now();
         let mut input = self.input.take();
@@ -290,30 +307,23 @@ impl App {
         self.canvas.begin_frame(w as i32, h as i32, self.started.elapsed().as_secs_f32());
         let out = screen.front.frame(&mut self.game, FrameInput { events: &input.events, typed: &input.typed, mouse: cursor, width: w as i32, height: h as i32, dt });
         if let Some((x, y)) = out.mouse_warp {
-            let _ = screen.window.set_cursor_position(winit::dpi::PhysicalPosition::new(x, y));
+            shell.warp_cursor(x, y);
         }
         if let Some(smoke) = &mut self.smoke {
             let wanted = smoke.after(&mut self.game, &screen.front, out.menu_up);
             self.shots.queued.extend(wanted.shots);
             if let Some(passed) = wanted.passed {
                 self.status = i32::from(!passed);
-                events.exit();
+                shell.exit();
             }
         }
         // While the focused window's game owns the mouse (first-person look) the cursor is locked
         // and hidden; menus, the console and losing focus release it.
-        let grab = !self.automated && screen.window.has_focus() && out.game_look && !out.captured;
+        self.look = out.game_look && !out.captured;
+        let grab = !self.automated && shell.focused() && self.look;
         if grab != self.grabbed {
             self.grabbed = grab;
-            let window = &screen.window;
-            if grab {
-                if window.set_cursor_grab(CursorGrabMode::Locked).is_err() {
-                    let _ = window.set_cursor_grab(CursorGrabMode::Confined);
-                }
-            } else {
-                let _ = window.set_cursor_grab(CursorGrabMode::None);
-            }
-            window.set_cursor_visible(!grab);
+            shell.grab(grab);
         }
         draw_scene_titles(w as i32, h as i32);
         add_sys_time("ui_frame", ui.elapsed().as_secs_f64() * 1000.0);
@@ -406,7 +416,7 @@ impl App {
         let collected = collect.elapsed();
         add_sys_time("collect", collected.as_secs_f64() * 1000.0);
         if let Some(done) = screen.link.wait() {
-            finished(&mut self.stats, &mut self.shots, done, events);
+            finished(&mut self.stats, &mut self.shots, done, shell);
         }
         let waited = collect.elapsed() - collected;
         add_sys_time("gl_wait", waited.as_secs_f64() * 1000.0);
@@ -450,7 +460,7 @@ impl App {
         if !screen.link.threaded()
             && let Some(done) = screen.link.wait()
         {
-            finished(&mut self.stats, &mut self.shots, done, events);
+            finished(&mut self.stats, &mut self.shots, done, shell);
         }
         self.stats.record(collected, waited, screen.link.threaded());
         self.limiter.wait();
@@ -458,7 +468,7 @@ impl App {
 }
 
 /// Takes in the answer to a drawn frame, writing the pictures asked of it.
-fn finished(stats: &mut FrameStats, shots: &mut Shots, done: Done, events: &ActiveEventLoop) {
+fn finished(stats: &mut FrameStats, shots: &mut Shots, done: Done, shell: &dyn Shell) {
     stats.drawn(&done);
     let Some((width, height, pixels)) = done.capture else { return };
     let Some((files, quit)) = shots.capturing.take() else { return };
@@ -470,40 +480,6 @@ fn finished(stats: &mut FrameStats, shots: &mut Shots, done: Done, events: &Acti
         }
     }
     if quit {
-        events.exit();
-    }
-}
-
-impl ApplicationHandler for App {
-    fn resumed(&mut self, events: &ActiveEventLoop) {
-        if self.screen.is_some() {
-            return;
-        }
-        match self.open(events) {
-            Ok(screen) => {
-                self.screen = Some(screen);
-                self.last = Instant::now();
-            }
-            Err(e) => super::fail(&format!("cannot open the OpenGL ES 3.0 window: {e}")),
-        }
-    }
-
-    fn window_event(&mut self, events: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
-        self.input.window(&event);
-        match event {
-            WindowEvent::CloseRequested => events.exit(),
-            WindowEvent::RedrawRequested => self.frame(events),
-            _ => {}
-        }
-    }
-
-    fn device_event(&mut self, _: &ActiveEventLoop, _: DeviceId, event: DeviceEvent) {
-        self.input.device(&event);
-    }
-
-    fn about_to_wait(&mut self, _: &ActiveEventLoop) {
-        if let Some(screen) = &self.screen {
-            screen.window.request_redraw();
-        }
+        shell.exit();
     }
 }

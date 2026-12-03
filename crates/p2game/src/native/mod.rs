@@ -15,11 +15,11 @@ mod input;
 mod props;
 mod scenery;
 mod store;
+mod winit_shell;
 mod world;
 
 use crate::Args;
 use p2game::config::BootConfig;
-use winit::event_loop::{ControlFlow, EventLoop};
 
 pub fn run(cfg: BootConfig, args: Args) {
     let started = std::time::Instant::now();
@@ -27,13 +27,8 @@ pub fn run(cfg: BootConfig, args: Args) {
     let (mut game, _) = crate::session::boot(cfg, &args, Some(crate::draw::level::build_scene_ahead), move || started.elapsed().as_secs_f32());
     // The window starts from the saved video settings; the options menu changes them.
     crate::draw::video::start(&mut game);
-    let events = EventLoop::new().unwrap_or_else(|e| fail(&format!("no window system: {e}")));
-    events.set_control_flow(ControlFlow::Poll);
-    let mut app = app::App::new(game, &args, started);
-    if let Err(e) = events.run_app(&mut app) {
-        eprintln!("window loop: {e}");
-    }
-    app.close();
+    let app = app::App::new(game, &args, started);
+    let app = winit_shell::run(app).unwrap_or_else(|(_, e)| fail(&e));
     crate::sampler::finish();
     // Close the audio stream while the process is still whole (see `audio::shutdown_device`).
     p2game::audio::shutdown_device();
