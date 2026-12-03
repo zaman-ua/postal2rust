@@ -274,7 +274,7 @@ impl FxWorld {
                     d.lifetime_range.max *= k;
                     // Also in the VM object, which is re-read every frame.
                     if let Some(o) = o {
-                        let r = Value::Struct(vec![("Min".into(), Value::Float(d.lifetime_range.min)), ("Max".into(), Value::Float(d.lifetime_range.max))]);
+                        let r = Value::Struct(vec![("Min".into(), Value::Float(d.lifetime_range.min)), ("Max".into(), Value::Float(d.lifetime_range.max))].into());
                         vm.set_prop(*o, "LifetimeRange", r);
                     }
                 }
