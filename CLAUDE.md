@@ -1,7 +1,7 @@
 # CLAUDE.md — postal2rust
 
 Rust-хост для оригинального UnrealScript POSTAL 2 (VM, своя физика UE2). Форк только под ARM/handheld
-(PC/Bevy-рендерер можно вырезать). Текущая работа: `docs/BEVY_REMOVAL_PLAN.md` (убрать Bevy из runtime).
+(PC-путь не поддерживается). **Bevy удалён 2026-12-03** (`docs/BEVY_REMOVAL_PLAN.md`): окно — `crates/p2game/src/native/` (winit + glutin + p2gles).
 Замеры — в `docs/perf/` (SHA, платформа, команда в каждом файле).
 
 ## Где остановились (2026-12-03) — читать первым
@@ -10,9 +10,9 @@ Rust-хост для оригинального UnrealScript POSTAL 2 (VM, св�
 сборка `docker run --rm -e P2_PROFILE=dist -v $PWD:/w p2-arm-builder /w/build-p2rust-native.sh`, md5 4a2b6bfa…, без PGO);
 `.prev` = сборка с Bevy 78912a2d… (PGO, `logic-perf` + трассеры не входят). Плата: прогулка p50 22,4 / p95 28,6 мс (с Bevy 24,4 / 30,1), памяти ≈200 МБ меньше.
 Не перенесено: отладочный оверлей/меню, `--tour`, `P2GAME_REAL`, свободная камера. Настоящий ввод (клавиатура/мышь winit) на плате проверяет пользователь.
-Старый код Bevy не удалять, пока пользователь не подтвердит, что играется нормально. Трассеры заметнее: ширина ×2, яркость ×2, жизнь ×1,2 от оригинала, у игрока от ствола; пользователь одобрил («пойдёт»). То же прописано в `run.sh` на плате (`P2FX_TRACER_*`, бэкап `run.sh.bak-tracers`); `P2FX_TRACERS=original` — как в оригинале.
+Bevy удалён из кода 2026-12-03 вечером с согласия пользователя («вычищаем»): фича `window` (по умолчанию) = нативное окно, `arm-board` = `window` + `handheld`; в `Cargo.lock` 585 → 277 крейтов. Трассеры заметнее: ширина ×2, яркость ×2, жизнь ×1,2 от оригинала, у игрока от ствола; пользователь одобрил («пойдёт»). То же прописано в `run.sh` на плате (`P2FX_TRACER_*`, бэкап `run.sh.bak-tracers`); `P2FX_TRACERS=original` — как в оригинале.
 
-**Плата сейчас** (вечер 2026-12-03): ярлык `Postal2Rust` = `dist`+PGO по профилю с платы (md5 ccc2b1e4…; индекс имён пакетов, переделки интерпретатора ниже),
+**Плата раньше** (вечер 2026-12-03, до сборки без Bevy): ярлык `Postal2Rust` = `dist`+PGO по профилю с платы (md5 ccc2b1e4…; индекс имён пакетов, переделки интерпретатора ниже),
 `.prev` = 82a81b28… (то же без переделок интерпретатора, профиль дневной).
 `run.sh` по-прежнему задаёт `P2GAME_FAR_TICK=3` (жалобы на поведение NPC вдали → `P2GAME_FAR_TICK=1`).
 Поставочная сборка собирается с профилем: `tools/board-pgo/README.md` (профиль `../bpgo-evening-2026-12-03.profdata`; после заметных правок снять заново;
@@ -140,10 +140,9 @@ Rust-хост для оригинального UnrealScript POSTAL 2 (VM, св�
 | Что | Где |
 |---|---|
 | Crates | `crates/` (p2game, uscript, upkg, p2physics, p2collide, p2nav, p2anim, p2scene, p2gles, p2canvas, p2fx, p2input, p2sound, p2movie, ...) |
-| Binary игры | `crates/p2game` (`window` feature = Bevy + GLES, `--no-default-features` = headless) |
+| Binary игры | `crates/p2game` (`window` feature = winit + p2gles, `--no-default-features` = headless) |
 | Планы / замеры | `docs/BEVY_REMOVAL_PLAN.md`, `docs/perf/` |
-| Патчи Bevy/wgpu (legacy) | `patches/` |
-| **Кросс-сборка ARM (используй её)** | `../build-p2rust-fp.sh`, вариант с `P2_FEATURES`: `../build-p2rust-fp-feat.sh` |
+| **Кросс-сборка ARM (используй её)** | `../build-p2rust-native.sh` (образ `p2-arm-builder`, `--features arm-board`), PGO: `../build-p2rust-bpgo.sh` |
 | Headless x86 сборка | `../build-host-headless.sh` → `../host-target/release/p2game` |
 | Бенч на плате | `../bench-p2rust.sh` |
 | Запуск на плате | `../run-rust.sh`, `../run.sh`, ярлыки `../postal2rust.desktop` |
@@ -163,14 +162,13 @@ docker run --rm -v $PWD:/w debian:trixie /w/build-p2rust-fp.sh          # releas
 docker run --rm -e P2_PROFILE=dist -v $PWD:/w debian:trixie /w/build-p2rust-fp.sh   # fat LTO, ~12 мин (+1.5 мин apt), для финальных цифр и поставки
 # быстрее на ~1.5 мин: образ p2-arm-builder уже содержит apt-пакеты (один раз: docker build -t p2-arm-builder arm-builder-image из ../)
 docker run --rm -e P2_PROFILE=dist -v $PWD:/w p2-arm-builder /w/build-p2rust-fast.sh
-docker run --rm -e P2_PROFILE=dist -e P2_FEATURES= -v $PWD:/w debian:trixie /w/build-p2rust-fp-feat.sh  # без arm-board (baseline по плану)
 ```
 
 - Скрипт печатает `BUILD_OK` даже если сборка упала: сравнивай хэш бинарника с прежним.
 - Флаги: `-C target-cpu=cortex-a55 -C force-frame-pointers=yes`. Символы не стрипать (нужны perf).
 - Хост-тесты: `cargo +stable test` (nightly по умолчанию = rustc 1.85, не собирает rodio 0.22).
-  Локально p2game с окном не собрать (нет alsa/wayland dev); headless и Bevy-free crates — можно.
-- Проверка графа: `cargo +stable tree -p p2game --no-default-features -e normal,build` (bevy быть не должно).
+  Локально p2game с окном не собрать (нет alsa/wayland dev); headless и остальные крейты — можно (p2sound без `device`: `--no-default-features`).
+- Проверка графа: `cargo +stable tree -p p2game --no-default-features -e normal,build` (bevy, wgpu, naga нет вообще).
 
 ## Плата (X96 Air P3, S905X3, Mali-G31, Debian trixie)
 
@@ -193,7 +191,6 @@ docker run --rm -e P2_PROFILE=dist -e P2_FEATURES= -v $PWD:/w debian:trixie /w/b
   Скрипты на плате (`view.sh`, `pilot*.sh`, `soak.sh`, `sel.sh`, `shot.sh`), `../bench-p2rust.sh` и `tools/board-*` это делают; новый скрипт — тоже должен. Копия данных пользователя от 2026-12-03: плата `/home/zaman/p2-save-backup-2026-12-03`, ПК `../bench-saves-from-board-2026-12-03`.
 
 - Не смешивать архитектурную миграцию с изменением игровой механики; каждый этап — небольшой обратимый коммит.
-- Legacy Bevy backend и `patches/` не удалять до паритета (см. план).
 - Push делает пользователь (на ПК нет GitHub-учётки). Remotes: `fork` (zaman-ua), `origin` (lukaisimcard).
 - Перед тем как что-то собирать/искать — сначала смотри `../` и этот файл; не строить окружение с нуля.
 
@@ -207,6 +204,6 @@ docker run --rm -e P2_PROFILE=dist -e P2_FEATURES= -v $PWD:/w debian:trixie /w/b
 
 - Тесты ядра: `cargo +stable test -p uscript -p p2physics -p p2collide -p p2nav -p p2anim -p p2scene -p p2gles -p p2canvas -p p2fx -p upkg`.
 - Состояние игры: `tick_bench` (хэш `769417601ac1d4f1` при `P2_BENCH_WARMUP=300`, 300 кадров, suburbs-3, `?Game=GameTypes.GameSinglePlayer?SetDay=1`); callgrind — образ `p2-valgrind`.
-- Компиляция оконной сборки (ARM, Bevy) без полной сборки: `docker run --rm -e P2_PROFILE=release -e P2_FEATURES= -v $PWD:/w debian:trixie /w/build-p2rust-check.sh` из `../` (скрипт — `cargo check`, ошибки печатает, `BUILD_OK` без ошибок).
+- Компиляция оконной сборки (ARM) без полной сборки: `docker run --rm -e P2_SRC=postal2rust-native -e P2_PROFILE=release -e P2_FEATURES=arm-board -v $PWD:/w debian:trixie /w/build-p2rust-check.sh` из `../` (скрипт — `cargo check`, ошибки печатает, `BUILD_OK` без ошибок).
 - Число draw calls мира без GPU: `target/release/p2gles --game <POSTAL2Editor> --map suburbs-3 --cam x,y,z,yaw,pitch --screenshot f.png` (печатает draws/tris; `P2GLES_HIST=1` — гистограмма чанков).
 - Стоимость UI-кадра: пример `hud_bench` (см. `docs/perf/2026-12-01-baseline-views.md`).
