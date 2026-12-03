@@ -9,8 +9,7 @@
 use crate::window::{FlyCam, Sim};
 use bevy::prelude::*;
 
-/// Default horizontal-ish FOV the window camera is created with (window.rs `load_scene`).
-const DEFAULT_FOV_DEG: f32 = 75.0;
+use crate::draw::camera::{cinema_rotation, player_fov, DEFAULT_FOV_DEG};
 
 pub(crate) struct CinemaViewPlugin;
 
@@ -62,17 +61,7 @@ pub(crate) fn apply_cinema_view(
             state.active = true;
             let l = v.location;
             tf.translation = p2view::scene::to_bevy([l.x, l.y, l.z]);
-            // Same Unreal -> Bevy rotation convention as ui::follow_player, built from the angles
-            // (not look_to: scenes may look straight up or down, e.g. MilitaryBase's opening shot
-            // at pitch 16384, where a look_to with up = Y is degenerate and breaks the camera).
-            const U: f32 = std::f32::consts::TAU / 65536.0;
-            let (yaw, pitch) = (v.rotation[1] as f32 * U, ((v.rotation[0] as i16) as f32) * U);
-            tf.rotation = Quat::from_rotation_y(-yaw - std::f32::consts::FRAC_PI_2) * Quat::from_rotation_x(pitch);
-            // Roll (camera shake / tilted shots).
-            let roll = ((v.rotation[2] as i16) as f32) * U;
-            if roll != 0.0 {
-                tf.rotate_local_z(-roll);
-            }
+            tf.rotation = cinema_rotation(v.rotation);
             if let Projection::Perspective(p) = &mut *proj {
                 p.fov = v.fov.unwrap_or(DEFAULT_FOV_DEG).clamp(1.0, 170.0).to_radians();
             }
@@ -85,23 +74,13 @@ pub(crate) fn apply_cinema_view(
         }
         None => {
             state.active = false;
-            // Player view: UE2's FOVAngle is the horizontal angle (PlayerController.FOV already ran
-            // it through ApplyAspectRatio: 85 at 4:3 -> ~101 at 16:9). Bevy's fov is vertical.
-            let fov_h = sim
-                .game
-                .player_controller
-                .and_then(|pc| sim.game.world.vm.get_prop(pc, "FOVAngle"))
-                .map(|v| v.as_float())
-                .filter(|f| f.is_finite() && *f > 1.0)
-                .map(|f| f.clamp(1.0, 170.0));
-            if let (Some(fov_h), Projection::Perspective(p)) = (fov_h, &mut *proj) {
-                let aspect = windows.single().map(|w| w.width() / w.height().max(1.0)).unwrap_or(16.0 / 9.0);
-                let v = 2.0 * ((fov_h.to_radians() * 0.5).tan() / aspect).atan();
-                if (p.fov - v).abs() > 1e-4 {
-                    p.fov = v;
+            let aspect = windows.single().map(|w| w.width() / w.height().max(1.0)).unwrap_or(16.0 / 9.0);
+            if let Projection::Perspective(p) = &mut *proj {
+                match player_fov(&sim.game, aspect) {
+                    Some(fov) if (p.fov - fov).abs() > 1e-4 => p.fov = fov,
+                    Some(_) => {}
+                    None => p.fov = DEFAULT_FOV_DEG.to_radians(),
                 }
-            } else if let Projection::Perspective(p) = &mut *proj {
-                p.fov = DEFAULT_FOV_DEG.to_radians();
             }
         }
     }

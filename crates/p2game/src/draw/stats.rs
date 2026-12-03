@@ -63,3 +63,13 @@ impl FrameStats {
 pub(crate) fn top_down(pixels: &[u8], width: u32) -> Vec<u8> {
     pixels.chunks_exact((width * 4) as usize).rev().flatten().copied().collect()
 }
+
+/// Writes top-down RGBA pixels as a PNG.
+#[cfg(feature = "native-gles")]
+pub(crate) fn save_png(path: &std::path::Path, width: u32, height: u32, pixels: &[u8]) -> Result<(), String> {
+    let file = std::fs::File::create(path).map_err(|e| e.to_string())?;
+    let mut encoder = png::Encoder::new(std::io::BufWriter::new(file), width, height);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    encoder.write_header().and_then(|mut w| w.write_image_data(pixels)).map_err(|e| e.to_string())
+}

@@ -1,0 +1,104 @@
+//! winit events gathered into one frame of input.
+
+use p2input::raw::{RawFrame, Wheel, PIXELS_PER_NOTCH};
+use p2input::winit_map::{char_from_keycode, key_from_keycode, key_from_mouse};
+use p2input::{InputEvent, Key};
+use winit::event::{DeviceEvent, ElementState, MouseScrollDelta, WindowEvent};
+use winit::keyboard::{KeyCode, PhysicalKey};
+
+#[derive(Default)]
+pub(super) struct Input {
+    raw: RawFrame,
+    /// Keys and buttons currently down: released when the window loses focus.
+    held: Vec<Key>,
+    shift: [bool; 2],
+    typed: Vec<char>,
+    wheel: Wheel,
+    scroll: (f32, bool),
+    /// Cursor position in window pixels, while it is over the window.
+    pub(super) cursor: Option<(f32, f32)>,
+}
+
+/// One frame's worth of input.
+pub(super) struct Taken {
+    pub(super) events: Vec<InputEvent>,
+    pub(super) typed: Vec<char>,
+}
+
+impl Input {
+    pub(super) fn window(&mut self, event: &WindowEvent) {
+        match event {
+            WindowEvent::KeyboardInput { event, .. } if !event.repeat => {
+                let PhysicalKey::Code(code) = event.physical_key else { return };
+                let down = event.state == ElementState::Pressed;
+                match code {
+                    KeyCode::ShiftLeft => self.shift[0] = down,
+                    KeyCode::ShiftRight => self.shift[1] = down,
+                    _ => {}
+                }
+                if down {
+                    self.typed.extend(char_from_keycode(code, self.shift.contains(&true)));
+                }
+                if let Some(key) = key_from_keycode(code) {
+                    self.button(key, down);
+                }
+            }
+            WindowEvent::MouseInput { state, button, .. } => {
+                if let Some(key) = key_from_mouse(*button) {
+                    self.button(key, *state == ElementState::Pressed);
+                }
+            }
+            WindowEvent::MouseWheel { delta, .. } => {
+                let (lines, pixels) = match delta {
+                    MouseScrollDelta::LineDelta(_, y) => (*y, false),
+                    MouseScrollDelta::PixelDelta(p) => (p.y as f32 / PIXELS_PER_NOTCH, true),
+                };
+                self.scroll = (self.scroll.0 + lines, pixels);
+            }
+            WindowEvent::CursorMoved { position, .. } => self.cursor = Some((position.x as f32, position.y as f32)),
+            WindowEvent::CursorLeft { .. } => self.cursor = None,
+            WindowEvent::Focused(false) => {
+                self.shift = [false; 2];
+                for key in std::mem::take(&mut self.held) {
+                    self.raw.released.push(key);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    pub(super) fn device(&mut self, event: &DeviceEvent) {
+        if let DeviceEvent::MouseMotion { delta } = event {
+            self.raw.motion.0 += delta.0 as f32;
+            self.raw.motion.1 += delta.1 as f32;
+        }
+    }
+
+    fn button(&mut self, key: Key, down: bool) {
+        let was = self.held.iter().position(|&k| k == key);
+        match (down, was) {
+            (true, None) => {
+                self.held.push(key);
+                self.raw.pressed.push(key);
+            }
+            (false, Some(i)) => {
+                self.held.swap_remove(i);
+                self.raw.released.push(key);
+            }
+            _ => {}
+        }
+    }
+
+    /// What happened since the last call.
+    pub(super) fn take(&mut self) -> Taken {
+        let (lines, pixels) = std::mem::take(&mut self.scroll);
+        let mut raw = std::mem::take(&mut self.raw);
+        raw.wheel = self.wheel.add(lines, pixels);
+        // Scripted test runs (P2GAME_EXEC/HOLD) ignore the OS keyboard and mouse.
+        if std::env::var_os("P2GAME_EXEC").is_some() || std::env::var_os("P2GAME_HOLD").is_some() {
+            self.typed.clear();
+            return Taken { events: Vec::new(), typed: Vec::new() };
+        }
+        Taken { events: raw.events(), typed: std::mem::take(&mut self.typed) }
+    }
+}

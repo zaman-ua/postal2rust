@@ -21,6 +21,7 @@ p2physics = { path = "../p2physics" }
 p2collide = { path = "../p2collide" }
 p2view = { path = "../p2view", optional = true }
 p2scene = { path = "../p2scene", optional = true }
+png = { version = "0.18", optional = true }
 # HUD / menus / input (ram's ui.rs).
 p2canvas = { path = "../p2canvas" }
 p2input = { path = "../p2input" }
@@ -55,7 +56,7 @@ default = ["window"]
 legacy-bevy = ["dep:p2view", "dep:p2scene", "p2anim/bevy", "dep:bevy", "dep:p2fx", "p2fx/bevy", "p2sound/device", "p2canvas/bevy", "p2input/bevy", "dep:winit", "dep:p2gles", "dep:raw-window-handle"]
 # The frontend without Bevy (src/native/), being built next to the legacy one until it reaches
 # parity: `--no-default-features --features native-gles`.
-native-gles = ["dep:p2scene", "dep:p2gles", "dep:winit", "winit/rwh_06", "winit/x11", "dep:raw-window-handle", "p2input/winit", "p2sound/device"]
+native-gles = ["dep:png", "dep:p2scene", "dep:p2gles", "dep:winit", "winit/rwh_06", "winit/x11", "dep:raw-window-handle", "p2input/winit", "p2sound/device"]
 # Compatibility alias for the old name of `legacy-bevy`.
 window = ["legacy-bevy"]
 # Chrome-trace spans for every Bevy system and render phase (writes trace-*.json in the cwd).

@@ -1,0 +1,35 @@
+//! The window frontend without Bevy (feature `native-gles`, docs/BEVY_REMOVAL_PLAN.md): a winit
+//! window, p2gles for drawing, the engine-free game session and front end.
+//!
+//! So far: the baked world, the HUD and menus from script, keyboard and mouse, the player and
+//! cutscene cameras, zone fog, saves and travel. Not yet: characters, pickups and other moving
+//! meshes, the sky, particles and decals, first-person weapons, the video settings, gamepads.
+
+mod app;
+mod input;
+mod world;
+
+use crate::Args;
+use p2game::config::BootConfig;
+use winit::event_loop::{ControlFlow, EventLoop};
+
+pub fn run(cfg: BootConfig, args: Args) {
+    let started = std::time::Instant::now();
+    crate::sampler::register_current("main");
+    let (game, _) = crate::session::boot(cfg, &args, Some(crate::draw::level::build_scene_ahead), move || started.elapsed().as_secs_f32());
+    let events = EventLoop::new().unwrap_or_else(|e| fail(&format!("no window system: {e}")));
+    events.set_control_flow(ControlFlow::Poll);
+    let mut app = app::App::new(game, &args, started);
+    if let Err(e) = events.run_app(&mut app) {
+        eprintln!("window loop: {e}");
+    }
+    app.close();
+    crate::sampler::finish();
+    // Close the audio stream while the process is still whole (see `audio::shutdown_device`).
+    p2game::audio::shutdown_device();
+}
+
+fn fail(message: &str) -> ! {
+    eprintln!("{message}");
+    std::process::exit(1)
+}

@@ -4218,6 +4218,7 @@ dependencies = [
  "p2scene",
  "p2sound",
  "p2view",
+ "png",
  "raw-window-handle",
  "upkg",
  "uscript",

@@ -66,6 +66,8 @@ mod weapons;
 mod gles;
 #[cfg(feature = "legacy-bevy")]
 mod window;
+#[cfg(all(feature = "native-gles", not(feature = "legacy-bevy")))]
+mod native;
 #[cfg(feature = "legacy-bevy")]
 mod window_memory;
 #[cfg(feature = "legacy-bevy")]
@@ -141,18 +143,18 @@ fn main() {
         // Scripted runs (tests, screenshots, perf captures: any P2GAME_SHOTS/EXIT/EXEC/REAL/
         // EXIT_SECS, `--profile-secs`, `--screenshot`) and `P2GAME_MUTE=1` are always muted too; the
         // audio engine still runs, so sound traces keep working. Only interactive play is audible.
-        #[cfg(feature = "legacy-bevy")]
+        #[cfg(any(feature = "legacy-bevy", feature = "native-gles"))]
         let scripted = ["P2GAME_MUTE", "P2GAME_SHOTS", "P2GAME_EXIT", "P2GAME_EXIT_SECS", "P2GAME_EXEC", "P2GAME_REAL", "P2GAME_DEMO_GOTO"]
             .iter()
             .any(|k| std::env::var(k).is_ok_and(|v| !v.trim().is_empty()))
             || has(&a, "--profile-secs")
             || has(&a, "--screenshot");
-        #[cfg(feature = "legacy-bevy")]
+        #[cfg(any(feature = "legacy-bevy", feature = "native-gles"))]
         let windowed = !scripted && !["--config", "--scan", "--boot-all", "--headless", "--smoke", "--progress", "--mute"].iter().any(|f| has(&a, f));
-        #[cfg(not(feature = "legacy-bevy"))]
+        #[cfg(not(any(feature = "legacy-bevy", feature = "native-gles")))]
         let windowed = false;
         if windowed {
-            #[cfg(feature = "legacy-bevy")]
+            #[cfg(any(feature = "legacy-bevy", feature = "native-gles"))]
             p2game::audio::install_with_device(args.root.clone());
         } else {
             p2game::audio::install(args.root.clone(), None);
@@ -233,7 +235,11 @@ fn main() {
     {
         window::run(cfg, args);
     }
-    #[cfg(not(feature = "legacy-bevy"))]
+    #[cfg(all(feature = "native-gles", not(feature = "legacy-bevy")))]
+    {
+        native::run(cfg, args);
+    }
+    #[cfg(not(any(feature = "legacy-bevy", feature = "native-gles")))]
     {
         eprintln!("built without the `legacy-bevy` (windowed) feature; use --headless, --scan, --boot-all or --config");
         std::process::exit(2);
