@@ -654,6 +654,9 @@ pub struct FuncInfo {
     pub native: u16,
     /// (property export, flags, type) for every local including parameters, in declaration order.
     pub locals: Vec<(u32, u32, Ty)>,
+    /// The zero value of each local, copied into every call's frame (a copy of a struct shares
+    /// its members; building one anew allocated).
+    zeros: Vec<Value>,
     /// Indices into `locals` of the parameters (excluding the return value).
     pub params: Vec<usize>,
     pub ret: Option<usize>,
@@ -1836,6 +1839,7 @@ impl Vm {
             flags: fd.flags,
             native: fd.native,
             locals: Vec::new(),
+            zeros: Vec::new(),
             params: Vec::new(),
             ret: None,
             local_index: FastMap::default(),
@@ -1858,6 +1862,7 @@ impl Vm {
                 info.locals.push((c as u32, p.flags, ty));
             }
         }
+        info.zeros = info.locals.iter().map(|l| l.2.zero()).collect();
         let rc = Rc::new(info);
         self.funcs.insert(f, rc.clone());
         Ok(rc)
@@ -1945,7 +1950,7 @@ impl Vm {
         }
         // Reuse a locals buffer from an earlier call: one alloc/free pair less per script call.
         let mut locals = self.locals_pool.pop().unwrap_or_default();
-        locals.extend(fi.locals.iter().map(|l| l.2.zero()));
+        locals.extend_from_slice(&fi.zeros);
         for (k, &li) in fi.params.iter().enumerate() {
             locals[li] = std::mem::replace(&mut args[k], Value::Void);
         }
