@@ -28,50 +28,16 @@ static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 mod launch;
 mod sampler;
-#[cfg(any(feature = "legacy-bevy", feature = "native-gles"))]
+#[cfg(feature = "window")]
 mod draw;
-#[cfg(any(feature = "legacy-bevy", feature = "native-gles"))]
+#[cfg(feature = "window")]
 mod session;
-#[cfg(feature = "legacy-bevy")]
-mod cinema_view;
-#[cfg(feature = "legacy-bevy")]
-mod cursor;
-#[cfg(feature = "legacy-bevy")]
-mod debug;
-#[cfg(feature = "legacy-bevy")]
-mod devmenu;
-#[cfg(any(feature = "legacy-bevy", feature = "native-gles"))]
+#[cfg(feature = "window")]
 mod progress;
-#[cfg(feature = "legacy-bevy")]
-mod tour;
-#[cfg(feature = "legacy-bevy")]
-mod realinput;
-#[cfg(feature = "legacy-bevy")]
-mod pilot;
-#[cfg(feature = "legacy-bevy")]
-mod rigs;
-#[cfg(feature = "legacy-bevy")]
-mod dynmesh;
-#[cfg(any(feature = "legacy-bevy", feature = "native-gles"))]
+#[cfg(feature = "window")]
 mod smoke;
-#[cfg(feature = "legacy-bevy")]
-mod ui;
-#[cfg(feature = "legacy-bevy")]
-mod settings;
-#[cfg(feature = "legacy-bevy")]
-mod splash;
-#[cfg(feature = "legacy-bevy")]
-mod weapons;
-#[cfg(feature = "legacy-bevy")]
-mod gles;
-#[cfg(feature = "legacy-bevy")]
-mod window;
-#[cfg(all(feature = "native-gles", not(feature = "legacy-bevy")))]
+#[cfg(feature = "window")]
 mod native;
-#[cfg(feature = "legacy-bevy")]
-mod window_memory;
-#[cfg(feature = "legacy-bevy")]
-mod zone_fog;
 
 pub struct Args {
     pub root: PathBuf,
@@ -128,7 +94,7 @@ fn main() {
         } else {
             #[cfg(windows)]
             {
-                let script = format!("Add-Type -AssemblyName PresentationFramework; [System.Windows.MessageBox]::Show(@'\n{msg}\n'@, 'Postal 2 Rust/Bevy') | Out-Null");
+                let script = format!("Add-Type -AssemblyName PresentationFramework; [System.Windows.MessageBox]::Show(@'\n{msg}\n'@, 'Postal 2 Rust') | Out-Null");
                 let _ = std::process::Command::new("powershell").args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &script]).status();
             }
         }
@@ -143,18 +109,18 @@ fn main() {
         // Scripted runs (tests, screenshots, perf captures: any P2GAME_SHOTS/EXIT/EXEC/REAL/
         // EXIT_SECS, `--profile-secs`, `--screenshot`) and `P2GAME_MUTE=1` are always muted too; the
         // audio engine still runs, so sound traces keep working. Only interactive play is audible.
-        #[cfg(any(feature = "legacy-bevy", feature = "native-gles"))]
+        #[cfg(feature = "window")]
         let scripted = ["P2GAME_MUTE", "P2GAME_SHOTS", "P2GAME_EXIT", "P2GAME_EXIT_SECS", "P2GAME_EXEC", "P2GAME_REAL", "P2GAME_DEMO_GOTO"]
             .iter()
             .any(|k| std::env::var(k).is_ok_and(|v| !v.trim().is_empty()))
             || has(&a, "--profile-secs")
             || has(&a, "--screenshot");
-        #[cfg(any(feature = "legacy-bevy", feature = "native-gles"))]
+        #[cfg(feature = "window")]
         let windowed = !scripted && !["--config", "--scan", "--boot-all", "--headless", "--smoke", "--progress", "--mute"].iter().any(|f| has(&a, f));
-        #[cfg(not(any(feature = "legacy-bevy", feature = "native-gles")))]
+        #[cfg(not(feature = "window"))]
         let windowed = false;
         if windowed {
-            #[cfg(any(feature = "legacy-bevy", feature = "native-gles"))]
+            #[cfg(feature = "window")]
             p2game::audio::install_with_device(args.root.clone());
         } else {
             p2game::audio::install(args.root.clone(), None);
@@ -173,7 +139,7 @@ fn main() {
     p2game::subtitles::install();
     // LevelInfo wall clock (Year/Month/Day/Hour/Minute...): save slot timestamps read it.
     p2game::clock::install();
-    #[cfg(any(feature = "legacy-bevy", feature = "native-gles"))]
+    #[cfg(feature = "window")]
     p2game::fx_glue::install(&args.root);
     let cfg = BootConfig::load(&system).unwrap_or_else(|e| {
         eprintln!("cannot read ini files in {}: {e}", system.display());
@@ -195,7 +161,7 @@ fn main() {
         headless(cfg, &args);
         return;
     }
-    #[cfg(any(feature = "legacy-bevy", feature = "native-gles"))]
+    #[cfg(feature = "window")]
     if has(&a, "--progress") {
         let max = flag(&a, "--max-frames").and_then(|s| s.parse().ok()).unwrap_or(30 * 60 * 30);
         let last_day = flag(&a, "--last-day").and_then(|s| s.parse().ok());
@@ -213,7 +179,7 @@ fn main() {
         game.drain_log(false);
         std::process::exit(progress::run(game, &args.root, &args.out, max, last_day));
     }
-    #[cfg(any(feature = "legacy-bevy", feature = "native-gles"))]
+    #[cfg(feature = "window")]
     if has(&a, "--smoke") && !has(&a, "--windowed") {
         let intro = flag(&a, "--intro-secs").and_then(|s| s.parse().ok()).unwrap_or(120.0);
         let max = flag(&a, "--max-frames").and_then(|s| s.parse().ok()).unwrap_or(30 * 300);
@@ -231,17 +197,13 @@ fn main() {
         game.drain_log(false);
         std::process::exit(smoke::run(game, &args.root, &args.out, intro, max));
     }
-    #[cfg(feature = "legacy-bevy")]
-    {
-        window::run(cfg, args);
-    }
-    #[cfg(all(feature = "native-gles", not(feature = "legacy-bevy")))]
+    #[cfg(feature = "window")]
     {
         native::run(cfg, args);
     }
-    #[cfg(not(any(feature = "legacy-bevy", feature = "native-gles")))]
+    #[cfg(not(feature = "window"))]
     {
-        eprintln!("built without the `legacy-bevy` (windowed) feature; use --headless, --scan, --boot-all or --config");
+        eprintln!("built without the `window` feature; use --headless, --scan, --boot-all or --config");
         std::process::exit(2);
     }
 }
@@ -251,24 +213,6 @@ pub fn open_map(world: &World, name: &str) -> Option<Arc<Package>> {
     let path = if p.is_file() { Some(p.to_path_buf()) } else { world.files.path(p.file_stem()?.to_str()?).cloned() };
     let path = path?;
     Package::open(&path).ok().map(Arc::new)
-}
-
-/// Names of every map in the install (for `--tour`), sorted.
-#[cfg(feature = "legacy-bevy")]
-pub(crate) fn map_list() -> Vec<String> {
-    let root = p2game::game_root(None);
-    let Ok(cfg) = BootConfig::load(&upkg::ci::join(root, "System")) else { return Vec::new() };
-    let ext = cfg.map_ext.to_ascii_lowercase();
-    let files = p2game::pkgindex::PackageFiles::new(&cfg.system_dir, &cfg.paths);
-    let mut v: Vec<String> = files
-        .files
-        .values()
-        .filter(|p| p.extension().is_some_and(|e| e.to_string_lossy().eq_ignore_ascii_case(&ext)))
-        .filter_map(|p| p.file_stem().map(|s| s.to_string_lossy().to_string()))
-        .collect();
-    v.sort_by_key(|s| s.to_ascii_lowercase());
-    v.dedup_by_key(|s| s.to_ascii_lowercase());
-    v
 }
 
 /// All map files from the ini search paths, sorted by name.

@@ -65,7 +65,7 @@ pub(crate) fn top_down(pixels: &[u8], width: u32) -> Vec<u8> {
 }
 
 /// Writes top-down RGBA pixels as a PNG.
-#[cfg(feature = "native-gles")]
+#[cfg(feature = "window")]
 pub(crate) fn save_png(path: &std::path::Path, width: u32, height: u32, pixels: &[u8]) -> Result<(), String> {
     let file = std::fs::File::create(path).map_err(|e| e.to_string())?;
     let mut encoder = png::Encoder::new(std::io::BufWriter::new(file), width, height);

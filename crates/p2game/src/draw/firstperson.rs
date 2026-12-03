@@ -11,9 +11,9 @@ use uscript::prop;
 use uscript::vm::{ObjId, Value, Vm};
 
 /// Near and far plane of the overlay cameras (metres).
-#[cfg(feature = "native-gles")]
+#[cfg(feature = "window")]
 pub(crate) const NEAR: f32 = 0.02;
-#[cfg(feature = "native-gles")]
+#[cfg(feature = "window")]
 pub(crate) const FAR: f32 = 100.0;
 
 pub(crate) struct Requests {

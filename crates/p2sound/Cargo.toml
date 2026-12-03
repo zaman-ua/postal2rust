@@ -6,15 +6,12 @@ license.workspace = true
 version.workspace = true
 
 [features]
-default = ["device", "bevy"]
+default = ["device"]
 # Real-time output through the default audio device (rodio/cpal).
 device = ["rodio/playback"]
-# Bevy plugin (listener/emitter components).
-bevy = ["dep:bevy", "device"]
 
 [dependencies]
 upkg.workspace = true
 glam = "0.32"
 # Vorbis decoding for Music\*.ogg (and device output when "device" is on).
 rodio = { version = "0.22", default-features = false, features = ["lewton"] }
-bevy = { version = "0.19", optional = true }

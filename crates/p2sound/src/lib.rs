@@ -7,7 +7,6 @@
 //! * [`load::SoundCache`]: decodes `Sound` objects (resolving `ProceduralSound`/`SoundGroup`) and
 //!   loose music files.
 //! * `device` (feature "device"): real-time output through rodio/cpal.
-//! * `bevy_plugin` (feature "bevy"): listener/emitter components.
 
 pub mod engine;
 pub mod load;
@@ -16,9 +15,6 @@ pub mod stream;
 
 #[cfg(feature = "device")]
 pub mod device;
-
-#[cfg(feature = "bevy")]
-pub mod bevy_plugin;
 
 pub use engine::{ActorId, AmbientDesc, AudioEngine, Emitter, OcclusionTrace, PlayParams, SoundData, SoundSlot, VoiceId, VoiceInfo};
 pub use load::{Resolved, SoundCache};

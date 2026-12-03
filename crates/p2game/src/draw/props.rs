@@ -287,7 +287,7 @@ pub(crate) trait Props {
 
 impl<P> PropTracker<P> {
     /// Forgets every drawable (the level went away together with whatever they were made of).
-    #[cfg(feature = "native-gles")]
+    #[cfg(feature = "window")]
     pub(crate) fn clear(&mut self) -> Vec<P> {
         let drawables = self.actors.drain().map(|(_, d)| d.prop).collect();
         self.seen.clear();
@@ -296,7 +296,7 @@ impl<P> PropTracker<P> {
         drawables
     }
 
-    #[cfg(feature = "native-gles")]
+    #[cfg(feature = "window")]
     pub(crate) fn drawables(&self) -> impl Iterator<Item = &P> {
         self.actors.values().map(|d| &d.prop)
     }

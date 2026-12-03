@@ -1,6 +1,6 @@
 [package]
 name = "p2canvas"
-description = "UE2 Canvas (HUD/menu 2D drawing) semantics on Bevy, drawing POSTAL 2 fonts and materials from the user's own install"
+description = "UE2 Canvas (HUD/menu 2D drawing) semantics, drawing POSTAL 2 fonts and materials from the user's own install"
 edition.workspace = true
 license.workspace = true
 version.workspace = true
@@ -9,20 +9,4 @@ version.workspace = true
 upkg.workspace = true
 uscript = { path = "../uscript" }
 foldhash = "0.2"
-p2input = { path = "../p2input", optional = true }
-bevy = { version = "0.19", optional = true }
 
-[features]
-default = []
-# Bevy render adapter (render.rs) and the standalone viewer binaries.
-bevy = ["dep:bevy", "dep:p2input", "p2input/bevy"]
-
-[[bin]]
-name = "p2canvas"
-path = "src/bin/p2canvas.rs"
-required-features = ["bevy"]
-
-[[bin]]
-name = "p2menu"
-path = "src/bin/p2menu.rs"
-required-features = ["bevy"]

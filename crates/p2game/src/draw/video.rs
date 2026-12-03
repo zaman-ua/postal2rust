@@ -508,7 +508,6 @@ pub(crate) fn install(game: &mut p2game::boot::Game) {
 }
 
 /// Takes the saved settings as the current ones and answers the menus about them from now on.
-#[cfg(not(feature = "legacy-bevy"))]
 pub(crate) fn start(game: &mut p2game::boot::Game) {
     let v = saved(&mut game.world.vm);
     with_video(|s| *s = v);

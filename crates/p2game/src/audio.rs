@@ -105,7 +105,7 @@ pub fn set_world_paused(paused: bool) {
     }
 }
 
-#[cfg(any(feature = "legacy-bevy", feature = "native-gles"))]
+#[cfg(feature = "window")]
 thread_local! {
     /// The open OS output stream (kept alive for the process; dropping it stops sound).
     static OUTPUT: RefCell<Option<p2sound::device::AudioOutput>> = const { RefCell::new(None) };
@@ -113,7 +113,7 @@ thread_local! {
 
 /// Windowed front ends: opens the default audio device and installs sound mixing into it.
 /// Falls back to a silent engine (with a message) when no device is available.
-#[cfg(any(feature = "legacy-bevy", feature = "native-gles"))]
+#[cfg(feature = "window")]
 pub fn install_with_device(game_dir: PathBuf) -> Rc<Audio> {
     match p2sound::device::AudioOutput::open() {
         Ok(out) => {
@@ -131,7 +131,7 @@ pub fn install_with_device(game_dir: PathBuf) -> Rc<Audio> {
 
 /// Closes the OS output stream. Call before the process exits: a cpal stream dropped during
 /// thread-local teardown joins its (already terminated) audio thread and aborts the process.
-#[cfg(any(feature = "legacy-bevy", feature = "native-gles"))]
+#[cfg(feature = "window")]
 pub fn shutdown_device() {
     if let Some(out) = OUTPUT.with(|o| o.borrow_mut().take()) {
         drop(out);

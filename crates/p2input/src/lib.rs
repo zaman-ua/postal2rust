@@ -7,7 +7,7 @@
 //!   queries (`KEYNAME`, `BINDING2KEYSTR`, `ISKEYBIND`, ...). Targets implement [`InputTarget`],
 //!   which the game host backs with the PlayerController's `input` variables and exec functions.
 //! - [`raw`]: one frame of key, mouse and wheel changes as events, for any window backend.
-//! - `bevy_map` (feature `bevy`), `winit_map` (feature `winit`): their key codes as UE2 keys.
+//! - `winit_map` (feature `winit`): winit key codes as UE2 keys.
 //!
 //! Event flow per frame, as in UE2: each raw event goes `Input::pre_process` (drop repeats), then
 //! to the interactions (`InteractionMaster.Process_KeyEvent`, see p2canvas::natives); if no
@@ -17,12 +17,10 @@
 pub mod bindings;
 pub mod input;
 pub mod keys;
-#[cfg(any(feature = "bevy", feature = "winit"))]
+#[cfg(feature = "winit")]
 mod keytable;
 pub mod raw;
 
-#[cfg(feature = "bevy")]
-pub mod bevy_map;
 #[cfg(feature = "winit")]
 pub mod winit_map;
 

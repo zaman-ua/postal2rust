@@ -1,6 +1,6 @@
 [package]
 name = "p2fx"
-description = "Unreal Engine 2 particle systems (Emitter/ParticleEmitter, Bevy adapter optional), loading POSTAL 2 effects from the user's own install"
+description = "Unreal Engine 2 particle systems (Emitter/ParticleEmitter), loading POSTAL 2 effects from the user's own install"
 edition.workspace = true
 license.workspace = true
 version.workspace = true
@@ -9,15 +9,5 @@ version.workspace = true
 upkg.workspace = true
 uscript = { path = "../uscript" }
 glam = "0.32"
-bevy = { version = "0.19", optional = true }
 p2collide = { path = "../p2collide" }
 
-[features]
-default = []
-# Bevy plugin (placed emitters, ParticleMaterial, VM frame drawing) and the viewer binary.
-bevy = ["dep:bevy"]
-
-[[bin]]
-name = "p2fx"
-path = "src/main.rs"
-required-features = ["bevy"]

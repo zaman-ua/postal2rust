@@ -8,7 +8,6 @@ use std::sync::Arc;
 /// The level a particle system collides with. Insert as a resource (`FxCollision`) to make
 /// `UseCollision` emitters bounce off map geometry.
 #[derive(Clone)]
-#[cfg_attr(feature = "bevy", derive(bevy::prelude::Resource))]
 pub struct FxCollision(pub Arc<World>);
 
 impl Collider for World {

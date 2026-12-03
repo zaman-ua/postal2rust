@@ -14,7 +14,7 @@ pub(crate) fn look_rotation(rot: [i32; 3]) -> Quat {
 
 /// A camera 160 units in front of a pawn along its facing, at eye height, looking back at it:
 /// (position in render space, orientation).
-#[cfg(feature = "native-gles")]
+#[cfg(feature = "window")]
 pub(crate) fn facing(location: [f32; 3], rotation: [i32; 3]) -> (Vec3, Quat) {
     let yaw = rotation[1] as f32 * std::f32::consts::TAU / 65536.0;
     let eye = to_bevy([location[0] + yaw.cos() * 160.0, location[1] + yaw.sin() * 160.0, location[2] + 20.0]);
