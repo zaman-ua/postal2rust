@@ -347,7 +347,7 @@ fn menu_created(vm: &mut Vm, me: Option<ObjId>, _a: &mut [Value], after: bool) {
         for n in ["LockedChoice", "UnlockedChoice"] {
             if let Some(c) = prop_obj(vm, me, n) {
                 call(vm, c, "SetText", vec![Value::Str("Github".into())]);
-                call(vm, c, "SetHelpText", vec![Value::Str(format!("Open the Postal 2 Rust/Bevy source code on GitHub ({REPO_URL})."))]);
+                call(vm, c, "SetHelpText", vec![Value::Str(format!("Open the Postal 2 Rust source code on GitHub ({REPO_URL})."))]);
             }
         }
     }
@@ -424,7 +424,7 @@ fn social_icons(vm: &mut Vm, me: Option<ObjId>, _a: &mut [Value], after: bool) {
 }
 
 /// Main-menu version line shown by this port instead of the install's "Postal2: Steam-int-5100".
-pub(crate) const VERSION_TEXT: &str = "Postal2: Rust/Bevy v1";
+pub(crate) const VERSION_TEXT: &str = "Postal2: Rust (handheld) v1";
 
 /// FontInfo.DrawTextEx(Canvas, CanvasWidth, X, Y, Str, ...): the root window draws
 /// `InstalledDescription - EngineVersion HotfixText` at the bottom left of the main menu.

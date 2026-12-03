@@ -1,6 +1,6 @@
-//! Builds renderable scene data from a map package, independent of the Bevy ECS.
+//! Builds renderable scene data from a map package, independent of any renderer.
 //!
-//! Coordinate convention: Unreal is left-handed Z-up (X forward, Y right). Bevy is right-handed
+//! Coordinate convention: Unreal is left-handed Z-up (X forward, Y right). Render space is right-handed
 //! Y-up. Swapping Y and Z converts between them (a single reflection fixes handedness), and
 //! everything is scaled from Unreal units to roughly metres.
 
@@ -18,12 +18,12 @@ use upkg::{ObjRef, Package, Value, begin_object};
 pub const UU_PER_M: f32 = 52.5;
 
 #[inline]
-pub fn to_bevy(p: [f32; 3]) -> Vec3 {
+pub fn to_render(p: [f32; 3]) -> Vec3 {
     Vec3::new(p[0], p[2], p[1]) / UU_PER_M
 }
 
 #[inline]
-fn dir_to_bevy(p: [f32; 3]) -> Vec3 {
+fn dir_to_render(p: [f32; 3]) -> Vec3 {
     Vec3::new(p[0], p[2], p[1])
 }
 
@@ -72,7 +72,7 @@ pub struct MatData {
     /// `texture`, and the playback rate in frames per second. Empty for still textures.
     pub frames: Vec<u32>,
     /// Shader Opacity glass: drawn after the other translucents (blended terrain layers,
-    /// foliage) as dynmesh glass is. Bevy sorts blended meshes by centre plus depth_bias.
+    /// foliage) as dynmesh glass is. Blended meshes sort by centre plus depth_bias.
     pub glass: bool,
     pub frame_rate: f32,
 }
@@ -139,7 +139,7 @@ pub enum LightShape {
     Spot,
 }
 
-/// A map light converted to Bevy space.
+/// A map light converted to render space.
 pub struct LightData {
     pub shape: LightShape,
     pub position: Vec3,
@@ -160,7 +160,7 @@ pub struct LightData {
 
 /// Combined level sunlight (all LE_Sunlight lights merged).
 pub struct SunData {
-    /// Direction the light travels, Bevy space.
+    /// Direction the light travels, render space.
     pub direction: Vec3,
     pub color: [f32; 3],
     pub brightness: f32,
@@ -209,10 +209,10 @@ pub struct MoverData {
     pub export: usize,
     pub class: String,
     pub tag: Option<String>,
-    /// Base location (metres, Bevy space) and rotation (Unreal rotator) of keyframe 0.
+    /// Base location (metres, render space) and rotation (Unreal rotator) of keyframe 0.
     pub base_pos: Vec3,
     pub base_rot: [i32; 3],
-    /// Keyframe offsets relative to the base: (position delta in metres, Bevy space; rotator).
+    /// Keyframe offsets relative to the base: (position delta in metres, render space; rotator).
     pub keys: Vec<(Vec3, [i32; 3])>,
     /// Seconds to move between keyframes.
     pub move_time: f32,
@@ -436,8 +436,8 @@ impl<'l> Builder<'l> {
         }
         let mut out = Vec::new();
         if let Ok(sm) = read_static_mesh(&obj.pkg, obj.export) {
-            let positions: Vec<[f32; 3]> = sm.positions.iter().map(|&p| to_bevy(p).to_array()).collect();
-            let normals: Vec<[f32; 3]> = sm.normals.iter().map(|&n| dir_to_bevy(n).normalize_or_zero().to_array()).collect();
+            let positions: Vec<[f32; 3]> = sm.positions.iter().map(|&p| to_render(p).to_array()).collect();
+            let normals: Vec<[f32; 3]> = sm.normals.iter().map(|&n| dir_to_render(n).normalize_or_zero().to_array()).collect();
             let uvs = if sm.uvs.len() == positions.len() { sm.uvs.clone() } else { vec![[0.0, 0.0]; positions.len()] };
             // Decide winding once per mesh by comparing triangle normals with vertex normals.
             let mut score = 0.0f32;
@@ -555,7 +555,7 @@ pub fn build_scene(lib: &Library, map: &Arc<Package>, opts: &Options) -> upkg::R
     let sky_zone = model.as_ref().and_then(|m| m.zones.iter().position(|z| map.class_of(*z).eq_ignore_ascii_case("SkyZoneInfo")));
     let sky_ref = sky_zone.and_then(|i| model.as_ref().map(|m| m.zones[i]));
     let sky_origin = sky_ref.and_then(|r| match r {
-        ObjRef::Export(e) => begin_object(map, e).ok().and_then(|(_, p)| p.vector("Location")).map(to_bevy),
+        ObjRef::Export(e) => begin_object(map, e).ok().and_then(|(_, p)| p.vector("Location")).map(to_render),
         _ => None,
     });
     if let Some(model) = &model {
@@ -577,7 +577,7 @@ pub fn build_scene(lib: &Library, map: &Arc<Package>, opts: &Options) -> upkg::R
             let base = Vec3::from(model.points[s.base as usize]);
             let tu = Vec3::from(model.vectors[s.texture_u as usize]);
             let tv = Vec3::from(model.vectors[s.texture_v as usize]);
-            let normal = dir_to_bevy([n.plane[0], n.plane[1], n.plane[2]]).normalize_or_zero();
+            let normal = dir_to_render([n.plane[0], n.plane[1], n.plane[2]]).normalize_or_zero();
             // Lightmap: the node's render-section vertices carry atlas UVs in polygon order.
             let section = (n.light_map >= 0).then(|| model.sections.get(n.section as usize)).flatten();
             let lm_tex = section.map(|sec| sec.light_map_texture).filter(|&t| t >= 0 && (t as usize) < model.light_map_textures.len()).unwrap_or(-1);
@@ -596,7 +596,7 @@ pub fn build_scene(lib: &Library, map: &Arc<Package>, opts: &Options) -> upkg::R
             let poly: Vec<[f32; 3]> = model.node_polygon(n).collect();
             for (k, p) in poly.iter().enumerate() {
                 let d = Vec3::from(*p) - base;
-                md.positions.push(to_bevy(*p).to_array());
+                md.positions.push(to_render(*p).to_array());
                 md.normals.push(normal.to_array());
                 md.uvs.push([d.dot(tu) / usz, d.dot(tv) / vsz]);
                 if lm_tex >= 0 {
@@ -607,8 +607,8 @@ pub fn build_scene(lib: &Library, map: &Arc<Package>, opts: &Options) -> upkg::R
             // Fan triangulation, oriented so the geometric normal matches the plane normal.
             // Use the summed fan normal: BSP polygons often start with collinear vertices (a split
             // edge), which made a single-triangle test degenerate and culled the whole polygon.
-            let p0 = to_bevy(poly[0]);
-            let tri_n = (1..poly.len() - 1).fold(Vec3::ZERO, |acc, k| acc + (to_bevy(poly[k]) - p0).cross(to_bevy(poly[k + 1]) - p0));
+            let p0 = to_render(poly[0]);
+            let tri_n = (1..poly.len() - 1).fold(Vec3::ZERO, |acc, k| acc + (to_render(poly[k]) - p0).cross(to_render(poly[k + 1]) - p0));
             let flip = tri_n.dot(normal) < 0.0;
             for k in 1..(poly.len() as u32 - 1) {
                 if flip {
@@ -625,7 +625,7 @@ pub fn build_scene(lib: &Library, map: &Arc<Package>, opts: &Options) -> upkg::R
     }
 
     // --- Actors ---
-    // Sky zone box (Bevy space): actors placed inside it belong to the sky sub-scene even when their
+    // Sky zone box (render space): actors placed inside it belong to the sky sub-scene even when their
     // saved Region names another zone (sky cylinders are often stored outside the BSP, iLeaf -1).
     let sky_box = sky_world.values().flat_map(|m| m.positions.iter()).fold(None, |acc: Option<(Vec3, Vec3)>, p| {
         let p = Vec3::from(*p);
@@ -655,7 +655,7 @@ pub fn build_scene(lib: &Library, map: &Arc<Package>, opts: &Options) -> upkg::R
             if let Ok((_, p)) = begin_object(map, i) {
                 if let Some(loc) = p.vector("Location") {
                     let yaw = p.rotator("Rotation").map(|r| r[1]).unwrap_or(0) as f32 * std::f32::consts::TAU / 65536.0;
-                    spawn = (to_bevy(loc), Vec3::new(yaw.cos(), 0.0, yaw.sin()));
+                    spawn = (to_render(loc), Vec3::new(yaw.cos(), 0.0, yaw.sin()));
                     spawn_found = true;
                 }
             }
@@ -694,7 +694,7 @@ pub fn build_scene(lib: &Library, map: &Arc<Package>, opts: &Options) -> upkg::R
             lin_b.x_axis.extend(0.0),
             lin_b.y_axis.extend(0.0),
             lin_b.z_axis.extend(0.0),
-            to_bevy(loc).extend(1.0),
+            to_render(loc).extend(1.0),
         );
         let skins = object_array(&props, "Skins");
         let cull = props.float("CullDistance").unwrap_or(0.0) / UU_PER_M;
@@ -727,7 +727,7 @@ pub fn build_scene(lib: &Library, map: &Arc<Package>, opts: &Options) -> upkg::R
                 .map(Arc::new),
             // No StaticMeshInstance (movers/doors, non-static decorations): UE2 lights the actor
             // per actor, zone ambient + AmbientGlow + the lights that reach its location
-            // (bSpecialLit: only bSpecialLit lights). Bevy's dynamic lights ignored the glow and
+            // (bSpecialLit: only bSpecialLit lights). Dynamic lights ignored the glow and
             // special-lit flag (slaughterhouse freezer door 73 vs orig 134, MilitaryBase3 door 58 vs 28).
             None if props.bool("bUnlit") != Some(true) && std::env::var_os("P2VIEW_ACTOR_DYNAMIC").is_none() => {
 actor_static_light(&sm_obj, lin, Vec3::from(loc), props.bool("bSpecialLit") == Some(true), model.as_ref(), bsp.as_deref(), &mut light_cache, map).map(Arc::new)
@@ -804,7 +804,7 @@ actor_static_light(&sm_obj, lin, Vec3::from(loc), props.bool("bSpecialLit") == S
                         Some(Value::Rotator(v)) => Some(*v),
                         _ => None,
                     };
-                    (k == 0 || p.is_some() || r.is_some()).then(|| (to_bevy(p.unwrap_or([0.0; 3])), r.unwrap_or([0; 3])))
+                    (k == 0 || p.is_some() || r.is_some()).then(|| (to_render(p.unwrap_or([0.0; 3])), r.unwrap_or([0; 3])))
                 })
                 .collect();
             movers.push(MoverData {
@@ -814,7 +814,7 @@ actor_static_light(&sm_obj, lin, Vec3::from(loc), props.bool("bSpecialLit") == S
                     Some(Value::Name(n)) => Some(n.clone()),
                     _ => None,
                 },
-                base_pos: to_bevy(props.vector("BasePos").unwrap_or(loc)),
+                base_pos: to_render(props.vector("BasePos").unwrap_or(loc)),
                 base_rot: props.rotator("BaseRot").unwrap_or(rot),
                 keys,
                 move_time: props.float("MoveTime").unwrap_or(1.0),
@@ -907,8 +907,8 @@ actor_static_light(&sm_obj, lin, Vec3::from(loc), props.bool("bSpecialLit") == S
             world.insert(
                 (u32::MAX - b.stats.projectors as u32, -1, 0),
                 MeshData {
-                    positions: d.positions.iter().map(|&p| to_bevy(p).to_array()).collect(),
-                    normals: d.normals.iter().map(|&n| dir_to_bevy(n).normalize_or_zero().to_array()).collect(),
+                    positions: d.positions.iter().map(|&p| to_render(p).to_array()).collect(),
+                    normals: d.normals.iter().map(|&n| dir_to_render(n).normalize_or_zero().to_array()).collect(),
                     uvs: d.uvs,
                     indices: d.indices,
                     material: mat,
@@ -1047,7 +1047,7 @@ fn build_lights(map: &Package, origin: Vec3) -> (Vec<LightData>, Option<SunData>
         let same = std::env::var("P2VIEW_SUN_GROUP_DOT").ok().and_then(|v| v.parse().ok()).unwrap_or(0.985f32);
         let mut groups: Vec<(Vec3, Vec3)> = Vec::new();
         for s in &suns {
-            let d = dir_to_bevy(s.direction()).normalize_or_zero();
+            let d = dir_to_render(s.direction()).normalize_or_zero();
             match groups.iter_mut().find(|g| g.0.dot(d) > same) {
                 Some(g) => g.1 += Vec3::from(s.color()) * s.brightness,
                 None => groups.push((d, Vec3::from(s.color()) * s.brightness)),
@@ -1060,15 +1060,15 @@ fn build_lights(map: &Package, origin: Vec3) -> (Vec<LightData>, Option<SunData>
                 (d, (c / p).to_array(), p)
             })
             .collect();
-        SunData { direction: dir_to_bevy(main.direction()).normalize_or_zero(), color: (c / peak).to_array(), brightness: peak, parts }
+        SunData { direction: dir_to_render(main.direction()).normalize_or_zero(), color: (c / peak).to_array(), brightness: peak, parts }
     });
     let mut lights: Vec<LightData> = all
         .iter()
         .filter(|l| l.kind != LightKind::Sun)
         .map(|l| LightData {
             shape: if l.kind == LightKind::Spot { LightShape::Spot } else { LightShape::Point },
-            position: to_bevy(l.location),
-            direction: dir_to_bevy(l.direction()).normalize_or_zero(),
+            position: to_render(l.location),
+            direction: dir_to_render(l.direction()).normalize_or_zero(),
             color: l.color(),
             brightness: l.brightness,
             range: l.world_radius() / UU_PER_M,
@@ -1484,7 +1484,7 @@ fn build_terrain(b: &mut Builder, map: &Arc<Package>, t: &upkg::terrain::Terrain
             if nrm.z < 0.0 {
                 nrm = -nrm;
             }
-            dir_to_bevy(nrm.to_array()).normalize_or_zero().to_array()
+            dir_to_render(nrm.to_array()).normalize_or_zero().to_array()
         })
         .collect();
     // Quad triangulation shared by all layers so blended layers are exactly coplanar.
@@ -1557,8 +1557,8 @@ fn build_terrain(b: &mut Builder, map: &Arc<Package>, t: &upkg::terrain::Terrain
     }
     let lit = lit_v.as_deref();
     let n = world.len();
-    let positions: Vec<[f32; 3]> = world.iter().map(|p| to_bevy(p.to_array()).to_array()).collect();
-    // Orient triangles to face up (+Y in Bevy).
+    let positions: Vec<[f32; 3]> = world.iter().map(|p| to_render(p.to_array()).to_array()).collect();
+    // Orient triangles to face up (+Y in render space).
     if let Some(tri) = tris.first() {
         let (p0, p1, p2) = (Vec3::from(positions[tri[0] as usize]), Vec3::from(positions[tri[1] as usize]), Vec3::from(positions[tri[2] as usize]));
         if (p1 - p0).cross(p2 - p0).y < 0.0 {

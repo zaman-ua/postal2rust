@@ -1,7 +1,7 @@
 //! Movie playback state matching the UE2 `Movie` natives (Play, Pause, IsPaused, StopNow,
 //! StopAtEnd, IsPlaying, GetWidth, GetHeight) plus the HUD helpers scripts call
 //! (`PlayMovieDirect`, `PlayMovieScaled`, `IsMoviePlaying`, `PauseMovie`, `StopMovie`).
-//! Bevy-independent: the host advances it with [`MoviePlayer::tick`] and uploads
+//! Renderer-independent: the host advances it with [`MoviePlayer::tick`] and uploads
 //! [`MoviePlayer::rgba`] when [`MoviePlayer::tick`] reports a new frame.
 
 use crate::roq::{AUDIO_RATE, Decoder, Event, RoqError};

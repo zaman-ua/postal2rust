@@ -10,7 +10,7 @@
 
 use std::path::{Path, PathBuf};
 
-const TITLE: &str = "Postal 2 Rust/Bevy";
+const TITLE: &str = "Postal 2 Rust";
 
 fn exe_dir() -> PathBuf {
     std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf)).unwrap_or_else(|| PathBuf::from("."))
@@ -93,8 +93,8 @@ pub fn resolve_root(a: &[String], game_flag: Option<&str>) -> Option<PathBuf> {
 /// Folder picker until a valid install is chosen (saved) or the player cancels.
 fn ask(start: Option<PathBuf>) -> Option<PathBuf> {
     let intro = match &start {
-        Some(p) => format!("Postal 2 Rust/Bevy runs on the assets of YOUR OWN copy of POSTAL 2 (no game files are included).\n\nA POSTAL 2 install was found here:\n{}\n\nClick OK and confirm (or pick another) POSTAL 2 folder.", p.display()),
-        None => "Postal 2 Rust/Bevy runs on the assets of YOUR OWN copy of POSTAL 2 (no game files are included).\n\nClick OK and select your POSTAL 2 install folder: the one containing System, Maps and Textures (Steam: ...\\steamapps\\common\\POSTAL2Complete).".to_string(),
+        Some(p) => format!("Postal 2 Rust runs on the assets of YOUR OWN copy of POSTAL 2 (no game files are included).\n\nA POSTAL 2 install was found here:\n{}\n\nClick OK and confirm (or pick another) POSTAL 2 folder.", p.display()),
+        None => "Postal 2 Rust runs on the assets of YOUR OWN copy of POSTAL 2 (no game files are included).\n\nClick OK and select your POSTAL 2 install folder: the one containing System, Maps and Textures (Steam: ...\\steamapps\\common\\POSTAL2Complete).".to_string(),
     };
     if !message(&intro, true) {
         return None;

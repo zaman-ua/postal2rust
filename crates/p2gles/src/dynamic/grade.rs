@@ -15,7 +15,7 @@ pub(super) struct GradePass {
 
 impl Dynamic {
     /// Brightness/contrast/gamma over the whole frame: copies the framebuffer to a texture and draws
-    /// it back through the grade. `offset`/`slope`/`inv_gamma` as the Bevy `Grade` shader.
+    /// it back through the grade. `offset`/`slope`/`inv_gamma` as the old Bevy `Grade` shader.
     pub fn render_grade(&mut self, gl: &glow::Context, size: (u32, u32), offset: f32, slope: f32, inv_gamma: f32) {
         unsafe {
             if self.grade.is_none() {

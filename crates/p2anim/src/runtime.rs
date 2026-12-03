@@ -1,4 +1,4 @@
-//! UE2-style skeletal animation runtime, independent of Bevy.
+//! UE2-style skeletal animation runtime, independent of any renderer.
 //!
 //! One [`AnimInstance`] per animated actor implements the Actor animation natives with UE2
 //! channel semantics:

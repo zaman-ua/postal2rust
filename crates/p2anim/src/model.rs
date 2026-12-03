@@ -1,9 +1,9 @@
 //! Model data of characters and props with no engine in it: skinned sections per level of
-//! detail, static mesh geometry, textures ready for a GPU. [`crate::rig`] makes Bevy assets of
+//! detail, static mesh geometry, textures ready for a GPU. The game's renderer makes GPU assets of
 //! it; the native renderer uploads it as it is.
 
 use crate::runtime::Skeleton;
-pub use crate::space::{UU_PER_M, actor_mat, c_mat, rotator_mat, to_bevy};
+pub use crate::space::{UU_PER_M, actor_mat, c_mat, rotator_mat, to_render};
 use glam::{Mat4, Vec3};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -73,7 +73,7 @@ pub fn lod_sections(lod: &upkg::skeletal::LodModel) -> Vec<(usize, SkinSection)>
         })
         .unzip();
 
-    let pos: Vec<Vec3> = lod.points.iter().map(|&p| to_bevy(p)).collect();
+    let pos: Vec<Vec3> = lod.points.iter().map(|&p| to_render(p)).collect();
     let centroid = pos.iter().copied().sum::<Vec3>() / pos.len().max(1) as f32;
     // The Y/Z swap mirrors the mesh, so pick the winding that makes faces point outward.
     let mut outward = 0.0;
@@ -215,7 +215,7 @@ pub struct StaticGeometry {
 pub fn static_geometry(sm: &upkg::staticmesh::StaticMesh) -> StaticGeometry {
     // Static mesh vertices are in actor units; converted per vertex with the same C as bones, so
     // an actor transform C * M * C^-1 composes correctly.
-    let positions: Vec<[f32; 3]> = sm.positions.iter().map(|p| to_bevy(*p).to_array()).collect();
+    let positions: Vec<[f32; 3]> = sm.positions.iter().map(|p| to_render(*p).to_array()).collect();
     let normals = sm.normals.iter().map(|n| Vec3::new(n[0], n[2], n[1]).normalize_or_zero().to_array()).collect();
     let uvs = if sm.uvs.len() == positions.len() { sm.uvs.clone() } else { vec![[0.0; 2]; positions.len()] };
     // The Y/Z swap mirrors geometry: reverse the winding.

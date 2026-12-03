@@ -4,7 +4,7 @@
 use super::store::Store;
 use glam::{Quat, Vec3};
 use p2fx::draw::{Batches, Key, Look};
-use p2fx::geom::{to_bevy, to_unreal, Batch, View};
+use p2fx::geom::{to_render, to_unreal, Batch, View};
 use p2fx::load::TexData;
 use p2fx::vm::FxFrame;
 use p2gles::bridge::Link;
@@ -118,7 +118,7 @@ impl Effects {
             self.frame = Some(f);
         }
         let (eye, target) = self.frame.as_ref()?.camera?;
-        Some((to_bevy(Vec3::from(eye)), to_bevy(Vec3::from(target))))
+        Some((to_render(Vec3::from(eye)), to_render(Vec3::from(target))))
     }
 
     /// Adds the particle and decal draws as seen from `eye` / `rotation` (render space); those of

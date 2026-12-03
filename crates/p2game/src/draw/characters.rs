@@ -3,7 +3,7 @@
 
 use p2game::host::{ActorAnim, GameHost, resolve_path, skel_actor_world};
 use glam::{Mat4, Vec3};
-use p2scene::scene::{UU_PER_M, to_bevy};
+use p2scene::scene::{UU_PER_M, to_render};
 use std::collections::HashMap;
 use upkg::library::{Library, Obj};
 use uscript::prop;
@@ -58,7 +58,7 @@ pub(crate) fn bounds(vm: &Vm, a: ObjId, x: &ActorAnim) -> Option<(Vec3, f32)> {
     }
     // Twice the bind pose's reach covers stretched poses.
     let radius = (x.inst.skeleton.reach() * draw_scale(vm, a) * 2.0 / UU_PER_M).max(MIN_RADIUS);
-    Some((to_bevy(vm.actor_loc(a)), radius))
+    Some((to_render(vm.actor_loc(a)), radius))
 }
 
 /// Mesh space -> world (Unreal space) for the actor's posed bones.

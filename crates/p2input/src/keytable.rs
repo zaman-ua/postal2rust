@@ -1,5 +1,4 @@
-//! Tables shared by the window backends: Bevy's and winit's key codes carry the same variant
-//! names, so one table serves both.
+//! Key tables of the window backend (winit key codes).
 
 /// Defines `key_from_keycode` (UE2 key for a physical key, US layout names like the original) and
 /// `char_from_keycode` (the character a key types on that layout) for a `KeyCode` type.

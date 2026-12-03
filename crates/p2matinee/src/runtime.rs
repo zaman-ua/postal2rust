@@ -1,4 +1,4 @@
-//! Matinee scene playback as a Bevy-independent runtime.
+//! Matinee scene playback as a renderer-independent runtime.
 //!
 //! The scene timeline is the concatenation of its actions (`TotalSceneTime` = sum of action
 //! durations; with `bConstantPathVelocity` an action lasts `PathLength / PathVelocity`). Each

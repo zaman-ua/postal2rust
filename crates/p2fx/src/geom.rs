@@ -1,6 +1,6 @@
 //! CPU geometry for particles: billboards (with every UseDirectionAs mode), sub-UV frames and frame
 //! blending, strips, spark trails, beams and mesh particles. Everything is built in Unreal space
-//! and converted to Bevy space on output, so one vertex batch is produced per sub-emitter.
+//! and converted to render space on output, so one vertex batch is produced per sub-emitter.
 
 use crate::load::{FxEmitter, MeshData};
 use crate::sim::{EmitterState, Owner, Particle, Rng, direction_rotator, rotator_matrix};
@@ -10,19 +10,19 @@ use upkg::emitter::{EmitterKind, ParticleEmitter};
 /// Unreal units per metre (same scale as p2view / p2anim).
 pub const UU_PER_M: f32 = 52.5;
 
-/// Unreal space to Bevy space (swap Y/Z, scale to metres).
+/// Unreal space to render space (swap Y/Z, scale to metres).
 #[inline]
-pub fn to_bevy(p: Vec3) -> Vec3 {
+pub fn to_render(p: Vec3) -> Vec3 {
     Vec3::new(p.x, p.z, p.y) / UU_PER_M
 }
 
-/// Bevy space to Unreal space.
+/// render space to Unreal space.
 #[inline]
 pub fn to_unreal(p: Vec3) -> Vec3 {
     Vec3::new(p.x, p.z, p.y) * UU_PER_M
 }
 
-/// Bevy rotation matrix to the equivalent Unreal-space rotation.
+/// Render-space rotation matrix to the equivalent Unreal-space rotation.
 pub fn rot_to_unreal(m: Mat3) -> Mat3 {
     let s = Mat3::from_cols(Vec3::X, Vec3::Z, Vec3::Y);
     s * m * s
@@ -37,7 +37,7 @@ pub struct View {
     pub right: Vec3,
 }
 
-/// Vertex arrays for one batch (Bevy space).
+/// Vertex arrays for one batch (render space).
 #[derive(Default, Clone, Debug)]
 pub struct Batch {
     pub positions: Vec<[f32; 3]>,
@@ -64,7 +64,7 @@ impl Batch {
 
     fn push(&mut self, p: Vec3, uv0: [f32; 2], uv1: [f32; 2], color: [f32; 4], blend: f32) -> u32 {
         let i = self.positions.len() as u32;
-        self.positions.push(to_bevy(p).to_array());
+        self.positions.push(to_render(p).to_array());
         self.uv0.push(uv0);
         self.uv1.push(uv1);
         self.colors.push(color);
@@ -395,7 +395,7 @@ pub fn build_mesh_section(def: &ParticleEmitter, st: &EmitterState, owner: &Owne
             let idx = *remap.entry(i).or_insert_with(|| {
                 let v = Vec3::from(mesh.positions[i as usize]);
                 let uv = mesh.uvs[i as usize];
-                out.positions.push(to_bevy(loc + rot * (v * scale)).to_array());
+                out.positions.push(to_render(loc + rot * (v * scale)).to_array());
                 out.uv0.push(uv);
                 out.uv1.push(uv);
                 out.colors.push(color);
@@ -462,6 +462,6 @@ mod tests {
     #[test]
     fn space_conversion_round_trip() {
         let p = Vec3::new(1.0, 2.0, 3.0);
-        assert!((to_unreal(to_bevy(p)) - p).length() < 1e-5);
+        assert!((to_unreal(to_render(p)) - p).length() < 1e-5);
     }
 }

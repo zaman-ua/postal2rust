@@ -1,7 +1,6 @@
 //! The HUD and menus straight from the canvas queue: [`p2canvas::batch::Batcher`] groups the
 //! frame's items into draw calls and the batches go to p2gles as packed meshes, with no engine
-//! assets or entities in between (the Bevy frontend can still go through p2canvas's Bevy meshes:
-//! `P2GAME_GLES_HUD_BEVY=1`).
+//! assets or entities in between.
 
 use p2canvas::batch::{Batch, Batcher, Quads, TexImage};
 use p2canvas::canvas::Canvas;
@@ -12,7 +11,7 @@ use p2scene::scene::PixelFormat;
 use std::sync::Arc;
 
 /// Key spaces of the HUD's GPU meshes (one per batch slot, rewritten every frame) and textures.
-/// Bevy asset keys are hashes, so these fixed high prefixes do not meet them in practice.
+/// Other mesh keys are hashes, so these fixed high prefixes do not meet them in practice.
 const MESH_KEYS: u64 = 0xC0A5_0000_0000_0000;
 const TEXTURE_KEYS: u64 = 0xC0A6_0000_0000_0000;
 

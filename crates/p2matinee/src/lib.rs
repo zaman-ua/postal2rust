@@ -2,7 +2,7 @@
 //!
 //! * [`scene`]: decodes `SceneManager`, `InterpolationPoint`, `ActionMoveCamera` /
 //!   `ActionPause` and the `SubAction*` objects from a map package.
-//! * [`runtime`]: [`runtime::ScenePlayer`], a Bevy-independent playback runtime implementing
+//! * [`runtime`]: [`runtime::ScenePlayer`], a renderer-independent playback runtime implementing
 //!   `GetTotalSceneTime`, `Trigger`, the `SceneStarted` / `SceneEnded` events, path
 //!   interpolation, camera orientation modes and sub-action effects.
 

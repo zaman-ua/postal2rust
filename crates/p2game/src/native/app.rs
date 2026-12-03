@@ -27,7 +27,7 @@ use p2game::boot::Game;
 use p2game::frontend::{draw_scene_titles, player_camera, FrameInput, Frontend};
 use p2gles::bridge::{self, CameraFrame, Cmd, Done, Frame, Link, View};
 use p2gles::dynamic::Env;
-use p2scene::scene::to_bevy;
+use p2scene::scene::to_render;
 use std::path::PathBuf;
 use std::time::Instant;
 use winit::application::ApplicationHandler;
@@ -322,14 +322,14 @@ impl App {
         let aspect = w as f32 / h as f32;
         if let Some(view) = p2game::cinema::cinema().and_then(|c| c.view.borrow().clone()) {
             let l = view.location;
-            self.camera.eye = to_bevy([l.x, l.y, l.z]);
+            self.camera.eye = to_render([l.x, l.y, l.z]);
             self.camera.rotation = cinema_rotation(view.rotation);
             self.camera.fov = view.fov.unwrap_or(DEFAULT_FOV_DEG).clamp(1.0, 170.0).to_radians();
         } else {
             if let Some(pc) = self.game.player_controller
                 && let Some((eye, rotation)) = player_camera(&mut self.game.world.vm, pc, out.game_look, out.player_view)
             {
-                self.camera.eye = to_bevy(eye);
+                self.camera.eye = to_render(eye);
                 self.camera.rotation = look_rotation(rotation);
             }
             self.camera.fov = player_fov(&self.game, aspect).unwrap_or(DEFAULT_FOV_DEG.to_radians());

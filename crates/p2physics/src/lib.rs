@@ -1,4 +1,4 @@
-//! UE2 actor physics for POSTAL 2, independent of Bevy and of the script VM.
+//! UE2 actor physics for POSTAL 2, independent of the renderer and of the script VM.
 //!
 //! - [`PhysWorld`] holds the level's static collision (a [`p2collide::World`]) and dynamic
 //!   actors ([`Actor`]: cylinders, static mesh colliders, brush volumes) in a spatial hash.

@@ -1,16 +1,16 @@
-//! Unreal <-> render space conversions (glam only, no Bevy).
+//! Unreal <-> render space conversions (glam only).
 
 use glam::{Mat3, Mat4, Vec3, Vec4};
 
 /// Unreal units per metre (same scale as p2view).
 pub const UU_PER_M: f32 = 52.5;
 
-/// Unreal space to Bevy space (swap Y/Z, scale to metres).
+/// Unreal space to render space (swap Y/Z, scale to metres).
 pub fn c_mat() -> Mat4 {
     Mat4::from_cols(Vec4::X / UU_PER_M, Vec4::Z / UU_PER_M, Vec4::Y / UU_PER_M, Vec4::W)
 }
 
-pub fn to_bevy(p: [f32; 3]) -> Vec3 {
+pub fn to_render(p: [f32; 3]) -> Vec3 {
     Vec3::new(p[0], p[2], p[1]) / UU_PER_M
 }
 

@@ -52,7 +52,7 @@ impl Lighting {
 
     /// The one directional light of the frame, (direction, linear colour): the brighter of the
     /// level sun and the view model's key light (in the level sun's colour, shining along
-    /// `key_direction`), which the Bevy frontend's GLES path likewise lights everything with.
+    /// `key_direction`), which the old Bevy frontend's GLES path likewise lit everything with.
     pub(super) fn directional(&self, key_direction: Vec3) -> (Vec3, [f32; 3]) {
         let key = Sunlight { direction: key_direction, color: self.sun.map_or([1.0; 3], |s| s.color), lux: key_lux() };
         let light = self.sun.filter(|s| s.lux > key.lux).unwrap_or(key);

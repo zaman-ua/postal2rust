@@ -422,7 +422,7 @@ mod tests {
     }
 }
 
-/// One UE2 input event produced by a frontend (Bevy, winit, a test driver) in a frame.
+/// One UE2 input event produced by a frontend (winit, a test driver) in a frame.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct InputEvent {
     pub key: crate::Key,

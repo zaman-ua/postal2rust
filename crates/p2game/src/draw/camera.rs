@@ -2,7 +2,7 @@
 
 use glam::{Mat3, Quat, Vec3};
 use p2game::boot::Game;
-use p2scene::scene::{UU_PER_M, to_bevy};
+use p2scene::scene::{UU_PER_M, to_render};
 
 /// Vertical field of view of the window camera until script says otherwise.
 pub(crate) const DEFAULT_FOV_DEG: f32 = 75.0;
@@ -17,8 +17,8 @@ pub(crate) fn look_rotation(rot: [i32; 3]) -> Quat {
 #[cfg(feature = "window")]
 pub(crate) fn facing(location: [f32; 3], rotation: [i32; 3]) -> (Vec3, Quat) {
     let yaw = rotation[1] as f32 * std::f32::consts::TAU / 65536.0;
-    let eye = to_bevy([location[0] + yaw.cos() * 160.0, location[1] + yaw.sin() * 160.0, location[2] + 20.0]);
-    (eye, looking_along(to_bevy(location) - eye))
+    let eye = to_render([location[0] + yaw.cos() * 160.0, location[1] + yaw.sin() * 160.0, location[2] + 20.0]);
+    (eye, looking_along(to_render(location) - eye))
 }
 
 /// The orientation of a cutscene camera, built from the angles rather than by looking along a
@@ -74,7 +74,7 @@ impl CameraScript {
         let (_, v) = self.steps.iter().rev().find(|(f, _)| frame >= *f)?;
         let (yaw, pitch) = (v[3] * ANGLE, v[4] * ANGLE);
         // Unreal yaw turns +X toward +Y; render space maps Unreal (x, y, z) to (x, z, y).
-        Some((to_bevy([v[0], v[1], v[2]]), Vec3::new(yaw.cos() * pitch.cos(), pitch.sin(), yaw.sin() * pitch.cos())))
+        Some((to_render([v[0], v[1], v[2]]), Vec3::new(yaw.cos() * pitch.cos(), pitch.sin(), yaw.sin() * pitch.cos())))
     }
 }
 

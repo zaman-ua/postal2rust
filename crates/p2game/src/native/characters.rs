@@ -8,7 +8,7 @@ use p2anim::model::{c_mat, rig_model, skin_alpha, RigData, SkinAlpha, SkinSectio
 use p2game::host::{ActorAnim, GameHost};
 use p2gles::bridge::{Link, View};
 use p2gles::dynamic::{Blend, Draw, Light, MeshIn};
-use p2scene::scene::to_bevy;
+use p2scene::scene::to_render;
 use std::collections::HashMap;
 use std::sync::Arc;
 use upkg::library::{Library, Obj};
@@ -207,7 +207,7 @@ impl Characters {
                 continue;
             }
             if !rig.mesh.lods.is_empty() {
-                let distance = (view.pos - to_bevy(vm.actor_loc(a))).length() / draw_scale(vm, a);
+                let distance = (view.pos - to_render(vm.actor_loc(a))).length() / draw_scale(vm, a);
                 rig.lod = pick_lod(distance, rig.lod, rig.mesh.lods.len() + 1);
             }
             // A rig whose actor lost its animation instance keeps its last pose.
@@ -215,7 +215,7 @@ impl Characters {
                 rig.skin(mesh_to_world(vm, a, x), x);
             }
             let Some(pose) = &rig.pose else { continue };
-            // A sphere of 3 m about the root bone, as the Bevy frontend culls.
+            // A sphere of 3 m about the root bone, as the old Bevy frontend culled.
             let Some(root) = pose.first().zip(rig.mesh.inverse_bind.first()).map(|(skin, bind)| (*skin * bind.inverse()).w_axis.truncate()) else { continue };
             let distance = (root - view.pos).length();
             if !view.sees_at_distance(root, 3.0, distance) {

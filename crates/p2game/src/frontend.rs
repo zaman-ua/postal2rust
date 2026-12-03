@@ -1,9 +1,9 @@
-//! The engine-side front end, without Bevy: the viewport / interaction master / shell menu
+//! The engine-side front end: the viewport / interaction master / shell menu
 //! (p2canvas `MenuHost`), key events through the interactions and then the User.ini bindings into
 //! the PlayerController, `PlayerTick`, and the HUD and interaction render passes through the
 //! script Canvas.
 //!
-//! The windowed mode (ui.rs) feeds it Bevy input and draws the canvas items it leaves in the
+//! The window (native/) feeds it winit input and draws the canvas items it leaves in the
 //! p2canvas context. `--smoke` (smoke.rs) feeds it scripted input headlessly. Both run the same
 //! frame code.
 //!

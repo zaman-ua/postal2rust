@@ -11,7 +11,7 @@
 //! `AbandonProjector(Lifetime)` it is owned by the level and disappears after `Lifetime` seconds
 //! (forever when 0); `DetachProjector` removes it immediately.
 
-use crate::geom::{Batch, to_bevy};
+use crate::geom::{Batch, to_render};
 use crate::load::{FxLibrary, TexData};
 use glam::{Mat3, Vec3};
 use std::collections::HashMap;
@@ -36,7 +36,7 @@ pub struct DecalSpec {
     pub targets: p2collide::TraceFlags,
 }
 
-/// One decal ready to draw (Bevy space).
+/// One decal ready to draw (render space).
 pub struct DecalDraw {
     pub id: u64,
     pub batch: Batch,
@@ -213,7 +213,7 @@ impl DecalSpec {
             let start = out.positions.len() as u32;
             for q in &poly {
                 let w = self.location + fx * q.x + fy * q.y + fz * q.z + n * 0.4;
-                out.positions.push(to_bevy(w).to_array());
+                out.positions.push(to_render(w).to_array());
                 let g = q.x.max(0.0) * self.spread;
                 out.uv0.push([0.5 + q.y / (2.0 * (self.half_w + g)), 0.5 - q.z / (2.0 * (self.half_h + g))]);
                 out.uv1.push([0.0, 0.0]);

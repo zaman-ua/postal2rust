@@ -21,8 +21,8 @@
 //! `P2Emitter.ThickLineCylinderCollide / FireHurtRadius`, and `Projector.AttachProjector /
 //! DetachProjector / AbandonProjector` (dynamic decals, see [`crate::decal`]).
 //!
-//! Rendering is decoupled: [`FxWorld::snapshot`] produces Send data ([`FxFrame`]) that a Bevy
-//! front end draws (Bevy: `FxVmPlugin`, GLES: p2game). Headless runs simply never take snapshots.
+//! Rendering is decoupled: [`FxWorld::snapshot`] produces Send data ([`FxFrame`]) that the
+//! game frontend draws (p2game, through `draw`). Headless runs simply never take snapshots.
 
 use uscript::prop;
 use crate::decal::{DecalSpec, Decals};

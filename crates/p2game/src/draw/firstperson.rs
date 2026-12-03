@@ -97,7 +97,7 @@ pub(crate) fn camera_pose(c: &p2canvas::natives::Camera) -> (Vec3, Vec3, Vec3) {
     // reflection, so the axes are mapped directly rather than decomposing a matrix.
     let r = p2anim::space::rotator_mat(c.rotation);
     let swap = |v: Vec3| Vec3::new(v.x, v.z, v.y);
-    (p2anim::space::to_bevy(c.location), swap(r.x_axis.truncate()).normalize_or_zero(), swap(r.z_axis.truncate()).normalize_or_zero())
+    (p2anim::space::to_render(c.location), swap(r.x_axis.truncate()).normalize_or_zero(), swap(r.z_axis.truncate()).normalize_or_zero())
 }
 
 /// Illuminance of the view model's key light (`P2GAME_FP_KEY`).

@@ -1,6 +1,6 @@
 //! Terrain decoration layers (DecoLayers) scattered as static mesh instances.
 
-use crate::scene::{Builder, DecoInstance, UU_PER_M, to_bevy};
+use crate::scene::{Builder, DecoInstance, UU_PER_M, to_render};
 use glam::{Mat4, Quat, Vec3};
 use std::sync::Arc;
 use upkg::Package;
@@ -86,13 +86,13 @@ pub fn build_deco(b: &mut Builder, map: &Arc<Package>, t: &Terrain, clip: Option
                         let (lo, hi) = d.scale_multiplier[i];
                         lo + (hi - lo) * s_t.unwrap_or(sr[i])
                     };
-                    // Unreal X, Y, Z scale -> Bevy X, Z, Y.
+                    // Unreal X, Y, Z scale -> render X, Z, Y.
                     let scale = Vec3::new(sc(0), sc(2), sc(1));
                     let mut rot = if d.align_to_terrain { Quat::from_rotation_arc(Vec3::Y, up) } else { Quat::IDENTITY };
                     if d.random_yaw {
                         rot *= Quat::from_rotation_y(yaw_r * std::f32::consts::TAU);
                     }
-                    let transform = Mat4::from_scale_rotation_translation(scale, rot, to_bevy(pos.to_array()));
+                    let transform = Mat4::from_scale_rotation_translation(scale, rot, to_render(pos.to_array()));
                     for (mesh, material) in &sections {
                         out.push(DecoInstance { mesh: *mesh, material: *material, transform, fade });
                     }

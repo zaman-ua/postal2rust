@@ -2,7 +2,7 @@
 //! anything not `bStatic`): following them from the VM. Shared by the frontends.
 
 use glam::{Affine3A, Mat3, Vec3};
-use p2scene::scene::to_bevy;
+use p2scene::scene::to_render;
 use uscript::vm::{ObjId, Value, Vm};
 
 /// Unreal angle units to radians.
@@ -21,7 +21,7 @@ fn placement(loc: [f32; 3], rot: [i32; 3], scale: [f32; 3]) -> Affine3A {
     let m = Mat3::from_cols(fwd * scale[0], right * scale[1], up * scale[2]);
     // Unreal (X, Y, Z) maps to render space (X, Z, Y); the swap is its own inverse.
     let swap = Mat3::from_cols(Vec3::X, Vec3::Z, Vec3::Y);
-    Affine3A::from_mat3_translation(swap * m * swap, to_bevy(loc))
+    Affine3A::from_mat3_translation(swap * m * swap, to_render(loc))
 }
 
 #[derive(Clone, Copy, PartialEq)]

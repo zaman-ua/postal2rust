@@ -202,7 +202,7 @@ impl ApplicationHandler for App {
         // Camera.
         match self.args.cam {
             Some(v) => {
-                self.pos = scene::to_bevy([v[0], v[1], v[2]]);
+                self.pos = scene::to_render([v[0], v[1], v[2]]);
                 self.yaw = v[3] * ROT;
                 self.pitch = v[4] * ROT;
             }

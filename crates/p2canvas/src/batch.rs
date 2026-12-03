@@ -3,8 +3,8 @@
 //! Immediate mode, like the original: every frame the Canvas queue is rebuilt from scratch. Runs of
 //! consecutive items that share a material, style and filtering become one batch (one draw call),
 //! in call order. Materials are evaluated once per (material, style, filtering) and again every
-//! frame only when animated; textures are decoded once. Render adapters (the Bevy plugin in
-//! `render`, the GLES front end in p2game) turn [`Batch`]es and [`TexImage`]s into their own
+//! frame only when animated; textures are decoded once. The renderer (the GLES front end in
+//! p2game) turn [`Batch`]es and [`TexImage`]s into their own
 //! objects, keyed by the stable ids handed out here.
 
 use crate::canvas::DrawItem;
@@ -58,7 +58,7 @@ static BC_PASSTHROUGH: std::sync::atomic::AtomicBool = std::sync::atomic::Atomic
 
 /// Lets [`load_image`] hand DXT1/3/5 textures over undecoded (`TexImage::bc`): a 1024x1024 sheet is 1 MB instead of 4, and the
 /// GL thread's upload of it is a fraction of the ~50 ms the RGBA8 copy took (a HUD page appearing in the middle of a fight).
-/// Only for adapters that take block-compressed data (the GLES host); the Bevy plugin decodes everything.
+/// Only for adapters that take block-compressed data (the GLES host).
 pub fn set_bc_passthrough(on: bool) {
     BC_PASSTHROUGH.store(on, std::sync::atomic::Ordering::Relaxed);
 }
