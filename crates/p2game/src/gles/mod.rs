@@ -47,7 +47,12 @@ pub struct Gles {
     hud: hud::DirectHud,
     /// Screenshot entities waiting for the frame being drawn.
     capturing: Vec<Entity>,
+    /// Frames held back in a row while a level's world waits to be baked.
+    held: u32,
 }
+
+/// Longest such hold: should the bake never come, the picture must not stay frozen.
+const HOLD_FRAMES: u32 = 8;
 
 impl Gles {
     fn create(window: &(impl HasWindowHandle + HasDisplayHandle), size: (u32, u32), vsync: bool) -> Result<Gles, String> {
@@ -56,7 +61,7 @@ impl Gles {
         let surfaces = unsafe { backend::surfaces(window, size, vsync) }?;
         let link = backend::link_from_env(surfaces)?;
         println!("gles: rendering on {}", if link.threaded() { "its own thread" } else { "the main thread" });
-        Ok(Gles { link, assets: default(), stats: default(), hud: default(), capturing: Vec::new() })
+        Ok(Gles { link, assets: default(), stats: default(), hud: default(), capturing: Vec::new(), held: 0 })
     }
 
     /// Frees the previous level's world; the new one is baked a couple of script frames later.

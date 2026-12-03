@@ -1,6 +1,7 @@
 //! The per-frame system: collect from the ECS and hand the frame to the backend.
 
 use super::backend::{CameraFrame, Cmd, Done, Drawn, Frame};
+use super::bake::PendingBake;
 use super::collect::{Cameras, Hud, Pass, SceneMeshes};
 use super::Gles;
 use bevy::prelude::*;
@@ -100,6 +101,7 @@ pub(super) fn draw_frame(
     images: Res<Assets<Image>>,
     grade: Query<&crate::settings::Grade>,
     screenshots: Query<Entity, With<Screenshot>>,
+    pending: Option<NonSend<Option<PendingBake>>>,
     mut commands: Commands,
 ) {
     let Some(mut gles) = gles else { return };
@@ -124,6 +126,15 @@ pub(super) fn draw_frame(
         gles.finished(done, &mut commands);
     }
     let waited = start.elapsed() - collected;
+
+    // A level just loaded: its characters and props are in the ECS, its buildings and ground only
+    // after the bake, a few script frames later. Keep the previous picture on screen until the world
+    // is there instead of showing people standing in the void (their textures upload meanwhile).
+    if pending.is_some_and(|p| p.is_some()) && gles.held < super::HOLD_FRAMES {
+        gles.held += 1;
+        return;
+    }
+    gles.held = 0;
 
     // Screenshot requests (Bevy's own capture needs its renderer): read the finished frame. A
     // request stays an entity until its picture arrives, so one capture runs at a time.
