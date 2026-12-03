@@ -176,29 +176,42 @@ pub struct IniConfig {
     user: Ini,
     system_dir: PathBuf,
     others: std::cell::RefCell<std::collections::HashMap<String, Option<Ini>>>,
+    /// (file, section) -> lowercased key -> its indexed values. Every config property of every
+    /// class asks once at a level load, and some sections are thousands of lines long.
+    sections: std::cell::RefCell<std::collections::HashMap<(String, String), std::rc::Rc<SectionValues>>>,
 }
+
+type SectionValues = std::collections::HashMap<String, Vec<(usize, String)>>;
 
 impl IniConfig {
     pub fn new(cfg: &BootConfig) -> Self {
-        Self { main: cfg.main.clone(), user: cfg.user.clone(), system_dir: cfg.system_dir.clone(), others: Default::default() }
+        Self { main: cfg.main.clone(), user: cfg.user.clone(), system_dir: cfg.system_dir.clone(), others: Default::default(), sections: Default::default() }
     }
 }
 
-fn indexed(ini: &Ini, section: &str, key: &str) -> Vec<(usize, String)> {
-    ini.section(section).map(|s| s.get_indexed(key).into_iter().map(|(i, v)| (i, v.to_string())).collect()).unwrap_or_default()
+fn indexed(ini: &Ini, section: &str) -> SectionValues {
+    let Some(s) = ini.section(section) else { return Default::default() };
+    s.indexed_by_key().into_iter().map(|(k, v)| (k, v.into_iter().map(|(i, v)| (i, v.to_string())).collect())).collect()
 }
 
 impl uscript::config::ConfigSource for IniConfig {
     fn values(&self, file: &str, section: &str, key: &str) -> Vec<(usize, String)> {
         let f = file.to_ascii_lowercase();
-        if matches!(f.as_str(), "postal2.ini" | "system.ini" | "default.ini") {
-            return indexed(&self.main, section, key);
-        }
-        if matches!(f.as_str(), "user.ini" | "defuser.ini") {
-            return indexed(&self.user, section, key);
-        }
-        let mut others = self.others.borrow_mut();
-        let ini = others.entry(f).or_insert_with(|| Ini::load(upkg::ci::join(&self.system_dir, file)).ok());
-        ini.as_ref().map(|i| indexed(i, section, key)).unwrap_or_default()
+        let at = (f.clone(), section.to_ascii_lowercase());
+        let known = self.sections.borrow().get(&at).cloned();
+        let values = known.unwrap_or_else(|| {
+            let values = std::rc::Rc::new(match f.as_str() {
+                "postal2.ini" | "system.ini" | "default.ini" => indexed(&self.main, section),
+                "user.ini" | "defuser.ini" => indexed(&self.user, section),
+                _ => {
+                    let mut others = self.others.borrow_mut();
+                    let ini = others.entry(f).or_insert_with(|| Ini::load(upkg::ci::join(&self.system_dir, file)).ok());
+                    ini.as_ref().map(|i| indexed(i, section)).unwrap_or_default()
+                }
+            });
+            self.sections.borrow_mut().insert(at, values.clone());
+            values
+        });
+        values.get(&key.to_ascii_lowercase()).cloned().unwrap_or_default()
     }
 }

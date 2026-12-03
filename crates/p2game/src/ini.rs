@@ -29,6 +29,18 @@ pub struct Section {
     pub entries: Vec<Entry>,
 }
 
+/// The entries of one key as (N, value), sorted by N; a later entry for the same N wins.
+fn indexed<'a>(entries: impl Iterator<Item = &'a Entry>) -> Vec<(usize, &'a str)> {
+    let mut next = 0;
+    let mut out: std::collections::BTreeMap<usize, &str> = Default::default();
+    for e in entries {
+        let i = e.index.unwrap_or(next);
+        next = i + 1;
+        out.insert(i, &e.value);
+    }
+    out.into_iter().collect()
+}
+
 impl Section {
     /// First value of a key (case-insensitive), ignoring indexed entries.
     pub fn get(&self, key: &str) -> Option<&str> {
@@ -42,18 +54,16 @@ impl Section {
 
     /// Indexed values `Key[N]=` as (N, value), sorted by N. Plain repeated keys are numbered in order.
     pub fn get_indexed(&self, key: &str) -> Vec<(usize, &str)> {
-        let mut next = 0;
-        let mut out: Vec<(usize, &str)> = Vec::new();
-        for e in self.entries.iter().filter(|e| e.key.eq_ignore_ascii_case(key)) {
-            let i = e.index.unwrap_or(next);
-            next = i + 1;
-            match out.iter_mut().find(|(k, _)| *k == i) {
-                Some(slot) => slot.1 = &e.value,
-                None => out.push((i, &e.value)),
-            }
+        indexed(self.entries.iter().filter(|e| e.key.eq_ignore_ascii_case(key)))
+    }
+
+    /// [`Section::get_indexed`] of every key at once, keyed by the lowercased key.
+    pub fn indexed_by_key(&self) -> std::collections::HashMap<String, Vec<(usize, &str)>> {
+        let mut keys: std::collections::HashMap<String, Vec<&Entry>> = Default::default();
+        for e in &self.entries {
+            keys.entry(e.key.to_ascii_lowercase()).or_default().push(e);
         }
-        out.sort_by_key(|(i, _)| *i);
-        out
+        keys.into_iter().map(|(k, v)| (k, indexed(v.into_iter()))).collect()
     }
 
     fn apply(&mut self, op: char, key: &str, index: Option<usize>, value: &str) {
