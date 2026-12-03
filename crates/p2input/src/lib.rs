@@ -17,6 +17,7 @@
 pub mod bindings;
 pub mod input;
 pub mod keys;
+#[cfg(any(feature = "bevy", feature = "winit"))]
 mod keytable;
 pub mod raw;
 

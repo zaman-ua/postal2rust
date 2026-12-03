@@ -794,7 +794,7 @@ thread_local! {
     static PREFETCH: RefCell<Option<(String, std::thread::JoinHandle<upkg::Result<LoadedMap>>)>> = const { RefCell::new(None) };
 }
 
-type MapHook = fn(&std::sync::Arc<upkg::library::Library>, &std::sync::Arc<upkg::Package>);
+pub type MapHook = fn(&std::sync::Arc<upkg::library::Library>, &std::sync::Arc<upkg::Package>);
 static ON_PREFETCH: std::sync::OnceLock<MapHook> = std::sync::OnceLock::new();
 
 /// `hook` is called by every [`prefetch`] with the map about to be loaded, for other work that only

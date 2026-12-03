@@ -10,7 +10,7 @@
 //! Controls: hold the right mouse button to look, WASD to move, Q/E down/up, Shift faster,
 //! P pauses script ticking, F1 prints stats. `--screenshot FILE` captures after warm-up and exits.
 
-use crate::{Args, open_map};
+use crate::Args;
 use bevy::image::{CompressedImageFormatSupport, CompressedImageFormats};
 use bevy::input::mouse::AccumulatedMouseMotion;
 use bevy::math::{Affine3A, Mat3, Vec3};
@@ -18,7 +18,6 @@ use bevy::prelude::*;
 use bevy::render::view::screenshot::{Screenshot, save_to_disk};
 use p2game::boot::Game;
 use p2game::config::BootConfig;
-use p2game::level::World as P2World;
 use p2view::{outdoor, scene, spawn};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -198,45 +197,9 @@ pub fn run(cfg: BootConfig, args: Args) {
     let screenshot = a.iter().position(|x| x == "--screenshot").and_then(|i| a.get(i + 1)).map(PathBuf::from);
     let unlit = a.iter().any(|x| x == "--unlit");
     let view_npc = a.iter().position(|x| x == "--view-npc").map(|i| a.get(i + 1).and_then(|s| s.parse().ok()).unwrap_or(0));
-    let url = args.map.clone().unwrap_or_else(|| cfg.startup_map.clone());
-    let (map, url_opts) = p2game::boot::split_url(&url);
-    let mut options = format!("{url_opts}{}", args.options);
-    // Scripted test runs (any automation env or --profile-secs/--screenshot) start on Monday
-    // (`SetDay=1`, P2GameInfoSingle's 1-based ForceDayOnStartup) unless a day was given, so
-    // benchmarks and screenshots see the same day every time. `P2GAME_TEST_DAY=N` picks another.
-    let scripted = ["P2GAME_MUTE", "P2GAME_SHOTS", "P2GAME_EXIT", "P2GAME_EXIT_SECS", "P2GAME_EXEC", "P2GAME_REAL", "P2GAME_PILOT", "P2GAME_DEMO_GOTO"].iter().any(|v| std::env::var_os(v).is_some())
-        || a.iter().any(|x| x == "--profile-secs" || x == "--screenshot");
-    if scripted && args.map.is_some() && args.game_class.is_none() && p2game::boot::url_option(&options, "Game").is_none() {
-        // A bare `--map` picks the map's default game (AWPGameInfo on suburbs-3: the weekend,
-        // which has no Monday). Tests play the classic week.
-        options.push_str("?Game=GameTypes.GameSinglePlayer");
-    }
-    if scripted && p2game::boot::url_option(&options, "SetDay").is_none() {
-        let day = std::env::var("P2GAME_TEST_DAY").ok().and_then(|s| s.parse::<i32>().ok()).unwrap_or(1);
-        options.push_str(&format!("?SetDay={day}"));
-    }
-    let game_class = args.game_class.clone().or_else(|| p2game::boot::url_option(&options, "Game"));
-
-    // Script world first: if the map cannot boot there is nothing to show.
-    let mut world = P2World::new(cfg).unwrap_or_else(|e| panic!("VM init failed: {e}"));
-    let pkg = open_map(&world, &map).unwrap_or_else(|| panic!("map {map} not found"));
-    if crate::gles::enabled() {
-        p2game::physics::on_prefetch(crate::draw::level::build_scene_ahead);
-    }
-    p2game::physics::prefetch(world.library(), pkg.clone());
-    let level = world.load_level(pkg);
-    println!("{map}: {} actors instantiated ({:.2} s since boot)", level.stats.actors, boot_secs());
-    let mut game = Game::new(world, level, game_class.as_deref());
-    println!("load: game set up ({:.2} s since boot)", boot_secs());
-    game.begin_play(&options);
-    game.drain_log(false);
-    println!("begin play done: {} live actors, GameInfo {} ({:.2} s since boot)", game.live_actors(), game.game_class, boot_secs());
-    // `P2GAME_SCRIPT_PROFILE=1`: time every script function, native and event; the frame report
-    // prints the most expensive per frame.
-    if std::env::var_os("P2GAME_SCRIPT_PROFILE").is_some() {
-        game.world.vm.profile = true;
-        game.world.vm.profile_script = true;
-    }
+    // With p2gles the map's scene can be built while the level is instantiated.
+    let ahead = crate::gles::enabled().then_some(crate::draw::level::build_scene_ahead as p2game::physics::MapHook);
+    let (game, map) = crate::session::boot(cfg, &args, ahead, boot_secs);
     let mut sim = Sim { game, driven: Vec::new(), paused: false, frames: 0, moved_total: 0, rigs: Default::default(), dynmesh: Default::default(), on_travel: Vec::new(), reload: true, loaded_save: false, merge: None, merged: Vec::new(), merged_check: 0 };
 
     let mut app = App::new();
@@ -511,7 +474,7 @@ fn travel(
     // are handled elsewhere and go straight through.
     if pending.is_none() {
         let Some((map, opts)) = sim.game.take_travel() else { return };
-        let is_level = !map.split('#').next().unwrap_or("").is_empty();
+        let is_level = crate::session::names_level(&map);
         if is_level {
             // The original keeps the last game frame on screen while LoadMap blocks and draws its
             // level-loading progress bar over it: a thin red bar centred near the bottom
@@ -541,24 +504,14 @@ fn travel(
     for e in &loading {
         commands.entity(e).despawn();
     }
-    println!("travel: {map}{opts}");
     let sim = &mut *sim;
-    // `?load=N` (no map): the Load Game menu asks for a save slot, not a level.
-    if map.split('#').next().unwrap_or("").is_empty() {
-        match p2game::boot::url_option(&opts, "load").and_then(|s| s.trim_end_matches('#').parse::<i32>().ok()) {
-            Some(n) => p2game::save::request_load(n),
-            None => eprintln!("travel with no map and no ?load: ignored ({opts})"),
-        }
-        return;
-    }
     let t_travel = std::time::Instant::now();
-    *TRAVEL_START.lock().unwrap_or_else(|p| p.into_inner()) = Some(t_travel);
-    if !sim.game.travel(&map, &opts) {
-        eprintln!("travel to {map} failed: map not found");
+    if crate::session::names_level(&map) {
+        *TRAVEL_START.lock().unwrap_or_else(|p| p.into_inner()) = Some(t_travel);
+    }
+    if !crate::session::travel(&mut sim.game, &map, &opts) {
         return;
     }
-    println!("load: travel boot {:.2} s", t_travel.elapsed().as_secs_f32());
-    sim.game.drain_log(false);
     drop_level_entities(&mut commands, &level, &vm_rigs);
     sim.driven.clear();
     sim.merge = None;
@@ -775,36 +728,11 @@ fn tick_script(time: Res<Time>, keys: Res<ButtonInput<KeyCode>>, ui: Res<crate::
     if sim.paused {
         return;
     }
-    // The engine sends TravelPostAccept at login, before the level's first tick; our window
-    // front end sends it from its first frame. Hold the world until then, so level-start script
-    // (AW intro cinematics unpossessing the player) runs after the day-start setup (#54).
-    if !p2game::frontend::travel_accepted(sim.game.level_serial, sim.game.player_controller) {
-        return;
-    }
-    // Clamp long frames (asset upload stalls) the way the engine caps its tick delta.
-    let dt = time.delta_secs().clamp(0.0, 0.2);
-    let t_tick = std::time::Instant::now();
-    sim.game.tick(dt);
-    if let Some(lim) = std::env::var("P2GAME_SPIKES").ok().and_then(|s| s.parse::<f64>().ok()) {
-        let ms = t_tick.elapsed().as_secs_f64() * 1000.0;
-        if ms > lim {
-            println!("SPIKE world tick {ms:.1} ms");
-        }
-    }
-    sim.game.drain_log(false);
-    // `P2GAME_AUTOLOAD=N`: loads save slot N at script frame 40 (measure the view of a player's save on the board without the menu).
-    if sim.frames == 40 {
-        if let Some(n) = std::env::var("P2GAME_AUTOLOAD").ok().and_then(|s| s.trim().parse::<i32>().ok()) {
-            p2game::save::request_load(n);
-        }
-    }
-    // SaveGame / LoadGame console commands (a load replaces the level: rebuild the scene).
-    let t_save = std::time::Instant::now();
-    for l in p2game::save::process_requests(&mut sim.game) {
-        println!("{l} ({:.0} ms)", t_save.elapsed().as_secs_f64() * 1000.0);
-        if l.starts_with("LoadGame") && !l.contains("failed") {
-            sim.loaded_save = true;
-        }
+    let sim = &mut *sim;
+    match crate::session::step(&mut sim.game, crate::session::clamp_dt(time.delta_secs()), sim.frames) {
+        crate::session::Step::Held => return,
+        // A load replaced the level: `travel` rebuilds the scene.
+        crate::session::Step::Ticked { loaded_save } => sim.loaded_save |= loaded_save,
     }
     sim.frames += 1;
 }

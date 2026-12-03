@@ -30,6 +30,8 @@ mod launch;
 mod sampler;
 #[cfg(any(feature = "legacy-bevy", feature = "native-gles"))]
 mod draw;
+#[cfg(any(feature = "legacy-bevy", feature = "native-gles"))]
+mod session;
 #[cfg(feature = "legacy-bevy")]
 mod cinema_view;
 #[cfg(feature = "legacy-bevy")]
