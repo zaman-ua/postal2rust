@@ -719,6 +719,12 @@ pub fn load_into_with(game: &mut Game, save: std::sync::Arc<Package>, sidecar_pa
     // The map: sidecar, else LevelInfo.Title / Level URL; geometry and nav come from it.
     let map_name = sc.map.clone().or_else(|| level_url_map(&save)).unwrap_or_default();
     st.map = map_name.clone();
+    // Geometry and nav come from the original map; its collision world is built on a worker thread
+    // while the save's objects are instantiated (as for a travel).
+    let map_pkg = game.world.files.path(&map_name).and_then(|p| Package::open(p).ok()).map(std::sync::Arc::new);
+    if let Some(m) = &map_pkg {
+        crate::physics::prefetch(game.world.library(), m.clone());
+    }
     let vm = &mut game.world.vm;
     vm.truncate_objects(game.level.base_objects);
     vm.actors.clear();
@@ -781,7 +787,6 @@ pub fn load_into_with(game: &mut Game, save: std::sync::Arc<Package>, sidecar_pa
         }
     }
     // Hand the level to the game: nav from the original map when available.
-    let map_pkg = game.world.files.path(&map_name).and_then(|p| Package::open(p).ok()).map(std::sync::Arc::new);
     install_loaded_level(game, lv, map_pkg);
     if let Some(physics) = crate::physics::current() {
         physics.restore_saved_actors(&game.world.vm);
