@@ -267,7 +267,7 @@ struct Uniforms {
     cst: glow::UniformLocation,
     atest: glow::UniformLocation,
     fopaque: glow::UniformLocation,
-    use_alpha: glow::UniformLocation,
+    use_alpha: Option<glow::UniformLocation>,
     fog: glow::UniformLocation,
     fog_color: glow::UniformLocation,
     has_atest: bool,
@@ -456,7 +456,7 @@ impl Renderer {
                 let req = |n: &str| loc(n).unwrap_or_else(|| panic!("uniform {n}"));
                 // uAlphaTest is optimised out of the program without discard: use a dummy location then.
                 let atest = loc("uAlphaTest").unwrap_or_else(|| req("uForceOpaque"));
-                let u = Uniforms { vp: req("uVP"), cam: req("uCam"), mode: req("uMode"), cst: req("uConst"), atest, fopaque: req("uForceOpaque"), use_alpha: req("uUseAlphaMap"), fog: req("uFog"), fog_color: req("uFogColor"), has_atest: masked };
+                let u = Uniforms { vp: req("uVP"), cam: req("uCam"), mode: req("uMode"), cst: req("uConst"), atest, fopaque: req("uForceOpaque"), use_alpha: loc("uUseAlphaMap"), fog: req("uFog"), fog_color: req("uFogColor"), has_atest: masked };
                 gl.uniform_1_i32(Some(&req("uTex")), 0);
                 if let Some(l) = loc("uLm") { gl.uniform_1_i32(Some(&l), 1); }
                 if let Some(l) = loc("uAlphaMap") { gl.uniform_1_i32(Some(&l), 2); }
@@ -901,7 +901,7 @@ impl Renderer {
                         gl.uniform_1_i32(Some(&u.mode), k.mode as i32);
                     }
                     if cur_state.map(|s| s.alpha_map != NONE) != Some(k.alpha_map != NONE) {
-                        gl.uniform_1_i32(Some(&u.use_alpha), (k.alpha_map != NONE) as i32);
+                        gl.uniform_1_i32(u.use_alpha.as_ref(), (k.alpha_map != NONE) as i32);
                     }
                     cur_state = Some(k);
                     if k.tex != cur_tex {
