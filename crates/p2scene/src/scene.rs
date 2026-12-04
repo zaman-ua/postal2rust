@@ -200,6 +200,8 @@ pub struct Instance {
     pub zone_ambient: Option<[f32; 3]>,
     /// BSP zone number of the actor's location (0 = unzoned, always drawn).
     pub zone: u8,
+    /// Which section of the actor's static mesh this is (its `Skins` index).
+    pub section: u16,
 }
 
 /// A Mover actor (doors, lifts, lockers). In the shipped maps every mover is a static mesh,
@@ -783,7 +785,7 @@ actor_static_light(&sm_obj, lin, Vec3::from(loc), props.bool("bSpecialLit") == S
                 }
                 None => *default_mat,
             };
-            let inst = Instance { mesh: *mesh, material, transform, cull_distance: cull, export: i, light: light.clone(), glow, unlit: props.bool("bUnlit") == Some(true), zone_ambient, zone };
+            let inst = Instance { mesh: *mesh, material, transform, cull_distance: cull, export: i, light: light.clone(), glow, unlit: props.bool("bUnlit") == Some(true), zone_ambient, zone, section: s.min(u16::MAX as usize) as u16 };
             if in_sky {
                 sky_instances.push(inst);
             } else {
@@ -920,24 +922,7 @@ actor_static_light(&sm_obj, lin, Vec3::from(loc), props.bool("bSpecialLit") == S
     }
 
     // --- Textures, decoded in parallel ---
-    let gpu_bc = opts.gpu_bc;
-    let textures: Vec<TexData> = b.tex_objs.par_iter().map(|(o, op, invert)| match (op, invert) {
-        (_, true) => {
-            let mut t = load_texture(o, false);
-            if t.format == PixelFormat::Rgba8 {
-                for m in t.mips.iter_mut() {
-                    for p in m.chunks_exact_mut(4) {
-                        p[0] = 255 - p[0];
-                        p[1] = 255 - p[1];
-                        p[2] = 255 - p[2];
-                    }
-                }
-            }
-            t
-        }
-        (Some(op), _) => load_texture_opacity(o, op),
-        (None, _) => load_texture(o, gpu_bc),
-    }).collect();
+    let textures = decode_textures(&b.tex_objs, opts.gpu_bc);
     b.stats.textures = textures.len();
     b.stats.bc_textures = textures.iter().filter(|t| t.format != PixelFormat::Rgba8).count();
 
@@ -1018,6 +1003,76 @@ actor_static_light(&sm_obj, lin, Vec3::from(loc), props.bool("bSpecialLit") == S
         portals,
         bsp,
     })
+}
+
+/// Points the instances of map actors whose `Skins` script changed before the level was shown
+/// (game mods replacing materials in `CheckReplacement`, e.g. Workshop HD texture packs) at their
+/// new materials, adding those materials and textures to `data`. `actors` are (map export, the
+/// actor's live Skins resolved); actors whose skins match their map entry are left alone, as are
+/// sections whose live skin is None. Returns how many instances changed.
+pub fn reskin(lib: &Library, map: &Arc<Package>, data: &mut SceneData, actors: &[(usize, Vec<Option<Obj>>)], gpu_bc: bool) -> usize {
+    let key = |o: Option<&Option<Obj>>| o.and_then(|o| o.as_ref()).map(|o| o.key());
+    let mut want: HashMap<usize, &Vec<Option<Obj>>> = HashMap::new();
+    for (e, skins) in actors {
+        if skins.iter().all(Option::is_none) {
+            continue;
+        }
+        let Ok((_, props)) = begin_object(map, *e) else { continue };
+        let saved: Vec<Option<Obj>> = object_array(&props, "Skins").into_iter().map(|r| if r == ObjRef::Null { None } else { lib.resolve(map, r) }).collect();
+        if (0..skins.len().max(saved.len())).any(|i| key(skins.get(i)).is_some_and(|k| Some(k) != key(saved.get(i)))) {
+            want.insert(*e, skins);
+        }
+    }
+    if want.is_empty() {
+        return 0;
+    }
+    let mut b = Builder {
+        lib,
+        mat_ids: HashMap::new(),
+        tex_ids: HashMap::new(),
+        tex_objs: Vec::new(),
+        materials: Vec::new(),
+        mesh_ids: HashMap::new(),
+        mirrored_ids: HashMap::new(),
+        meshes: Vec::new(),
+        stats: Stats::default(),
+    };
+    let (base_mat, base_tex) = (data.materials.len() as u32, data.textures.len() as u32);
+    let mut changed = 0;
+    let sky = data.sky.as_mut().map(|s| &mut s.instances);
+    for inst in data.instances.iter_mut().chain(sky.into_iter().flatten()) {
+        let Some(Some(o)) = want.get(&inst.export).and_then(|s| s.get(inst.section as usize)) else { continue };
+        inst.material = base_mat + b.material_for(Some(o.clone()));
+        changed += 1;
+    }
+    for m in &mut b.materials {
+        m.texture = m.texture.map(|t| t + base_tex);
+        m.frames.iter_mut().for_each(|t| *t += base_tex);
+    }
+    data.materials.append(&mut b.materials);
+    data.textures.extend(decode_textures(&b.tex_objs, gpu_bc));
+    changed
+}
+
+/// Decodes a builder's textures (in parallel): plain, with an opacity mask, or inverted.
+fn decode_textures(objs: &[(Obj, Option<Obj>, bool)], gpu_bc: bool) -> Vec<TexData> {
+    objs.par_iter().map(|(o, op, invert)| match (op, invert) {
+        (_, true) => {
+            let mut t = load_texture(o, false);
+            if t.format == PixelFormat::Rgba8 {
+                for m in t.mips.iter_mut() {
+                    for p in m.chunks_exact_mut(4) {
+                        p[0] = 255 - p[0];
+                        p[1] = 255 - p[1];
+                        p[2] = 255 - p[2];
+                    }
+                }
+            }
+            t
+        }
+        (Some(op), _) => load_texture_opacity(o, op),
+        (None, _) => load_texture(o, gpu_bc),
+    }).collect()
 }
 
 /// Maximum number of point/spot lights spawned (nearest to the start position win).

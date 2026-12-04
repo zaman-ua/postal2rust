@@ -84,9 +84,10 @@ impl Level {
         props.tracker.set_lighting(ActorLighting::new(&map, &actors));
         props.tracker.start_bake_ahead(&lib, &game.world.vm, &map, &actors, game.player_controller);
         let started = std::time::Instant::now();
-        let data = level::take_scene_ahead(&map)
+        let mut data = level::take_scene_ahead(&map)
             .unwrap_or_else(|| scene::build_scene(&lib, &map, &scene::Options { gpu_bc: true, projectors: false }))
             .unwrap_or_else(|e| panic!("scene: {e}"));
+        level::apply_mod_skins(game, &lib, &map, &actors, &mut data);
         println!("load: scene built in {:.2} s", started.elapsed().as_secs_f32());
         link.send(Cmd::DropWorld);
         self.lighting = Lighting::of(&data);

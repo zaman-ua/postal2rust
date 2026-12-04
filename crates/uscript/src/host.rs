@@ -383,6 +383,10 @@ pub struct SpawnParams {
     pub rotation: [i32; 3],
     /// First skin override (`SpawnSkin`).
     pub skin: Option<String>,
+    /// Properties as text, set before the begin-play events (`AddSpawnProperty` +
+    /// `Spawn(..., bUseSpawnProperties)`, RWS's "advanced spawning" that mods use to place actors
+    /// as the editor would).
+    pub props: Vec<(String, String)>,
 }
 
 impl Vm {
@@ -458,6 +462,21 @@ impl Vm {
                 self.set_prop(a, "Skins", Value::Array(s));
             }
         }
+        for (name, text) in &p.props {
+            let c = self.objects[a].class;
+            let Some(si) = self.classes[c].slot(name) else {
+                self.push_log(format!("Spawn: {} has no property {name}", self.classes[c].name));
+                continue;
+            };
+            let ty = self.classes[c].slots[si].ty.clone();
+            // Arrays are written whole, `(a,b)` (Skins).
+            match crate::config::parse_value(self, &ty, text) {
+                Some(v) => {
+                    self.set_prop(a, name, v);
+                }
+                None => self.push_log(format!("Spawn: bad value for {name}: {text}")),
+            }
+        }
         self.actors.push(a);
         let tp = self.profile.then(std::time::Instant::now);
         let h = self.host();
@@ -474,6 +493,18 @@ impl Vm {
             self.begin_play(a);
         }
         (!self.objects[a].deleted).then_some(a)
+    }
+
+    /// Takes (and clears) the properties `AddSpawnProperty` queued on `spawner`.
+    pub fn take_spawn_properties(&mut self, spawner: ObjId) -> Vec<(String, String)> {
+        let list = |vm: &Vm, f: &str| match vm.get_prop(spawner, f) { Some(Value::Array(l)) => l.iter().map(|v| v.as_str()).collect::<Vec<_>>(), _ => Vec::new() };
+        let (names, values) = (list(self, "SpawnPropertyText"), list(self, "SpawnPropertyValue"));
+        if names.is_empty() {
+            return Vec::new();
+        }
+        self.set_prop(spawner, "SpawnPropertyText", Value::Array(Vec::new()));
+        self.set_prop(spawner, "SpawnPropertyValue", Value::Array(Vec::new()));
+        names.into_iter().zip(values).collect()
     }
 
     /// Runs the begin-play event sequence on a spawned actor (errors go to `script_errors`).
@@ -670,8 +701,23 @@ pub fn register_engine(vm: &mut Vm) {
                 location: opt_vec(a, 3).unwrap_or_else(|| me.map(|m| vm.actor_loc(m)).unwrap_or_default()),
                 rotation: match a.get(4) { Some(Value::Rotator(r)) => *r, _ => me.map(|m| vm.actor_rot(m)).unwrap_or_default() },
                 skin: a.get(5).and_then(|v| v.as_resource()).map(str::to_string),
+                props: match (me, a.get(6).is_some_and(|v| v.as_bool())) {
+                    (Some(m), true) => vm.take_spawn_properties(m),
+                    _ => Vec::new(),
+                },
             };
             Ok(Value::Object(vm.spawn_actor(class, p, true)))
+        },
+        // Queues a property (name, value as text) for the caller's next `Spawn(..., true)`; kept
+        // in the caller's SpawnPropertyText/SpawnPropertyValue as the engine does.
+        "AddSpawnProperty" => |vm, a| {
+            let me = this(vm)?;
+            for (field, i) in [("SpawnPropertyText", 0), ("SpawnPropertyValue", 1)] {
+                let mut list = match vm.get_prop(me, field) { Some(Value::Array(l)) => l.clone(), _ => Vec::new() };
+                list.push(Value::Str(a.get(i).map(|v| v.as_str()).unwrap_or_default()));
+                vm.set_prop(me, field, Value::Array(list));
+            }
+            Ok(Value::Void)
         },
         "Destroy" => |vm, _| { let me = this(vm)?; Ok(Value::Bool(vm.destroy_actor(me))) },
         "Error" => |vm, a| {

@@ -141,6 +141,7 @@ impl Game {
     /// Runs the startup sequence described in the module docs.
     pub fn begin_play(&mut self, options: &str) {
         let t0 = std::time::Instant::now();
+        let options = &crate::mods::level_options(options, &self.world.library().root.join("System"));
         let li = self.level.level_info;
         let vm = &mut self.world.vm;
         if let Some(li) = li {

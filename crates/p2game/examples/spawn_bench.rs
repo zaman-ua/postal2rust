@@ -21,7 +21,7 @@ fn bench_spawn(game: &mut Game, class: usize, at: [f32; 3], n: usize) -> usize {
     let before = vm.actors.len();
     let mut made = Vec::with_capacity(n);
     for i in 0..n {
-        let p = SpawnParams { owner: None, instigator: None, tag: None, location: [at[0] + (i % 7) as f32 * 3.0, at[1] + (i % 5) as f32 * 3.0, at[2]], rotation: [0, (i as i32 * 977) & 0xffff, 0], skin: None };
+        let p = SpawnParams { owner: None, instigator: None, tag: None, location: [at[0] + (i % 7) as f32 * 3.0, at[1] + (i % 5) as f32 * 3.0, at[2]], rotation: [0, (i as i32 * 977) & 0xffff, 0], skin: None, props: Vec::new() };
         if let Some(a) = vm.spawn_actor(class, p, true) {
             made.push(a);
         }

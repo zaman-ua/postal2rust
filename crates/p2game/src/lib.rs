@@ -20,6 +20,7 @@ pub mod gibs;
 pub mod host;
 pub mod ini;
 pub mod level;
+pub mod mods;
 pub mod navfix;
 pub mod physics;
 pub mod pkgindex;
