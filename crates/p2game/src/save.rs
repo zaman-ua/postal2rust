@@ -913,7 +913,7 @@ fn write_slot_info(dir: &Path, slot: i32, name: &str, game: &Game) {
     if infos.len() < p2save::SLOT_COUNT {
         infos.resize(p2save::SLOT_COUNT, p2save::SlotInfo::default());
     }
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
+    let now = unix_now();
     let day = game_state_day(game);
     // `Year-MM-DD : HH:MM` from the LevelInfo clock (local time), as P2GameInfoSingle.SaveGame does.
     let vm = &game.world.vm;
@@ -929,6 +929,57 @@ fn write_slot_info(dir: &Path, slot: i32, name: &str, game: &Game) {
         text += "\r\n";
     }
     std::fs::write(ini, text).ok();
+}
+
+fn unix_now() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
+}
+
+/// Fills empty slots of the script's slot list (`SavedGameInfo.ini` in the user directory, which
+/// the Load/Save menus show) from our own copy next to the saves (`Save/SavedGameInfo.ini`,
+/// written on every save). Builds before 2026-12-04 read the script's file under the wrong letter
+/// case, saw an empty list and rewrote it with only the newest slot, so older slots lost their
+/// names ("<Unknown Day> - <Unknown Level>"). Only slots whose save file exists are filled.
+fn restore_slot_names(user_dir: &Path, save_dir: &Path) {
+    let read = |p: &Path| std::fs::read(p).map(|b| p2save::parse_slot_ini(&String::from_utf8_lossy(&b))).unwrap_or_default();
+    let ours = read(&save_dir.join("SavedGameInfo.ini"));
+    if ours.iter().all(|s| s.name.is_empty()) {
+        return;
+    }
+    let name = uscript::config::find_file_ci(user_dir, "SavedGameInfo.ini").unwrap_or_else(|| "SavedGameInfo.ini".into());
+    let path = user_dir.join(&name);
+    let mut script = read(&path);
+    let mut changed = false;
+    for (slot, mine) in ours.iter().enumerate() {
+        if mine.name.is_empty() || !slot_path(save_dir, slot as i32).is_file() {
+            continue;
+        }
+        if script.len() <= slot {
+            script.resize(slot + 1, p2save::SlotInfo::default());
+        }
+        if script[slot].name.is_empty() {
+            script[slot] = mine.clone();
+            changed = true;
+        } else if script[slot].ltime == 0 && mine.ltime != 0 {
+            // GETGMTIME was missing too: the script's entries have no sort key.
+            script[slot].ltime = mine.ltime;
+            changed = true;
+        }
+    }
+    if changed {
+        if script.len() < p2save::SLOT_COUNT {
+            script.resize(p2save::SLOT_COUNT, p2save::SlotInfo::default());
+        }
+        let mut text = String::from("[FPSGame.SlotInfoMgr]\r\n");
+        for s in &script {
+            text += &p2save::format_slot(s);
+            text += "\r\n";
+        }
+        match std::fs::write(&path, text) {
+            Ok(()) => println!("save: restored slot names in {}", path.display()),
+            Err(e) => eprintln!("save: restoring slot names in {}: {e}", path.display()),
+        }
+    }
 }
 
 fn game_state_day(game: &Game) -> i32 {
@@ -969,7 +1020,11 @@ thread_local! {
 
 /// Installs the console commands (`SaveGame N`, `LoadGame N`, `CHECKSAVEGAME N`) for every level.
 pub fn install(dir: Option<PathBuf>) {
-    SAVE_DIR.with(|d| *d.borrow_mut() = Some(dir.unwrap_or_else(user_save_dir)));
+    let dir = dir.unwrap_or_else(user_save_dir);
+    if let Some(user) = uscript::config::default_user_dir() {
+        restore_slot_names(&user, &dir);
+    }
+    SAVE_DIR.with(|d| *d.borrow_mut() = Some(dir));
     crate::host::register_level_hook(|host, vm| {
         host.add_ext(Rc::new(SaveHost));
         // Class defaults name what BeginPlay will spawn (pawn dialog packages); the first frame
@@ -1124,6 +1179,14 @@ impl Host for SaveHost {
                 "1".into()
             }
             ("checksavegame", Some(n)) => if slot_path(&save_dir(), n).is_file() { "1" } else { "0" }.into(),
+            // P2GameInfoSingle.SaveGame stores it as the slot's sort key (lTime).
+            ("getgmtime", None) => unix_now().to_string(),
+            // MenuLoadSave.GetSlotTime for a slot without a stored time: `GETFILETIMESTR SaveN.usa`.
+            ("getfiletimestr", _) => {
+                let file = rest.trim().rsplit(['/', '\\']).next().unwrap_or("");
+                let mtime = std::fs::metadata(save_dir().join(file)).and_then(|m| m.modified()).ok();
+                mtime.and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| format_time(d.as_secs() as i64)).unwrap_or_default()
+            }
             _ => String::new(),
         }
     }
@@ -1213,5 +1276,42 @@ mod tests {
     fn time_format() {
         assert_eq!(format_time(1755094169), "2025-08-13 : 14:09");
         assert_eq!(format_time(0), "1970-01-01 : 00:00");
+    }
+}
+
+#[cfg(test)]
+mod slot_name_tests {
+    #[test]
+    fn restores_lost_slot_names() {
+        let user = std::env::temp_dir().join(format!("p2slots-{}", std::process::id()));
+        let save = user.join("Save");
+        std::fs::create_dir_all(&save).unwrap();
+        // The script's list (lower-case file name, as the old builds wrote it): only slot 2 named.
+        let mut script = String::from("[FPSGame.SlotInfoMgr]\r\n");
+        for i in 0..22 {
+            script += if i == 2 { "Slots=(Name=*Tuesday - Home,Day=1,Time=t2,lTime=0,LoadScreen=)\r\n" } else { "Slots=(Name=,Day=0,Time=,lTime=0,LoadScreen=)\r\n" };
+        }
+        std::fs::write(user.join("savedgameinfo.ini"), script).unwrap();
+        // Ours: slots 1, 2 and 3 named; slot 3 has no save file.
+        let mut ours = String::from("[FPSGame.SlotInfoMgr]\r\n");
+        for i in 0..22 {
+            ours += &match i {
+                1 => "Slots=(Name=\"Monday - Home\",Day=0,Time=\"t1\",lTime=100,LoadScreen=\"x\")\r\n".to_string(),
+                2 => "Slots=(Name=\"Tuesday - Home\",Day=1,Time=\"t2\",lTime=200,LoadScreen=\"\")\r\n".to_string(),
+                3 => "Slots=(Name=\"Gone\",Day=0,Time=\"t3\",lTime=300,LoadScreen=\"\")\r\n".to_string(),
+                _ => "Slots=(Name=\"\",Day=0,Time=\"\",lTime=0,LoadScreen=\"\")\r\n".to_string(),
+            };
+        }
+        std::fs::write(save.join("SavedGameInfo.ini"), ours).unwrap();
+        std::fs::write(save.join("Save1.usa"), b"x").unwrap();
+        std::fs::write(save.join("Save2.usa"), b"x").unwrap();
+        super::restore_slot_names(&user, &save);
+        assert!(!user.join("SavedGameInfo.ini").exists(), "kept the existing file's name");
+        let got = p2save::parse_slot_ini(&std::fs::read_to_string(user.join("savedgameinfo.ini")).unwrap());
+        assert_eq!(got.len(), 22);
+        assert_eq!((got[1].name.as_str(), got[1].ltime), ("Monday - Home", 100));
+        assert_eq!((got[2].name.as_str(), got[2].ltime), ("*Tuesday - Home", 200), "the script's own name wins");
+        assert_eq!(got[3].name, "", "no save file");
+        std::fs::remove_dir_all(&user).ok();
     }
 }

@@ -37,6 +37,8 @@ pub trait ConfigSource {
 pub struct UserIni {
     pub sections: BTreeMap<String, (String, BTreeMap<String, (String, Vec<(usize, String)>)>)>,
     dirty: bool,
+    /// The file name on disk (as found, any letter case; else as the config name spells it).
+    file_name: String,
 }
 
 impl UserIni {
@@ -123,6 +125,14 @@ pub fn default_user_dir() -> Option<PathBuf> {
         return Some(PathBuf::from(x).join("postal2rust"));
     }
     std::env::var("HOME").ok().map(|h| PathBuf::from(h).join(".local/share/postal2rust"))
+}
+
+/// The name of `file` in `dir` in whatever letter case it exists, if it does.
+pub fn find_file_ci(dir: &std::path::Path, file: &str) -> Option<String> {
+    if dir.join(file).is_file() {
+        return Some(file.to_string());
+    }
+    std::fs::read_dir(dir).ok()?.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).find(|n| n.eq_ignore_ascii_case(file))
 }
 
 fn ini_file(config_name: &str) -> String {
@@ -307,7 +317,14 @@ impl Vm {
     fn user_ini(&mut self, file: &str) -> &mut UserIni {
         let key = file.to_ascii_lowercase();
         if !self.config.user.contains_key(&key) {
-            let loaded = self.config.user_dir.as_ref().and_then(|d| std::fs::read_to_string(d.join(file)).ok()).map(|t| UserIni::parse(&t)).unwrap_or_default();
+            // Case-insensitive: the file may have been written as `savedgameinfo.ini` and be asked
+            // for as `SavedGameInfo.ini` (case-sensitive file systems).
+            let found = self.config.user_dir.as_ref().and_then(|d| find_file_ci(d, file));
+            let mut loaded = match (&found, &self.config.user_dir) {
+                (Some(n), Some(d)) => std::fs::read_to_string(d.join(n)).ok().map(|t| UserIni::parse(&t)).unwrap_or_default(),
+                _ => UserIni::default(),
+            };
+            loaded.file_name = found.unwrap_or_else(|| file.to_string());
             self.config.user.insert(key.clone(), loaded);
         }
         self.config.user.get_mut(&key).unwrap()
@@ -353,6 +370,7 @@ impl Vm {
             }
             std::fs::create_dir_all(&dir).map_err(|e| crate::ScriptError::Bad(format!("config dir {}: {e}", dir.display())))?;
             let name = match file.as_str() {
+                _ if !u.file_name.is_empty() => u.file_name.clone(),
                 "postal2.ini" => "Postal2.ini".to_string(),
                 "user.ini" => "User.ini".to_string(),
                 f => f.to_string(),
@@ -667,4 +685,17 @@ pub fn register_config(vm: &mut Vm) {
             Ok(Value::Void)
         },
     );
+}
+
+#[cfg(test)]
+mod file_case_tests {
+    #[test]
+    fn user_ini_found_in_any_case() {
+        let dir = std::env::temp_dir().join(format!("p2cfg-case-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("savedgameinfo.ini"), "[FPSGame.SlotInfoMgr]\n").unwrap();
+        assert_eq!(super::find_file_ci(&dir, "SavedGameInfo.ini").as_deref(), Some("savedgameinfo.ini"));
+        assert_eq!(super::find_file_ci(&dir, "Missing.ini"), None);
+        std::fs::remove_dir_all(&dir).ok();
+    }
 }
