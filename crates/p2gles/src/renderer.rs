@@ -50,6 +50,8 @@ struct Key {
     mode: u8,
     pass: Pass,
     order: u32,
+    /// One-pass terrain: index in `Renderer::terrain_progs` (base layer only), else NONE.
+    terrain: u32,
 }
 
 fn blend_id(b: Blend) -> u8 {
@@ -227,6 +229,7 @@ pub struct Renderer {
     textures: HashMap<u32, glow::Texture>,
     lightmaps: HashMap<u32, glow::Texture>,
     alphas: HashMap<u32, glow::Texture>,
+    terrain_progs: Vec<TerrainProg>,
     white: glow::Texture,
     pub fog: (f32, f32),
     pub fog_color: [f32; 3],
@@ -489,7 +492,7 @@ impl Renderer {
                     Blend::Masked => Pass::Masked,
                     _ => Pass::Blended,
                 };
-                Key { tex: m.texture.unwrap_or(NONE), lm, alpha_map: NONE, blend: blend_id(m.blend), two_sided: m.two_sided, mode, pass, order: 0 }
+                Key { tex: m.texture.unwrap_or(NONE), lm, alpha_map: NONE, blend: blend_id(m.blend), two_sided: m.two_sided, mode, pass, order: 0, terrain: NONE }
             };
             // The mode for unlit blend types.
             let fix_mode = |k: &mut Key| match k.blend {
@@ -538,10 +541,21 @@ impl Renderer {
                 }
                 ch.idx.extend(src.indices.iter().map(|&i| i + base));
             }
-            // Terrain layers.
+            // Terrain layers. A terrain whose layers can be mixed in one pass draws its base layer
+            // with them (`terrain_groups`) and none of the blended ones.
+            let terrain_groups = terrain_groups(data);
             for (li, l) in data.terrain.iter().enumerate() {
                 let m = &l.mesh;
-                let key = Key { tex: l.texture.unwrap_or(NONE), lm: NONE, alpha_map: if l.order > 0 && l.alpha.is_some() { li as u32 } else { NONE }, blend: 0, two_sided: false, mode: if m.colors.is_empty() { 0 } else { 2 }, pass: if l.order == 0 { Pass::Opaque } else { Pass::Splat }, order: l.order };
+                if terrain_groups.iter().any(|g| g.layers.contains(&li)) {
+                    continue;
+                }
+                let mut key = Key { tex: l.texture.unwrap_or(NONE), lm: NONE, alpha_map: if l.order > 0 && l.alpha.is_some() { li as u32 } else { NONE }, blend: 0, two_sided: false, mode: if m.colors.is_empty() { 0 } else { 2 }, pass: if l.order == 0 { Pass::Opaque } else { Pass::Splat }, order: l.order, terrain: NONE };
+                if let Some(gi) = terrain_groups.iter().position(|g| g.base == li) {
+                    key.terrain = gi as u32;
+                    // Last of the opaque pass, as the blended layers were after it: the depth test
+                    // then drops what buildings cover before the layers are sampled.
+                    key.order = TERRAIN_LAST;
+                }
                 // Referenced triangles only (the bounding corners are appended unreferenced).
                 bake_split(&mut baker, key, m, |i| {
                     let c = m.colors.get(i).copied().unwrap_or([0.5, 0.5, 0.5, 1.0]);
@@ -553,7 +567,7 @@ impl Renderer {
 
             // ------------- finalise buffers -------------
             let mut keys: Vec<_> = baker.chunks.into_iter().collect();
-            keys.sort_by_key(|((k, cx, cz), _)| (k.pass as u8, k.order, k.tex, k.lm, k.alpha_map, k.blend, k.two_sided, k.mode, *cx, *cz));
+            keys.sort_by_key(|((k, cx, cz), _)| (k.pass as u8, k.order, k.tex, k.lm, k.alpha_map, k.blend, k.two_sided, k.mode, k.terrain, *cx, *cz));
             let mut verts: Vec<V> = Vec::new();
             let mut idx: Vec<u32> = Vec::new();
             let mut draws = Vec::new();
@@ -637,17 +651,25 @@ impl Renderer {
             let mut textures = HashMap::new();
             let mut lightmaps = HashMap::new();
             let mut alphas = HashMap::new();
-            for d in &draws {
-                let k = d.key;
-                if k.tex != NONE && !textures.contains_key(&k.tex) {
-                    let t = &data.textures[k.tex as usize];
+            let diffuse = |textures: &mut HashMap<u32, glow::Texture>, tex: u32| {
+                if tex != NONE && !textures.contains_key(&tex) {
+                    let t = &data.textures[tex as usize];
                     if t.format == PixelFormat::Rgba8 {
                         let mips: Vec<&[u8]> = t.mips.iter().map(|m| m.as_slice()).collect();
-                        textures.insert(k.tex, upload_tex(&gl, t.width, t.height, &mips, true, ext_aniso));
+                        textures.insert(tex, upload_tex(&gl, t.width, t.height, &mips, true, ext_aniso));
                     } else if let Some(tx) = upload_bc(&gl, t.width, t.height, t.format, &t.mips, ext_aniso) {
-                        textures.insert(k.tex, tx);
+                        textures.insert(tex, tx);
                     }
                 }
+            };
+            for g in &terrain_groups {
+                for &li in &g.layers {
+                    diffuse(&mut textures, data.terrain[li].texture.unwrap_or(NONE));
+                }
+            }
+            for d in &draws {
+                let k = d.key;
+                diffuse(&mut textures, k.tex);
                 if k.lm != NONE && !lightmaps.contains_key(&k.lm) {
                     let l = &data.lightmaps[k.lm as usize];
                     lightmaps.insert(k.lm, upload_tex(&gl, l.width, l.height, &[l.rgba.as_slice()], false, false));
@@ -671,6 +693,10 @@ impl Renderer {
                 }
             }
             let white = upload_tex(&gl, 1, 1, &[&[153, 153, 153, 255]], true, false);
+            let terrain_progs: Vec<TerrainProg> = terrain_groups.iter().map(|g| TerrainProg::new(&gl, data, g)).collect();
+            if !terrain_progs.is_empty() {
+                println!("terrain: {} terrain(s) drawn in one pass with {:?} blended layers", terrain_progs.len(), terrain_groups.iter().map(|g| g.layers.len()).collect::<Vec<_>>());
+            }
             println!("textures: {} diffuse ({} DXT as-is, {} DXT decoded, {} with generated mips), {} lightmaps, {} alpha maps uploaded in {} ms", textures.len(), BC_UPLOADED.load(std::sync::atomic::Ordering::Relaxed), BC_DECODED.load(std::sync::atomic::Ordering::Relaxed), MIPS_GENERATED.load(std::sync::atomic::Ordering::Relaxed), lightmaps.len(), alphas.len(), t1.elapsed().as_millis());
 
             let fog = opts.fog.or(data.zone.as_ref().and_then(|z| z.fog).map(|(_, s, e)| (s, e))).unwrap_or((250.0, 1400.0));
@@ -686,7 +712,7 @@ impl Renderer {
             let one_program = std::env::var_os("P2GLES_ONE_PROG").is_some();
             let compact = std::env::var("P2GLES_COMPACT").map_or(true, |v| v != "0");
             let stream_ibo = crate::stream::StreamBuffer::new(&gl);
-            Renderer { gl, progs, vao, vbo, shared_ibo, draws, idx_cpu: idx, stream_ibo, stream_cur: None, stream: Vec::new(), compact, ibos, order, visible_blended: Vec::new(), textures, lightmaps, alphas, white, fog, fog_color, no_cull: opts.no_cull, stats: Stats::default(), us, total_tris, clear: true, skip_passes, one_program, a2c, occluders, occlude: occlusion_on(), depth: DepthBuffer::default(), occluding: false, verified: (0, 0) }
+            Renderer { gl, progs, vao, vbo, shared_ibo, draws, idx_cpu: idx, stream_ibo, stream_cur: None, stream: Vec::new(), compact, ibos, order, visible_blended: Vec::new(), textures, lightmaps, alphas, terrain_progs, white, fog, fog_color, no_cull: opts.no_cull, stats: Stats::default(), us, total_tris, clear: true, skip_passes, one_program, a2c, occluders, occlude: occlusion_on(), depth: DepthBuffer::default(), occluding: false, verified: (0, 0) }
         }
     }
 
@@ -775,6 +801,14 @@ impl Renderer {
                 gl.uniform_3_f32(Some(&u.cam), cam.x, cam.y, cam.z);
                 gl.uniform_2_f32(Some(&u.fog), self.fog.0, self.fog.1);
                 gl.uniform_3_f32(Some(&u.cst), 0.75, 0.75, 0.75);
+            }
+            for t in &self.terrain_progs {
+                gl.use_program(Some(t.prog));
+                gl.uniform_matrix_4_f32_slice(Some(&t.vp), false, &vp.to_cols_array());
+                gl.uniform_3_f32(Some(&t.cam), cam.x, cam.y, cam.z);
+                gl.uniform_2_f32(Some(&t.fog), self.fog.0, self.fog.1);
+                gl.uniform_3_f32(Some(&t.cst), 0.75, 0.75, 0.75);
+                gl.uniform_3_f32(Some(&t.fog_color), self.fog_color[0], self.fog_color[1], self.fog_color[2]);
             }
 
             let mut cur_tex = u32::MAX - 1;
@@ -922,6 +956,22 @@ impl Renderer {
                         gl.active_texture(glow::TEXTURE0);
                         cur_alpha = k.alpha_map;
                     }
+                    // One-pass terrain: the state above is set on the world program; draw with the
+                    // terrain's own and its layer textures, then go back.
+                    let terrain = if k.terrain != NONE { self.terrain_progs.get(k.terrain as usize) } else { None };
+                    if let Some(t) = terrain {
+                        gl.use_program(Some(t.prog));
+                        gl.uniform_1_i32(Some(&t.mode), k.mode as i32);
+                        for (i, tex) in t.layers.iter().enumerate() {
+                            gl.active_texture(glow::TEXTURE3 + i as u32);
+                            gl.bind_texture(glow::TEXTURE_2D, Some(*self.textures.get(tex).unwrap_or(&self.white)));
+                        }
+                        for (p, a) in t.packs.iter().enumerate() {
+                            gl.active_texture(glow::TEXTURE3 + (t.layers.len() + p) as u32);
+                            gl.bind_texture(glow::TEXTURE_2D, Some(*a));
+                        }
+                        gl.active_texture(glow::TEXTURE0);
+                    }
                     match item {
                         Item::One(di, count) => {
                             let d = &self.draws[*di];
@@ -948,6 +998,9 @@ impl Renderer {
                             }
                             stats.tris += *count as u64 / 3;
                         }
+                    }
+                    if terrain.is_some() {
+                        gl.use_program(Some(self.progs[ui]));
                     }
                     stats.draws += 1;
                 }
@@ -1031,6 +1084,12 @@ impl Renderer {
             }
             for prog in self.progs {
                 gl.delete_program(prog);
+            }
+            for t in self.terrain_progs {
+                gl.delete_program(t.prog);
+                for a in t.packs {
+                    gl.delete_texture(a);
+                }
             }
         }
     }
@@ -1207,5 +1266,128 @@ mod thin_tests {
         assert!(thinned_indices(&areas, 1.0, 800.0, 400.0) < 30);
         // Closer: all.
         assert_eq!(thinned_indices(&areas, 0.5, 10.0, 400.0), 30);
+    }
+}
+
+/// A terrain drawn in one pass: its base layer and the blended layers above it.
+struct TerrainGroup {
+    /// Index of the base layer in `SceneData::terrain`.
+    base: usize,
+    /// The blended layers, in draw order.
+    layers: Vec<usize>,
+}
+
+/// Draw order of one-pass terrain within the opaque pass (after everything else).
+const TERRAIN_LAST: u32 = u32::MAX;
+
+/// Blended layers one pass can take (texture units 3.. hold the layers, then the weight packs).
+const TERRAIN_MAX_LAYERS: usize = 8;
+
+/// The terrains whose layers can be mixed in one pass (`P2GLES_TERRAIN_ONEPASS=0`: none): an
+/// opaque base layer, 1-8 layers with a weight map, all maps of one size, all lit alike.
+fn terrain_groups(data: &SceneData) -> Vec<TerrainGroup> {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if !*ON.get_or_init(|| std::env::var("P2GLES_TERRAIN_ONEPASS").map_or(true, |v| v != "0")) {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < data.terrain.len() {
+        let mut j = i + 1;
+        while j < data.terrain.len() && data.terrain[j].terrain == data.terrain[i].terrain {
+            j += 1;
+        }
+        let base = &data.terrain[i];
+        let layers: Vec<usize> = (i + 1..j).collect();
+        let size = layers.first().and_then(|&l| data.terrain[l].alpha.as_ref()).map(|(w, h, _)| (*w, *h));
+        let ok = base.order == 0
+            && !layers.is_empty()
+            && layers.len() <= TERRAIN_MAX_LAYERS
+            && layers.iter().all(|&l| {
+                let t = &data.terrain[l];
+                t.order > 0
+                    && t.mesh.colors.is_empty() == base.mesh.colors.is_empty()
+                    && t.alpha.as_ref().is_some_and(|(w, h, a)| Some((*w, *h)) == size && a.len() as u64 >= *w as u64 * *h as u64)
+            });
+        if ok {
+            out.push(TerrainGroup { base: i, layers });
+        }
+        i = j;
+    }
+    out
+}
+
+struct TerrainProg {
+    prog: glow::Program,
+    vp: glow::UniformLocation,
+    cam: glow::UniformLocation,
+    mode: glow::UniformLocation,
+    cst: glow::UniformLocation,
+    fog: glow::UniformLocation,
+    fog_color: glow::UniformLocation,
+    /// Texture ids of the blended layers (units 3..).
+    layers: Vec<u32>,
+    /// Their weight maps, four per RGBA texture (the units after the layers').
+    packs: Vec<glow::Texture>,
+}
+
+impl TerrainProg {
+    unsafe fn new(gl: &glow::Context, data: &SceneData, g: &TerrainGroup) -> TerrainProg {
+        unsafe {
+            let n = g.layers.len();
+            let (vs, fs) = crate::shaders::terrain_sources(n);
+            let prog = program::link(gl, "terrain", &vs, &fs);
+            gl.use_program(Some(prog));
+            let loc = |name: &str| gl.get_uniform_location(prog, name).unwrap_or_else(|| panic!("terrain uniform {name}"));
+            gl.uniform_1_i32(Some(&loc("uTex")), 0);
+            for k in 0..n {
+                gl.uniform_1_i32(Some(&loc(&format!("uT{k}"))), 3 + k as i32);
+            }
+            let packs_n = n.div_ceil(4);
+            for p in 0..packs_n {
+                gl.uniform_1_i32(Some(&loc(&format!("uA{p}"))), (3 + n + p) as i32);
+            }
+            let (us, vs): (Vec<f32>, Vec<f32>) = (g.layers.iter().flat_map(|&l| data.terrain[l].uv_affine[0]).collect(), g.layers.iter().flat_map(|&l| data.terrain[l].uv_affine[1]).collect());
+            gl.uniform_4_f32_slice(Some(&loc("uLU")), &us);
+            gl.uniform_4_f32_slice(Some(&loc("uLV")), &vs);
+            // The base layer's vertex weight coordinates are grid / size + 0.5 / size; the maps want + 0.5 / map size.
+            let (aw, ah, _) = data.terrain[g.layers[0]].alpha.as_ref().unwrap();
+            let [gw, gh] = data.terrain[g.base].grid;
+            gl.uniform_2_f32(Some(&loc("uAOff")), 0.5 / *aw as f32 - 0.5 / gw as f32, 0.5 / *ah as f32 - 0.5 / gh as f32);
+            let (aw, ah) = (*aw as usize, *ah as usize);
+            let packs = (0..packs_n)
+                .map(|p| {
+                    let mut px = vec![0u8; aw * ah * 4];
+                    for c in 0..4 {
+                        let Some(&l) = g.layers.get(p * 4 + c) else { break };
+                        let (_, _, a) = data.terrain[l].alpha.as_ref().unwrap();
+                        for (i, v) in a[..aw * ah].iter().enumerate() {
+                            px[i * 4 + c] = *v;
+                        }
+                    }
+                    let t = gl.create_texture().unwrap();
+                    gl.bind_texture(glow::TEXTURE_2D, Some(t));
+                    gl.tex_image_2d(glow::TEXTURE_2D, 0, glow::RGBA8 as i32, aw as i32, ah as i32, 0, glow::RGBA, glow::UNSIGNED_BYTE, glow::PixelUnpackData::Slice(Some(&px)));
+                    for p in [glow::TEXTURE_MIN_FILTER, glow::TEXTURE_MAG_FILTER] {
+                        gl.tex_parameter_i32(glow::TEXTURE_2D, p, glow::LINEAR as i32);
+                    }
+                    for p in [glow::TEXTURE_WRAP_S, glow::TEXTURE_WRAP_T] {
+                        gl.tex_parameter_i32(glow::TEXTURE_2D, p, glow::CLAMP_TO_EDGE as i32);
+                    }
+                    t
+                })
+                .collect();
+            TerrainProg {
+                vp: loc("uVP"),
+                cam: loc("uCam"),
+                mode: loc("uMode"),
+                cst: loc("uConst"),
+                fog: loc("uFog"),
+                fog_color: loc("uFogColor"),
+                layers: g.layers.iter().map(|&l| data.terrain[l].texture.unwrap_or(NONE)).collect(),
+                packs,
+                prog,
+            }
+        }
     }
 }

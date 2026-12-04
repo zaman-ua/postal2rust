@@ -320,7 +320,8 @@ impl OwnBody {
             if c == self.pawn {
                 return true;
             }
-            cur = vm.get_prop(c, "Base").and_then(|v| v.as_obj()).or_else(|| vm.get_prop(c, "Owner").and_then(|v| v.as_obj()));
+            // Called for every rig and prop every frame: slot-cached fields, not name lookups.
+            cur = vm.field(c, prop!("Base")).and_then(|v| v.as_obj()).or_else(|| vm.field(c, prop!("Owner")).and_then(|v| v.as_obj()));
         }
         false
     }

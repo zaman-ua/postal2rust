@@ -425,6 +425,13 @@ impl Backend {
                 if has("particles") {
                     cam.particles.clear();
                 }
+                // First-person meshes (weapon, arms) or everything else.
+                if has("overlay") {
+                    cam.meshes.retain(|d| !d.overlay);
+                }
+                if has("worlddyn") {
+                    cam.meshes.retain(|d| d.overlay);
+                }
             }
             unsafe {
                 self.gl.depth_mask(true);

@@ -12,17 +12,20 @@ use winit::window::{CursorGrabMode, Window, WindowId};
 struct WinitApp {
     app: App,
     window: Option<Window>,
+    /// The window's size, kept from `Resized`: on X11 `inner_size` is a server round trip
+    /// (XGetGeometry), and the frame asked for it every time.
+    size: (u32, u32),
 }
 
 struct WinitShell<'a> {
     window: &'a Window,
     events: &'a ActiveEventLoop,
+    size: (u32, u32),
 }
 
 impl Shell for WinitShell<'_> {
     fn size(&self) -> (u32, u32) {
-        let s = self.window.inner_size();
-        (s.width, s.height)
+        self.size
     }
     fn apply_video(&self) {
         display::apply(self.window);
@@ -58,7 +61,7 @@ pub(super) fn run(app: App) -> Result<App, (App, String)> {
         Err(e) => return Err((app, format!("no window system: {e}"))),
     };
     events.set_control_flow(ControlFlow::Poll);
-    let mut w = WinitApp { app, window: None };
+    let mut w = WinitApp { app, window: None, size: (0, 0) };
     if let Err(e) = events.run_app(&mut w) {
         eprintln!("window loop: {e}");
     }
@@ -78,6 +81,7 @@ impl ApplicationHandler for WinitApp {
             let window = events.create_window(display::attributes(&settings)).map_err(|e| format!("window: {e}"))?;
             display::list_modes(&window);
             let size = window.inner_size();
+            self.size = (size.width, size.height);
             // SAFETY: the window is dropped only after `App::close` has dropped the GL link.
             let surfaces = unsafe { bridge::surfaces(&window, (size.width, size.height), settings.vsync) }?;
             self.window = Some(window);
@@ -92,9 +96,10 @@ impl ApplicationHandler for WinitApp {
         self.app.input.window(&event);
         match event {
             WindowEvent::CloseRequested => events.exit(),
+            WindowEvent::Resized(s) => self.size = (s.width, s.height),
             WindowEvent::RedrawRequested => {
                 if let Some(window) = &self.window {
-                    self.app.frame(&WinitShell { window, events });
+                    self.app.frame(&WinitShell { window, events, size: self.size });
                 }
             }
             _ => {}

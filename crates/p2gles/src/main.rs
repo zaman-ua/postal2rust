@@ -332,6 +332,13 @@ fn main() {
     let data = scene::build_scene(&lib, &map, &Options { gpu_bc: std::env::var_os("P2GLES_NO_BC").is_none(), projectors: false }).unwrap_or_else(|e| panic!("build_scene: {e}"));
     let s = &data.stats;
     println!("build_scene {} in {} ms (wall {} ms): bsp_polys={} instances={} world_batches={} materials={} textures={} lightmaps={} terrain_layers={} spawn_found={}", args.map, s.load_ms, t0.elapsed().as_millis(), s.bsp_polys, data.instances.len(), data.world.len(), data.materials.len(), data.textures.len(), data.lightmaps.len(), data.terrain.len(), data.spawn_found);
+    if std::env::var_os("P2GLES_TERRAIN_STATS").is_some() {
+        for (i, l) in data.terrain.iter().enumerate() {
+            let alpha = l.alpha.as_ref().map(|(w, h, a)| (*w, *h, a.iter().filter(|&&v| v > 0).count() as f32 / a.len().max(1) as f32));
+            println!("terrain layer {i}: order {} tex {:?} tris {} verts {} alpha {:?}", l.order, l.texture, l.mesh.indices.len() / 3, l.mesh.positions.len(), alpha);
+        }
+        return;
+    }
     let el = EventLoop::new().unwrap();
     el.set_control_flow(ControlFlow::Poll);
     let mut app = App {

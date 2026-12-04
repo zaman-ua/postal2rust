@@ -354,3 +354,93 @@ void main() {
     oColor = vec4(pow(clamp(s, 0.0, 1.0), vec3(uGrade.z)), 1.0);
 }
 "#;
+
+/// Terrain base layer with its `n` blended layers in one pass (`P2GLES_TERRAIN_ONEPASS`).
+///
+/// Each layer was a draw of its own over the base, blended in the framebuffer. Here every layer is
+/// mixed in the shader exactly as the blend did it: `c = mix(c, layer, weight * texture alpha)`,
+/// each layer lit and fogged on its own. The weights of four layers share one RGBA texture. A
+/// layer's coordinates are an affine function of the position, computed per fragment from it:
+/// with one varying pair per layer instead, the fragments paid for the interpolation and the pass
+/// gained 1 ms over the separate draws instead of 2.8 (board, suburbs-3, five layers).
+/// A layer is sampled only where it has weight, with gradients from the position's.
+pub fn terrain_sources(n: usize) -> (String, String) {
+    let vs = String::from(
+        "#version 300 es
+precision highp float;
+layout(location=0) in vec3 aPos;
+layout(location=1) in vec2 aUv;
+layout(location=2) in vec2 aUv2;
+layout(location=3) in vec4 aCol;
+uniform mat4 uVP;
+uniform vec3 uCam;
+out vec2 vUv;
+out vec2 vUv2;
+out vec3 vCol;
+out highp vec3 vPos;
+invariant gl_Position;
+void main() {
+    gl_Position = uVP * vec4(aPos, 1.0);
+    vUv = aUv;
+    vUv2 = aUv2;
+    vCol = aCol.rgb;
+    vPos = aPos;
+}
+",
+    );
+    let packs = n.div_ceil(4);
+    let mut fs = String::from(
+        "#version 300 es
+precision mediump float;
+uniform sampler2D uTex;
+uniform int uMode;
+uniform vec3 uConst;
+uniform vec2 uFog;
+uniform vec3 uFogColor;
+uniform vec2 uAOff;
+uniform highp vec3 uCam;
+in vec2 vUv;
+in vec2 vUv2;
+in vec3 vCol;
+in highp vec3 vPos;
+out vec4 oColor;
+",
+    );
+    fs += &format!("uniform highp vec4 uLU[{n}];\nuniform highp vec4 uLV[{n}];\n");
+    for k in 0..n {
+        fs += &format!("uniform sampler2D uT{k};\n");
+    }
+    for p in 0..packs {
+        fs += &format!("uniform sampler2D uA{p};\n");
+    }
+    fs += "vec3 fogged(vec3 c, vec3 fog, float f) {
+    return f > 0.0 ? sqrt(mix(c * c, fog * fog, f)) : c;
+}
+void main() {
+    vec3 light = uMode == 2 ? vCol * 2.0 : uConst;
+    highp float dist = length(vPos - uCam);
+    float f = clamp((dist - uFog.x) / max(uFog.y - uFog.x, 1.0), 0.0, 1.0);
+    vec3 c = fogged(min(texture(uTex, vUv).rgb * light, vec3(1.0)), uFogColor, f);
+    highp vec4 p = vec4(vPos, 1.0);
+    highp vec3 px = dFdx(vPos), py = dFdy(vPos);
+";
+    for p in 0..packs {
+        fs += &format!("    vec4 a{p} = texture(uA{p}, vUv2 + uAOff);\n");
+    }
+    for k in 0..n {
+        let ch = ["r", "g", "b", "a"][k % 4];
+        let p = k / 4;
+        fs += &format!(
+            "    if (a{p}.{ch} > 0.0) {{
+        highp vec2 uv = vec2(dot(uLU[{k}], p), dot(uLV[{k}], p));
+        highp vec2 dx = vec2(dot(uLU[{k}].xyz, px), dot(uLV[{k}].xyz, px));
+        highp vec2 dy = vec2(dot(uLU[{k}].xyz, py), dot(uLV[{k}].xyz, py));
+        vec4 t = textureGrad(uT{k}, uv, dx, dy);
+        c = mix(c, fogged(min(t.rgb * light, vec3(1.0)), uFogColor, f), a{p}.{ch} * t.a);
+    }}
+"
+        );
+    }
+    fs += "    oColor = vec4(c, 1.0);\n}\n";
+    (vs, fs)
+}

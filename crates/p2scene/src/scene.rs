@@ -114,6 +114,13 @@ pub struct TerrainLayerMesh {
     pub order: u32,
     /// Blend weight map (width, height, one byte per texel); None = full weight.
     pub alpha: Option<(u32, u32, Vec<u8>)>,
+    /// Which terrain of the map the layer belongs to (index in build order).
+    pub terrain: u32,
+    /// The layer's texture coordinates as an affine function of the render-space position:
+    /// `u = dot(uv_affine[0], (p, 1))`, `v = dot(uv_affine[1], (p, 1))`.
+    pub uv_affine: [[f32; 4]; 2],
+    /// The terrain's heightmap size: vertex alpha coordinates (`uvs_b`) are `grid / size + 0.5 / alpha size`.
+    pub grid: [u32; 2],
 }
 
 /// A decoration (grass, weeds, rocks) scattered over a terrain from a DecoLayer.
@@ -850,6 +857,7 @@ actor_static_light(&sm_obj, lin, Vec3::from(loc), props.bool("bSpecialLit") == S
                 }
                 for l in &mut layers {
                     l.mesh.zone = tz.unwrap_or(0);
+                    l.terrain = b.stats.terrains as u32;
                 }
                 b.stats.terrains += 1;
                 b.stats.terrain_tris += layers.iter().map(|l| l.mesh.indices.len() / 3).sum::<usize>();
@@ -1719,7 +1727,16 @@ fn build_terrain(b: &mut Builder, map: &Arc<Package>, t: &upkg::terrain::Terrain
                 md.colors.push([0.0, 0.0, 0.0, 1.0]);
             }
         }
-        out.push(TerrainLayerMesh { mesh: md, texture, order: li as u32, alpha });
+        // uv_of is affine in the Unreal-space position, which is affine in the render-space one.
+        let unreal = |r: Vec3| Vec3::new(r.x, r.z, r.y) * UU_PER_M;
+        let o = uv_of(unreal(Vec3::ZERO));
+        let step = 64.0;
+        let d = [Vec3::X, Vec3::Y, Vec3::Z].map(|e| {
+            let q = uv_of(unreal(e * step));
+            [(q[0] - o[0]) / step, (q[1] - o[1]) / step]
+        });
+        let uv_affine = [[d[0][0], d[1][0], d[2][0], o[0]], [d[0][1], d[1][1], d[2][1], o[1]]];
+        out.push(TerrainLayerMesh { mesh: md, texture, order: li as u32, alpha, terrain: 0, uv_affine, grid: [w, h] });
     }
     out
 }
