@@ -236,16 +236,33 @@ fn pack_one(work: &Path, line: &str) -> Option<Packed> {
     while iw > w * 2 {
         (iw, ih, img) = half(&img, iw, ih);
     }
-    for y in 0..ih {
-        for x in 0..iw {
-            let a = match alpha {
-                0 => 255.0,
-                _ => alpha_at(&src, w, h, (x as f32 + 0.5) * w as f32 / iw as f32 - 0.5, (y as f32 + 0.5) * h as f32 / ih as f32 - 0.5),
-            };
-            let a = if alpha == 1 { if a >= 128.0 { 255.0 } else { 0.0 } } else { a };
-            img[((y * iw + x) * 4 + 3) as usize] = a.round() as u8;
+    // Alpha resized from the original (soft); masks are cut per mip at the threshold that keeps
+    // the original's coverage, or thin leaves vanish a few mips down.
+    let mut soft = vec![255.0f32; (iw * ih) as usize];
+    if alpha != 0 {
+        for y in 0..ih {
+            for x in 0..iw {
+                soft[(y * iw + x) as usize] = alpha_at(&src, w, h, (x as f32 + 0.5) * w as f32 / iw as f32 - 0.5, (y as f32 + 0.5) * h as f32 / ih as f32 - 0.5);
+            }
         }
     }
+    let coverage = src.chunks(4).filter(|p| p[3] >= 128).count() as f32 / (w * h) as f32;
+    let cut = |soft: &[f32]| -> f32 {
+        let mut v = soft.to_vec();
+        v.sort_by(|a, b| b.total_cmp(a));
+        let k = ((coverage * v.len() as f32).round() as usize).min(v.len());
+        if k == 0 { 256.0 } else { v[k - 1].max(1.0) }
+    };
+    let apply = |img: &mut [u8], soft: &[f32]| {
+        let t = if alpha == 1 { cut(soft) } else { 0.0 };
+        for (p, &a) in img.chunks_mut(4).zip(soft) {
+            p[3] = match alpha {
+                1 => if a >= t { 255 } else { 0 },
+                _ => a.round().clamp(0.0, 255.0) as u8,
+            };
+        }
+    };
+    apply(&mut img, &soft);
     let fmt = if alpha == 0 { texpresso::Format::Bc1 } else { texpresso::Format::Bc3 };
     let mut mips = Vec::new();
     let (mut mw, mut mh, mut m) = (iw, ih, img);
@@ -257,12 +274,27 @@ fn pack_one(work: &Path, line: &str) -> Option<Packed> {
             break;
         }
         let (nw, nh, mut n) = half(&m, mw, mh);
-        if alpha == 1 {
-            n.chunks_mut(4).for_each(|p| p[3] = if p[3] >= 128 { 255 } else { 0 });
-        }
+        soft = half_f(&soft, mw, mh);
+        apply(&mut n, &soft);
         (mw, mh, m) = (nw, nh, n);
     }
     Some((key.to_string(), if alpha == 0 { 3 } else { 8 }, iw, ih, mips))
+}
+
+/// 2x2 box filter of a single-channel image (clamped at odd edges).
+fn half_f(v: &[f32], w: u32, h: u32) -> Vec<f32> {
+    let (nw, nh) = ((w / 2).max(1), (h / 2).max(1));
+    let mut out = vec![0f32; (nw * nh) as usize];
+    for y in 0..nh {
+        for x in 0..nw {
+            let mut s = 0.0;
+            for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                s += v[(((y * 2 + dy).min(h - 1)) * w + (x * 2 + dx).min(w - 1)) as usize];
+            }
+            out[(y * nw + x) as usize] = s / 4.0;
+        }
+    }
+    out
 }
 
 fn pack(work: &Path, out: &Path) {

@@ -397,6 +397,18 @@ pub mod hd {
 
     pub(super) fn lookup(pkg: &Package, export: usize) -> Option<&'static Entry> {
         let packs = PACKS.get().filter(|p| !p.is_empty())?;
-        packs.get(&pkg.full_path(ObjRef::Export(export)).to_ascii_lowercase())
+        let key = pkg.full_path(ObjRef::Export(export)).to_ascii_lowercase();
+        // Diagnostics: `P2_HD_ONLY=a,b` replaces only textures whose key contains one of them,
+        // `P2_HD_LOG=1` prints each replaced texture once.
+        static ONLY: OnceLock<Vec<String>> = OnceLock::new();
+        let only = ONLY.get_or_init(|| std::env::var("P2_HD_ONLY").map(|v| v.split(',').map(|s| s.trim().to_ascii_lowercase()).filter(|s| !s.is_empty()).collect()).unwrap_or_default());
+        if !only.is_empty() && !only.iter().any(|o| key.contains(o.as_str())) {
+            return None;
+        }
+        let e = packs.get(&key)?;
+        if std::env::var_os("P2_HD_LOG").is_some() {
+            println!("hd texture: {key}");
+        }
+        Some(e)
     }
 }

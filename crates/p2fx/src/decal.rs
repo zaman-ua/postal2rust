@@ -71,7 +71,7 @@ fn texture_for(lib: &FxLibrary, path: &str) -> Option<Arc<TexData>> {
 
 fn texture_size(lib: &FxLibrary, path: &str) -> Option<(f32, f32)> {
     let t = texture_for(lib, path)?;
-    Some((t.width as f32, t.height as f32))
+    Some((t.mat_width as f32, t.mat_height as f32))
 }
 
 impl DecalSpec {

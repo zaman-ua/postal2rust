@@ -21,6 +21,10 @@ pub struct TexData {
     pub rgba: Vec<u8>,
     /// Texture has meaningful alpha (masked or alpha format).
     pub has_alpha: bool,
+    /// The texture's USize/VSize: world sizes measured in texels use these, not the image size
+    /// (an HD pack's image is larger).
+    pub mat_width: u32,
+    pub mat_height: u32,
 }
 
 /// One section of a mesh particle's static mesh.
@@ -339,5 +343,6 @@ fn decode_texture(t: &Obj) -> Option<TexData> {
         return None;
     }
     let has_alpha = tex.masked || tex.alpha_texture || !matches!(tex.format, upkg::texture::TexFormat::Dxt1 | upkg::texture::TexFormat::Rgb8 | upkg::texture::TexFormat::L8 | upkg::texture::TexFormat::G16);
-    Some(TexData { name: format!("{}.{}", t.pkg.name, tex.name), width: w, height: h, levels, rgba, has_alpha })
+    let (mat_width, mat_height) = if tex.width > 0 && tex.height > 0 { (tex.width, tex.height) } else { (w, h) };
+    Some(TexData { name: format!("{}.{}", t.pkg.name, tex.name), width: w, height: h, levels, rgba, has_alpha, mat_width, mat_height })
 }
