@@ -284,7 +284,7 @@ impl App {
         // `quit` / `exit` from the menus or the console.
         let quit = p2game::host::quit_requested();
         if quit && !shell.exiting() {
-            println!("quit: exit requested by script, closing");
+            println!("quit: exit requested (menu, console or signal), closing");
         }
         if hooked.exit || timed_out || quit {
             shell.exit();

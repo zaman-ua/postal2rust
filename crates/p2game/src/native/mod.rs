@@ -24,6 +24,7 @@ use p2game::config::BootConfig;
 
 pub fn run(cfg: BootConfig, args: Args) {
     let started = std::time::Instant::now();
+    quit_on_signals();
     let (mut game, _) = crate::session::boot(cfg, &args, Some(crate::draw::level::build_scene_ahead), move || started.elapsed().as_secs_f32());
     // The window starts from the saved video settings; the options menu changes them.
     crate::draw::video::start(&mut game);
@@ -44,6 +45,28 @@ pub fn run(cfg: BootConfig, args: Args) {
     p2game::audio::shutdown_device();
     if app.status != 0 {
         std::process::exit(app.status);
+    }
+}
+
+/// SIGTERM / SIGINT / SIGHUP (a launcher's kill, Ctrl+C, closed terminal) close the game the
+/// way menu Quit does, so the window gives the display its video mode back and the audio stream
+/// closes. A second signal ends the process at once (a game stuck in loading).
+fn quit_on_signals() {
+    extern "C" fn on_signal(_: i32) {
+        use std::sync::atomic::Ordering;
+        if p2game::host::QUIT_REQUESTED.swap(true, Ordering::SeqCst) {
+            unsafe { _exit(130) };
+        }
+    }
+    unsafe extern "C" {
+        fn signal(sig: i32, handler: extern "C" fn(i32)) -> usize;
+        fn _exit(status: i32) -> !;
+    }
+    const SIGHUP: i32 = 1;
+    const SIGINT: i32 = 2;
+    const SIGTERM: i32 = 15;
+    for sig in [SIGHUP, SIGINT, SIGTERM] {
+        unsafe { signal(sig, on_signal) };
     }
 }
 

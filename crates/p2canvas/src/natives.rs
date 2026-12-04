@@ -772,6 +772,11 @@ impl MenuHost {
         if !self.menu_active(vm) || !has_context() {
             return;
         }
+        // Menu driven by the pad (`UWindowRootWindow.DrawMouse`: no cursor while bUsingJoystick;
+        // the mouse or a stick moving the cursor clears it again).
+        if vm.get_prop(root, "bUsingJoystick").is_some_and(|v| v.as_bool()) {
+            return;
+        }
         let mw = vm.get_prop(root, "MouseWindow").and_then(|v| v.as_obj()).unwrap_or(root);
         let cursor = vm.get_prop(mw, "Cursor").cloned();
         let field = |n: &str| match &cursor {
