@@ -87,6 +87,12 @@ pub(super) struct Characters {
     view_models: HashMap<ObjId, (String, Option<Rig>), foldhash::fast::FixedState>,
 }
 
+/// `P2GAME_SMOOTH=0`: characters as authored (no curved subdivision of the near LOD).
+fn smooth_skins() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("P2GAME_SMOOTH").map_or(true, |v| v != "0"))
+}
+
 fn upload(store: &mut Store, link: &mut Link, s: &SkinSection) -> Option<u64> {
     store.mesh(link, &MeshIn { pos: &s.positions, normal: Some(&s.normals), uv0: Some(&s.uvs), uv1: None, color: None, joints: Some(&s.joints), weights: Some(&s.weights), indices: &s.indices })
 }
@@ -99,7 +105,10 @@ impl Meshes {
                 let model = rig_model(lib, obj, &[])?;
                 let mut parts = Vec::new();
                 for p in &model.parts {
-                    parts.push(Part { slot: p.slot, material: p.material.clone(), mesh: upload(store, link, &p.section)? });
+                    // The nearest level of detail gets rounded silhouettes (curved subdivision);
+                    // farther levels draw the mesh as authored.
+                    let smoothed = smooth_skins().then(|| p2anim::subdiv::smooth(&p.section));
+                    parts.push(Part { slot: p.slot, material: p.material.clone(), mesh: upload(store, link, smoothed.as_ref().unwrap_or(&p.section))? });
                 }
                 let lods = model.lods.iter().map(|l| l.iter().map(|s| s.as_ref().and_then(|s| upload(store, link, s))).collect()).collect();
                 Some(Arc::new(Mesh { inverse_bind: model.inverse_bind, parts, lods }))

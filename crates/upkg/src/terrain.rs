@@ -12,7 +12,7 @@ use crate::library::{Library, Obj};
 use crate::package::{ObjRef, Package};
 use crate::props::{Properties, Value, begin_object, read_properties};
 use crate::reader::Reader;
-use crate::texture::{TexFormat, read_texture};
+use crate::texture::{TexFormat, read_texture_orig};
 use crate::{Error, Result};
 use std::sync::Arc;
 
@@ -183,7 +183,7 @@ fn read_deco_layers(pkg: &Package, props: &Properties) -> Vec<DecoLayer> {
 
 /// Decodes a heightmap texture's top mip into raw 16-bit heights.
 pub fn read_heightmap(obj: &Obj) -> Result<(u32, u32, Vec<u16>)> {
-    let t = read_texture(&obj.pkg, obj.export)?;
+    let t = read_texture_orig(&obj.pkg, obj.export)?;
     let mip = t.mips.first().ok_or(Error::Corrupt("heightmap without mips"))?;
     let (w, h) = (mip.width, mip.height);
     let px = (w * h) as usize;
@@ -293,7 +293,7 @@ pub fn read_sector_lighting(pkg: &Package, terrain: usize) -> Vec<SectorLighting
 /// Paletted alpha maps carry the weight in the palette's red channel; other formats in alpha
 /// (or luminance for single-channel formats).
 pub fn read_alpha_map(obj: &Obj) -> Result<(u32, u32, Vec<u8>)> {
-    let t = read_texture(&obj.pkg, obj.export)?;
+    let t = read_texture_orig(&obj.pkg, obj.export)?;
     if t.format == TexFormat::G16 {
         let (w, h, _) = read_heightmap(obj)?;
         let mip = &t.mips[0];

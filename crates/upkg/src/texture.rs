@@ -88,13 +88,23 @@ pub fn read_palette(pkg: &Package, export: usize) -> Result<Vec<[u8; 4]>> {
 }
 
 pub fn read_texture(pkg: &Package, export: usize) -> Result<Texture<'_>> {
+    read_texture_ext(pkg, export, true)
+}
+
+/// The package's own pixels, ignoring HD packs: for data textures (terrain height and layer
+/// weight maps) whose texel grid matters.
+pub fn read_texture_orig(pkg: &Package, export: usize) -> Result<Texture<'_>> {
+    read_texture_ext(pkg, export, false)
+}
+
+fn read_texture_ext(pkg: &Package, export: usize, hd: bool) -> Result<Texture<'_>> {
     let (mut r, props) = begin_object(pkg, export)?;
     let format = TexFormat::from_byte(props.byte("Format").unwrap_or(0));
     let width = props.int("USize").unwrap_or(0) as u32;
     let height = props.int("VSize").unwrap_or(0) as u32;
     // An HD pack replaces the pixels (larger mips, DXT); USize/VSize stay as saved, so material
     // and UV sizes do not change.
-    if let Some(e) = hd::lookup(pkg, export) {
+    if let Some(e) = hd.then(|| hd::lookup(pkg, export)).flatten() {
         return Ok(Texture {
             name: pkg.name(pkg.exports[export].name).to_string(),
             format: e.format,

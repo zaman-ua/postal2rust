@@ -46,8 +46,19 @@ fn export(dir: &Path, work: &Path, max: u32) {
     let (mut n, mut skipped) = (0, 0);
     for f in files {
         let Ok(pkg) = Package::open(&f) else { continue };
+        // Fonts gain nothing and glyph pages must stay pixel-exact; icon sheets for pad buttons and
+        // achievements are drawn small on a handheld.
+        let stem = f.file_stem().unwrap().to_string_lossy().to_ascii_lowercase();
+        if (0..pkg.exports.len()).any(|i| pkg.export_class(i) == "Font") || ["buttonicons", "achievementicons"].contains(&stem.as_str()) {
+            continue;
+        }
         for i in 0..pkg.exports.len() {
             if pkg.export_class(i) != "Texture" {
+                continue;
+            }
+            let path = pkg.full_path(upkg::package::ObjRef::Export(i)).to_ascii_lowercase();
+            if path.contains(".alphamaps.") || path.contains("heightmap") {
+                skipped += 1;
                 continue;
             }
             let Ok(t) = read_texture(&pkg, i) else { continue };
@@ -57,9 +68,12 @@ fn export(dir: &Path, work: &Path, max: u32) {
                 skipped += 1;
                 continue;
             }
-            let Ok((w, h, px)) = t.decode_rgba(0) else { skipped += 1; continue };
+            let Ok((w, h, mut px)) = t.decode_rgba(0) else { skipped += 1; continue };
             let key = pkg.full_path(upkg::package::ObjRef::Export(i)).to_ascii_lowercase();
             let alpha = if px.chunks(4).all(|p| p[3] == 255) { 0 } else if px.chunks(4).all(|p| p[3] == 0 || p[3] == 255) { 1 } else { 2 };
+            if alpha != 0 {
+                dilate(&mut px, w, h);
+            }
             // Wrap-padded RGB (alpha 255: the upscaler only sees colour).
             let (pw, ph) = (w + 2 * MARGIN, h + 2 * MARGIN);
             let mut padded = vec![0u8; (pw * ph * 3) as usize];
@@ -83,6 +97,48 @@ fn export(dir: &Path, work: &Path, max: u32) {
     }
     std::fs::write(work.join("list.tsv"), list).unwrap();
     println!("exported {n} textures, skipped {skipped}");
+}
+
+/// Gives transparent texels the colour of their opaque neighbours (repeatedly, wrapping), so the
+/// upscaler does not bleed the mask colour into the edges of leaves and fences.
+fn dilate(px: &mut [u8], w: u32, h: u32) {
+    let mut known: Vec<bool> = px.chunks(4).map(|p| p[3] >= 128).collect();
+    if !known.iter().any(|&k| k) {
+        return;
+    }
+    for _ in 0..32 {
+        let mut changed = false;
+        let prev = known.clone();
+        let src = px.to_vec();
+        for y in 0..h {
+            for x in 0..w {
+                let i = (y * w + x) as usize;
+                if prev[i] {
+                    continue;
+                }
+                let (mut s, mut n) = ([0u32; 3], 0);
+                for (dx, dy) in [(-1i32, 0i32), (1, 0), (0, -1), (0, 1), (-1, -1), (1, 1), (-1, 1), (1, -1)] {
+                    let j = (((y as i32 + dy).rem_euclid(h as i32) as u32) * w + (x as i32 + dx).rem_euclid(w as i32) as u32) as usize;
+                    if prev[j] {
+                        for c in 0..3 {
+                            s[c] += src[j * 4 + c] as u32;
+                        }
+                        n += 1;
+                    }
+                }
+                if n > 0 {
+                    for c in 0..3 {
+                        px[i * 4 + c] = (s[c] / n) as u8;
+                    }
+                    known[i] = true;
+                    changed = true;
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
 }
 
 fn fake(work: &Path, tint: bool) {
@@ -156,64 +212,93 @@ fn half(px: &[u8], w: u32, h: u32) -> (u32, u32, Vec<u8>) {
     (nw, nh, out)
 }
 
+type Packed = (String, u8, u32, u32, Vec<Vec<u8>>);
+
+/// One texture: crop the upscaler's margin, box-filter to 2x, alpha from the original, mips, DXT.
+fn pack_one(work: &Path, line: &str) -> Option<Packed> {
+    let f: Vec<&str> = line.split('\t').collect();
+    let (key, w, h, alpha) = (f[0], f[1].parse::<u32>().ok()?, f[2].parse::<u32>().ok()?, f[3].parse::<u8>().ok()?);
+    let (uw, uh, up) = read_png_rgba(&work.join("out").join(format!("{key}.png")))?;
+    let scale = uw / (w + 2 * MARGIN);
+    if scale < 2 || uh / (h + 2 * MARGIN) != scale {
+        return None;
+    }
+    let src = std::fs::read(work.join("src").join(format!("{key}.rgba"))).ok()?;
+    let (cw, ch) = (w * scale, h * scale);
+    let mut img = vec![0u8; (cw * ch * 4) as usize];
+    for y in 0..ch {
+        let s = (((y + MARGIN * scale) * uw + MARGIN * scale) * 4) as usize;
+        img[(y * cw * 4) as usize..((y + 1) * cw * 4) as usize].copy_from_slice(&up[s..s + (cw * 4) as usize]);
+    }
+    let (mut iw, mut ih) = (cw, ch);
+    while iw > w * 2 {
+        (iw, ih, img) = half(&img, iw, ih);
+    }
+    for y in 0..ih {
+        for x in 0..iw {
+            let a = match alpha {
+                0 => 255.0,
+                _ => alpha_at(&src, w, h, (x as f32 + 0.5) * w as f32 / iw as f32 - 0.5, (y as f32 + 0.5) * h as f32 / ih as f32 - 0.5),
+            };
+            let a = if alpha == 1 { if a >= 128.0 { 255.0 } else { 0.0 } } else { a };
+            img[((y * iw + x) * 4 + 3) as usize] = a.round() as u8;
+        }
+    }
+    let fmt = if alpha == 0 { texpresso::Format::Bc1 } else { texpresso::Format::Bc3 };
+    let mut mips = Vec::new();
+    let (mut mw, mut mh, mut m) = (iw, ih, img);
+    loop {
+        let mut block = vec![0u8; fmt.compressed_size(mw as usize, mh as usize)];
+        fmt.compress(&m, mw as usize, mh as usize, texpresso::Params { algorithm: texpresso::Algorithm::ClusterFit, ..Default::default() }, &mut block);
+        mips.push(block);
+        if mw == 1 && mh == 1 {
+            break;
+        }
+        let (nw, nh, mut n) = half(&m, mw, mh);
+        if alpha == 1 {
+            n.chunks_mut(4).for_each(|p| p[3] = if p[3] >= 128 { 255 } else { 0 });
+        }
+        (mw, mh, m) = (nw, nh, n);
+    }
+    Some((key.to_string(), if alpha == 0 { 3 } else { 8 }, iw, ih, mips))
+}
+
 fn pack(work: &Path, out: &Path) {
     let list = std::fs::read_to_string(work.join("list.tsv")).unwrap();
+    let lines: Vec<&str> = list.lines().collect();
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
+    let mut packed: Vec<(usize, Packed)> = std::thread::scope(|sc| {
+        let hs: Vec<_> = (0..threads)
+            .map(|_| {
+                sc.spawn(|| {
+                    let mut v = Vec::new();
+                    loop {
+                        let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        let Some(l) = lines.get(i) else { break };
+                        if let Some(p) = pack_one(work, l) {
+                            v.push((i, p));
+                        }
+                    }
+                    v
+                })
+            })
+            .collect();
+        hs.into_iter().flat_map(|h| h.join().unwrap()).collect()
+    });
+    packed.sort_by_key(|p| p.0);
+    let missing = lines.len() - packed.len();
+    let count = packed.len() as u32;
     let mut index: Vec<u8> = Vec::new();
     let mut data: Vec<u8> = Vec::new();
-    let (mut count, mut missing) = (0u32, 0);
     let mut entries: Vec<(String, u8, u32, u32, Vec<(u64, u32)>)> = Vec::new();
-    for line in list.lines() {
-        let f: Vec<&str> = line.split('\t').collect();
-        let (key, w, h, alpha) = (f[0], f[1].parse::<u32>().unwrap(), f[2].parse::<u32>().unwrap(), f[3].parse::<u8>().unwrap());
-        let Some((uw, uh, up)) = read_png_rgba(&work.join("out").join(format!("{key}.png"))) else { missing += 1; continue };
-        let scale = uw / (w + 2 * MARGIN);
-        if scale < 2 || uh / (h + 2 * MARGIN) != scale {
-            missing += 1;
-            continue;
+    for (_, (key, fmt, w, h, mips)) in packed {
+        let mut offs = Vec::new();
+        for m in mips {
+            offs.push((data.len() as u64, m.len() as u32));
+            data.extend_from_slice(&m);
         }
-        let src = std::fs::read(work.join("src").join(format!("{key}.rgba"))).unwrap();
-        // Crop the margin, then box-filter down to 2x.
-        let (cw, ch) = (w * scale, h * scale);
-        let mut img = vec![0u8; (cw * ch * 4) as usize];
-        for y in 0..ch {
-            let s = (((y + MARGIN * scale) * uw + MARGIN * scale) * 4) as usize;
-            img[(y * cw * 4) as usize..((y + 1) * cw * 4) as usize].copy_from_slice(&up[s..s + (cw * 4) as usize]);
-        }
-        let (mut iw, mut ih) = (cw, ch);
-        while iw > w * 2 {
-            (iw, ih, img) = half(&img, iw, ih);
-        }
-        // Alpha from the original.
-        for y in 0..ih {
-            for x in 0..iw {
-                let a = match alpha {
-                    0 => 255.0,
-                    _ => alpha_at(&src, w, h, (x as f32 + 0.5) * w as f32 / iw as f32 - 0.5, (y as f32 + 0.5) * h as f32 / ih as f32 - 0.5),
-                };
-                let a = if alpha == 1 { if a >= 128.0 { 255.0 } else { 0.0 } } else { a };
-                img[((y * iw + x) * 4 + 3) as usize] = a.round() as u8;
-            }
-        }
-        let fmt = if alpha == 0 { texpresso::Format::Bc1 } else { texpresso::Format::Bc3 };
-        let mut mips = Vec::new();
-        let (mut mw, mut mh, mut m) = (iw, ih, img);
-        loop {
-            let size = fmt.compressed_size(mw as usize, mh as usize);
-            let mut block = vec![0u8; size];
-            fmt.compress(&m, mw as usize, mh as usize, texpresso::Params { algorithm: texpresso::Algorithm::ClusterFit, ..Default::default() }, &mut block);
-            mips.push((data.len() as u64, block.len() as u32));
-            data.extend_from_slice(&block);
-            if mw == 1 && mh == 1 {
-                break;
-            }
-            let (nw, nh, mut n) = half(&m, mw, mh);
-            if alpha == 1 {
-                n.chunks_mut(4).for_each(|p| p[3] = if p[3] >= 128 { 255 } else { 0 });
-            }
-            (mw, mh, m) = (nw, nh, n);
-        }
-        entries.push((key.to_string(), if alpha == 0 { 3 } else { 8 }, iw, ih, mips));
-        count += 1;
+        entries.push((key, fmt, w, h, offs));
     }
     for (key, fmt, w, h, mips) in &entries {
         index.extend_from_slice(&(key.len() as u16).to_le_bytes());
