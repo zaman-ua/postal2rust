@@ -94,18 +94,41 @@ fn deliver(st: &Rc<RefCell<State>>, vm: &mut Vm) {
         if std::env::var_os("P2GAME_SUBS").is_some() {
             println!("SUBS {sound} index {index} actor index {aindex}");
         }
-        let args = vec![Value::Resource(sound), Value::Int(index as i32), Value::Int(aindex), Value::Object(actor)];
+        // ShowSubtitle entries may have no sound.
+        let sound = if sound.is_empty() { Value::Object(None) } else { Value::Resource(sound) };
+        let args = vec![sound, Value::Int(index as i32), Value::Int(aindex), Value::Object(actor)];
         if let Err(e) = vm.call_event(pc, "CallSubtitle", args) {
             vm.record_error("CallSubtitle", &e);
         }
     }
 }
 
-fn level_hook(host: &crate::host::GameHost, _vm: &mut Vm) {
+fn level_hook(host: &crate::host::GameHost, vm: &mut Vm) {
     let st = Rc::new(RefCell::new(State::default()));
     host.add_ext(Rc::new(SubtitleHost { st: st.clone() }));
     CURRENT.with(|c| *c.borrow_mut() = Some(st.clone()));
+    vm.register_native("ShowSubtitle", show_subtitle);
     host.add_frame_hook("subtitles", move |vm, _dt| deliver(&st, vm));
+}
+
+/// `SubtitleManager.ShowSubtitle(Tag)` (scripted sequences, `ACTION_ShowSubtitle`): raises the
+/// subtitle whose `SubTag` is `Tag` as if its sound had played, with no speaker.
+fn show_subtitle(vm: &mut Vm, a: &mut Vec<Value>) -> uscript::Result<Value> {
+    let Some(m) = vm.native_self() else { return Ok(Value::Void) };
+    let tag = a.first().map(|v| v.as_str()).unwrap_or_default();
+    let Some(Value::Array(tags)) = vm.get_prop(m, "SubTag") else { return Ok(Value::Void) };
+    let Some(i) = tags.iter().position(|t| !tag.is_empty() && t.as_str().eq_ignore_ascii_case(&tag)) else { return Ok(Value::Void) };
+    let sound = match vm.get_prop(m, "SubSound") {
+        Some(Value::Array(s)) => s.get(i).and_then(|v| v.as_resource()).unwrap_or("").to_string(),
+        _ => String::new(),
+    };
+    if let Some(st) = CURRENT.with(|c| c.borrow().clone()) {
+        let mut st = st.borrow_mut();
+        if st.pending.len() < 64 {
+            st.pending.push((sound, i, None));
+        }
+    }
+    Ok(Value::Void)
 }
 
 thread_local! {
