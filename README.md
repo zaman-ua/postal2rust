@@ -45,15 +45,15 @@ This project takes that engine to **weak ARM hardware**. On a TV box with a Mali
 
 ## Screenshots
 
-This build at its native 800x480 (the top one on the board itself).
+All shots were taken on the X96 board itself at its native 800x480, with HD textures and 4x anti-aliasing (as the board's launcher runs it, see [HD packs](#hd-packs)). Signs are in Russian because the install is the Russian edition.
 
 <table>
   <tr>
-    <td width="50%"><img src="docs/media/trailer.jpg" alt="The Dude's trailer"></td>
+    <td width="50%"><img src="docs/media/street.jpg" alt="A street, with the baton"></td>
     <td width="50%"><img src="docs/media/estates.jpg" alt="Estates"></td>
   </tr>
   <tr>
-    <td align="center"><sub>Home</sub></td>
+    <td align="center"><sub>A street, with the police baton</sub></td>
     <td align="center"><sub>Estates at dusk</sub></td>
   </tr>
   <tr>
@@ -76,17 +76,18 @@ This build at its native 800x480 (the top one on the board itself).
 
 ## Speed
 
-Measured on an **X96 Air P3** TV box: Amlogic S905X3 (4x Cortex-A55), Mali-G31 MC1, 4 GB RAM, Debian trixie, Mesa Panfrost, 800x480. Real play on a save game (a scripted walk and a fight), frame time median / 95th percentile.
+Measured on an **X96 Air P3** TV box: Amlogic S905X3 (4x Cortex-A55), Mali-G31 MC1, 4 GB RAM, Debian trixie, Mesa Panfrost, 800x480. Real play (a scripted walk through suburbs-3 and a fight with bystanders), frame time median / 95th percentile.
 
 | Build | Frame time | FPS |
 |---|---|---|
 | Upstream Bevy port, suburbs-3 | ~285 ms | ~3.5 |
 | Original game (i386) through box64 | | 17-19 |
 | This project before Bevy was removed (own renderer, Bevy for the rest) | 24.4 / 30.1 ms | ~41 |
-| **This project, walk** | **22.4 / 28.6 ms** | **~45** |
-| **This project, fight** | **23.5 ms** median | **~43** |
+| **Walk**, full graphics / lite | **24.5 / 33** · **21.8 / 28 ms** | **~41 · ~46** |
+| **Fight**, full graphics / lite | **23.5 / 29** · **22.2 / 26 ms** | **~42 · ~45** |
+| Heavy town view (a save, vsync on) | 26.0 / 33 · 22.7 / 26 ms | ~38 · ~44 |
 
-Heavy town views run at about 40 fps, lighter ones at 50-60.
+Full graphics is HD textures, smoothed characters, full-size textures and 4x anti-aliasing (`P2GLES_MSAA=4`); lite is `P2_HD=0 P2GLES_MSAA=0`. Light views run at 50-60 fps. Under long load the board heats up to ~77 °C and frames get 2-3 ms longer.
 
 ## Playing
 
@@ -105,10 +106,28 @@ Useful switches (environment variables):
 |---|---|
 | `P2GAME_FAR_TICK=3` | Calm NPCs far from the player run their scripts every 3rd frame (1 = every frame, as the original) |
 | `P2_TEX_SKIP_MIPS=1` | Quarter-size world textures (saves memory) |
-| `P2GLES_MSAA=4` | 4x anti-aliasing, about +2 ms per frame on a Mali-G31 |
+| `P2GLES_MSAA=4` | 4x anti-aliasing (foliage through alpha-to-coverage), about +3 ms per frame on a Mali-G31 |
+| `P2_HD=0` | Do not load the [HD packs](#hd-packs) even if installed |
+| `P2GAME_SMOOTH=0` | Characters as authored even with a smoothed-model pack installed |
+| `P2GAME_MIN_PX=4` | Skip far props under 4 px of screen radius (0 draws everything) |
+| `P2GAME_LOD_SCALE=2` | How much earlier far characters switch to their simpler models |
+| `P2GAME_MODS=all` | Start the game with every installed mod (`.u` and `.int` in `System`); `A.B,C.D` only the named ones |
 | `P2GLES_OCCLUDE=0` | Turn off occlusion culling |
 | `P2FX_TRACERS=original` | Bullet tracers exactly as in the original (thin and faint); `P2FX_TRACER_WIDTH` / `_GLOW` / `_LIFE` tune them |
 | `P2GAME_LOCK_RES=0` | Allow resolutions other than 800x480 |
+
+### HD packs
+
+Optional packs in the install's `HDTextures` folder make the picture cleaner: `*.p2hd` holds textures upscaled 2x by a neural upscaler, `*.p2hm` the skeletal models of characters and held weapons, smoothed by subdivision with hard edges kept. The packs are not distributed: you build them from your own copy of the game.
+
+```sh
+cargo run --release -p upkg --example hdtex -- export <game>/Textures work      # textures -> work/in/*.png
+# upscale work/in 4x with any upscaler (e.g. Real-ESRGAN) into work/out
+cargo run --release -p upkg --example hdtex -- pack work <game>/HDTextures/hd.p2hd
+cargo run --release -p p2anim --example hdmesh -- <game> <game>/HDTextures/models.p2hm
+```
+
+On the board this costs about +2-3 ms per frame together with 4x anti-aliasing, about 1 s more loading and a couple of short hitches when new textures are first shown. Without the packs the game looks like the original.
 
 Controls are the game's own: your `User.ini` bindings are read, so keyboard and mouse work as in POSTAL 2 (see the [upstream list](https://github.com/lukaisimcard/postal2rust#controls)).
 
@@ -149,12 +168,16 @@ Development checks run on a PC: `cargo test`, `p2game --smoke` (menu, new game, 
 - `p2gles`, an OpenGL ES 3.0 renderer written for this hardware. The static world is merged into a few hundred draws in 48 m cells, culled by frustum, fog and a software occlusion pass (a town view went from 415 to 243 draws). GL runs on its own thread.
 - Adaptive detail: when the GPU falls behind, small far-away objects and character detail go first.
 - DXT textures stay compressed on the GPU (world, skins, props, HUD); missing mip levels are built on the CPU; anisotropic filtering 4x.
+- Terrain (the base and up to 8 blended layers) is drawn by one shader instead of a pass per layer; layers with no weight in a cell are skipped.
+- Buffers rewritten every frame (world indices, instance transforms, HUD, particles) rotate in a ring of three instead of being reallocated: the Mali driver maps memory 6x less often.
+- 4x anti-aliasing with alpha-to-coverage for foliage and fences; optional HD textures and smoothed models (see [HD packs](#hd-packs)).
 - Bullet tracers are wider and brighter than the original's barely visible streak, and the player's own start at the gun.
 
 **Engine and scripts**
 - UnrealScript interpreter: cached property slots, structs shared until written, name indexes instead of package scans, cached state lookups (`Spawn` 3-5x faster).
 - Collision: SAH BVH, early-out SAT, near-first traversal; pathfinding to points twice as fast.
 - Calm NPCs the player cannot see update their attachments and scripts less often (behind switches).
+- Mods (Steam Workshop P2GameMods, or copied into `System` by hand) can be turned on with `P2GAME_MODS`: the Workshop menu is a mouse-driven list, awkward on a handheld.
 - Music is streamed instead of decoded whole (60 MB less per song); loading a save builds collision and the level scene on worker threads.
 
 **Removed with Bevy:** the developer overlay (F3), developer menu (F10), scene editor (F11), `--tour`, real-input replay, the free camera and the standalone Bevy viewers. Windows and macOS builds are not maintained here; on a PC use [upstream](https://github.com/lukaisimcard/postal2rust).
@@ -162,6 +185,8 @@ Development checks run on a PC: `cargo test`, `p2game --smoke` (menu, new game, 
 ## Known issues
 
 - Everything in the [upstream list](https://github.com/lukaisimcard/postal2rust#known-issues) applies.
+- No blob shadows under characters (`ShadowBitmapMaterial` is not implemented).
+- With the HD packs the first seconds after loading may hitch briefly: textures go to the GPU when first shown.
 
 ## Architecture
 
