@@ -71,7 +71,9 @@ fn export(dir: &Path, work: &Path, max: u32) {
             let Ok((w, h, mut px)) = t.decode_rgba(0) else { skipped += 1; continue };
             let key = pkg.full_path(upkg::package::ObjRef::Export(i)).to_ascii_lowercase();
             let alpha = if px.chunks(4).all(|p| p[3] == 255) { 0 } else if px.chunks(4).all(|p| p[3] == 0 || p[3] == 255) { 1 } else { 2 };
-            if alpha != 0 {
+            // Only binary masks: cut-out texels never show. Textures with soft alpha keep their
+            // colour there, since translucent (additive) drawing shows it.
+            if alpha == 1 {
                 dilate(&mut px, w, h);
             }
             // Wrap-padded RGB (alpha 255: the upscaler only sees colour).

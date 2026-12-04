@@ -9,4 +9,6 @@ version.workspace = true
 upkg.workspace = true
 uscript = { path = "../uscript" }
 glam = "0.32"
+foldhash = "0.2"
+memmap2 = "0.9"
 

@@ -119,13 +119,17 @@ fn main() {
             p2game::audio::install(args.root.clone(), None);
         }
     }
-    // HD texture packs: `<game>/HDTextures/*.p2hd` (replacement pixels, see upkg::texture::hd);
-    // `P2_HD=0` ignores them.
+    // HD packs in `<game>/HDTextures/`: `*.p2hd` texture pixels (upkg::texture::hd), `*.p2hm`
+    // smoothed character models (p2anim::hdmesh); `P2_HD=0` ignores them.
     if std::env::var("P2_HD").as_deref() != Ok("0") {
-        let mut packs: Vec<PathBuf> = std::fs::read_dir(args.root.join("HDTextures")).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("p2hd"))).collect();
+        let mut packs: Vec<PathBuf> = std::fs::read_dir(args.root.join("HDTextures")).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("p2hd") || x.eq_ignore_ascii_case("p2hm"))).collect();
         packs.sort();
+        let (models, packs): (Vec<PathBuf>, Vec<PathBuf>) = packs.into_iter().partition(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("p2hm")));
         if !packs.is_empty() {
             println!("hd textures: {} from {} pack(s)", upkg::texture::hd::install(&packs), packs.len());
+        }
+        if !models.is_empty() {
+            println!("hd models: {} sections from {} pack(s)", p2anim::hdmesh::install(&models), models.len());
         }
     }
     p2game::cinema::install(args.root.clone());

@@ -15,3 +15,4 @@ pub mod ragdoll;
 pub mod runtime;
 pub mod space;
 pub mod subdiv;
+pub mod hdmesh;

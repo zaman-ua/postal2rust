@@ -11,7 +11,7 @@
 //!   (box edges, collars): they do not bend the edges that meet there.
 //! - Uv, normal and bone influences of a new vertex are the mean of the edge's two vertices.
 use crate::model::SkinSection;
-use std::collections::HashMap;
+type HashMap<K, V> = std::collections::HashMap<K, V, foldhash::fast::FixedState>;
 
 /// Vertices at one position whose normals differ more than this from their mean are a crease.
 const HARD_DEG: f32 = 35.0;
@@ -63,7 +63,7 @@ fn mix_weights(ja: [u16; 4], wa: [f32; 4], jb: [u16; 4], wb: [f32; 4]) -> ([u16;
 pub fn smooth(s: &SkinSection) -> SkinSection {
     let n = s.positions.len();
     // Welded normal and crease flag per position.
-    let mut groups: HashMap<[i32; 3], usize> = HashMap::new();
+    let mut groups: HashMap<[i32; 3], usize> = HashMap::default();
     let mut gid = Vec::with_capacity(n);
     let mut gsum: Vec<V3> = Vec::new();
     for (p, nm) in s.positions.iter().zip(&s.normals) {
@@ -97,7 +97,7 @@ pub fn smooth(s: &SkinSection) -> SkinSection {
     // Geometric edges with one triangle are open borders (the authored meshes have a few around
     // noses and ears, closed by a T-junction): bending them would open a visible gap, so they
     // stay straight.
-    let mut uses: HashMap<(usize, usize), u32> = HashMap::new();
+    let mut uses: HashMap<(usize, usize), u32> = HashMap::default();
     for t in s.indices.chunks_exact(3) {
         for (a, b) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
             let (ga, gb) = (gid[a as usize], gid[b as usize]);
@@ -105,8 +105,8 @@ pub fn smooth(s: &SkinSection) -> SkinSection {
         }
     }
     // Curve point per geometric edge (by position group), vertex per attribute edge (by index).
-    let mut curve: HashMap<(usize, usize), V3> = HashMap::new();
-    let mut verts: HashMap<(u32, u32), u32> = HashMap::new();
+    let mut curve: HashMap<(usize, usize), V3> = HashMap::default();
+    let mut verts: HashMap<(u32, u32), u32> = HashMap::default();
     let mut mid = |a: u32, b: u32, out: &mut SkinSection| -> u32 {
         let key = (a.min(b), a.max(b));
         if let Some(&v) = verts.get(&key) {

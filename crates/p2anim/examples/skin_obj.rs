@@ -28,7 +28,12 @@ fn main() {
     let obj = Obj { pkg: p, export };
     let model = rig_model(&lib, &obj, &[]).expect("skeletal mesh");
     let orig: Vec<SkinSection> = model.parts.into_iter().map(|p| p.section).collect();
+    let t0 = std::time::Instant::now();
     let smooth: Vec<SkinSection> = orig.iter().map(p2anim::subdiv::smooth).collect();
+    let t1 = t0.elapsed();
+    let smooth2: Vec<SkinSection> = smooth.iter().map(p2anim::subdiv::smooth).collect();
+    println!("smooth {:.2} ms, second level {:.2} ms", t1.as_secs_f64() * 1e3, (t0.elapsed() - t1).as_secs_f64() * 1e3);
+    write(&format!("{}-smooth2.obj", a[2]), &smooth2);
     let tris = |v: &[SkinSection]| v.iter().map(|s| s.indices.len() / 3).sum::<usize>();
     println!("{}: {} -> {} triangles", a[1], tris(&orig), tris(&smooth));
     write(&format!("{}-orig.obj", a[2]), &orig);

@@ -4,6 +4,7 @@
 use super::store::Store;
 use crate::draw::characters::{bounds, draw_scale, mesh_to_world, pick_lod, render_hidden, skins_of, OwnBody, RigTracker, Rigs, Watch};
 use glam::{Mat3, Mat4, Vec3};
+use p2anim::hdmesh::Variant;
 use p2anim::model::{c_mat, rig_model, skin_alpha, SkinAlpha, SkinSection};
 use p2game::host::{ActorAnim, GameHost};
 use p2gles::bridge::{Link, View};
@@ -21,6 +22,8 @@ struct Mesh {
     parts: Vec<Part>,
     /// `lods[k][part]` is LOD `k + 1` of `parts[part]`.
     lods: Vec<Vec<Option<u64>>>,
+    /// Per part: the twice-smoothed full LOD for close up (smoothed-model pack), if any.
+    near: Vec<Option<u64>>,
 }
 
 struct Part {
@@ -54,9 +57,11 @@ impl Rig {
 
     fn draws(&self, distance: f32, out: &mut Vec<Draw>) {
         let Some(pose) = &self.pose else { return };
+        let near = self.lod == 0 && distance < near_distance();
         for (i, (part, surface)) in self.mesh.parts.iter().zip(&self.surfaces).enumerate() {
             // The wanted level, or the nearest finer one that has faces for this part.
             let mesh = (1..=self.lod).rev().find_map(|k| self.mesh.lods[k - 1][i]).unwrap_or(part.mesh);
+            let mesh = if near { self.mesh.near.get(i).copied().flatten().unwrap_or(mesh) } else { mesh };
             out.push(Draw {
                 mesh,
                 tex: surface.texture,
@@ -87,10 +92,18 @@ pub(super) struct Characters {
     view_models: HashMap<ObjId, (String, Option<Rig>), foldhash::fast::FixedState>,
 }
 
-/// `P2GAME_SMOOTH=0`: characters as authored (no curved subdivision of the near LOD).
-fn smooth_skins() -> bool {
+/// `P2GAME_SMOOTH=0`: characters as authored even with a smoothed-model pack installed.
+fn smooth_models() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("P2GAME_SMOOTH").map_or(true, |v| v != "0"))
+    *ON.get_or_init(|| p2anim::hdmesh::installed() && std::env::var("P2GAME_SMOOTH").map_or(true, |v| v != "0"))
+}
+
+/// Closer than this (metres; first-person arms always), a rig draws its twice-smoothed mesh.
+/// `P2GAME_SMOOTH_NEAR` changes it; it halves when the GL thread falls behind.
+fn near_distance() -> f32 {
+    static D: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
+    let d = *D.get_or_init(|| std::env::var("P2GAME_SMOOTH_NEAR").ok().and_then(|s| s.parse().ok()).unwrap_or(5.0));
+    d * (1.0 - 0.5 * p2gles::adapt::pressure())
 }
 
 fn upload(store: &mut Store, link: &mut Link, s: &SkinSection) -> Option<u64> {
@@ -103,15 +116,26 @@ impl Meshes {
             .entry(obj.key())
             .or_insert_with(|| {
                 let model = rig_model(lib, obj, &[])?;
+                // Smoothed sections from the pack replace the authored ones part by part.
+                let key = smooth_models().then(|| obj.pkg.full_path(upkg::ObjRef::Export(obj.export)).to_ascii_lowercase());
+                let baked = |v: Variant, i: usize| key.as_deref().and_then(|k| p2anim::hdmesh::lookup(k, v, i));
                 let mut parts = Vec::new();
-                for p in &model.parts {
-                    // The nearest level of detail gets rounded silhouettes (curved subdivision);
-                    // farther levels draw the mesh as authored.
-                    let smoothed = smooth_skins().then(|| p2anim::subdiv::smooth(&p.section));
-                    parts.push(Part { slot: p.slot, material: p.material.clone(), mesh: upload(store, link, smoothed.as_ref().unwrap_or(&p.section))? });
+                let mut near = Vec::new();
+                for (i, p) in model.parts.iter().enumerate() {
+                    let full = baked(Variant::Full, i);
+                    parts.push(Part { slot: p.slot, material: p.material.clone(), mesh: upload(store, link, full.as_ref().unwrap_or(&p.section))? });
+                    near.push(baked(Variant::Near, i).and_then(|s| upload(store, link, &s)));
                 }
-                let lods = model.lods.iter().map(|l| l.iter().map(|s| s.as_ref().and_then(|s| upload(store, link, s))).collect()).collect();
-                Some(Arc::new(Mesh { inverse_bind: model.inverse_bind, parts, lods }))
+                let lods = model
+                    .lods
+                    .iter()
+                    .enumerate()
+                    .map(|(k, l)| l.iter().enumerate().map(|(i, s)| {
+                        let smoothed = (k == 0).then(|| baked(Variant::Lod1, i)).flatten();
+                        smoothed.as_ref().or(s.as_ref()).and_then(|s| upload(store, link, s))
+                    }).collect())
+                    .collect();
+                Some(Arc::new(Mesh { inverse_bind: model.inverse_bind, parts, lods, near }))
             })
             .clone()
     }

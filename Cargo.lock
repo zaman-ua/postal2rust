@@ -1338,7 +1338,9 @@ dependencies = [
 name = "p2anim"
 version = "0.1.0"
 dependencies = [
+ "foldhash",
  "glam",
+ "memmap2",
  "upkg",
  "uscript",
 ]
