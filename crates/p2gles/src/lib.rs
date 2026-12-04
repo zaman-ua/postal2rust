@@ -9,3 +9,4 @@ pub mod occlude;
 mod program;
 pub mod renderer;
 mod shaders;
+mod stream;

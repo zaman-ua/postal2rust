@@ -294,12 +294,29 @@ pub fn find_actor(vm: &Vm, key: &str) -> Option<ObjId> {
     if let Some(class) = key.strip_prefix('+') {
         return vm.actors.iter().copied().filter(|&a| !vm.objects[a].deleted && vm.classes[vm.objects[a].class].name.eq_ignore_ascii_case(class)).max();
     }
+    // The pilot asks for the same actor every frame (`go`, `face`): a search over all actors (Tag
+    // copied out of each) cost 10% of the main thread in the scripted fight. The last answer per key
+    // is kept while it is the same live object.
+    thread_local! {
+        static FOUND: std::cell::RefCell<std::collections::HashMap<String, ObjId>> = Default::default();
+    }
+    let still = |a: ObjId| {
+        vm.objects.get(a).is_some_and(|o| !o.deleted)
+            && (vm.object_name(a).eq_ignore_ascii_case(key) || vm.get_prop(a, "Tag").is_some_and(|t| t.as_str().eq_ignore_ascii_case(key)))
+    };
+    if let Some(a) = FOUND.with(|f| f.borrow().get(key).copied()).filter(|&a| still(a)) {
+        return Some(a);
+    }
     let k = key.to_ascii_lowercase();
     let live = || vm.actors.iter().copied().filter(|&a| !vm.objects[a].deleted);
-    live()
+    let found = live()
         .find(|&a| vm.get_prop(a, "Tag").is_some_and(|t| t.as_str().eq_ignore_ascii_case(&k)))
-        .or_else(|| live().find(|&a| vm.object_name(a).eq_ignore_ascii_case(&k)))
-        .or_else(|| live().find(|&a| vm.classes[vm.objects[a].class].name.eq_ignore_ascii_case(&k)))
+        .or_else(|| live().find(|&a| vm.object_name(a).eq_ignore_ascii_case(&k)));
+    if let Some(a) = found {
+        FOUND.with(|f| f.borrow_mut().insert(key.to_string(), a));
+        return Some(a);
+    }
+    live().find(|&a| vm.classes[vm.objects[a].class].name.eq_ignore_ascii_case(&k))
 }
 
 fn goto_hook(host: &GameHost, _vm: &mut Vm) {

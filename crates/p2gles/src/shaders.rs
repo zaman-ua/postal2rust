@@ -102,9 +102,11 @@ uniform vec3 uCam;
 uniform mat3 uUvM;
 #ifdef JOINT_TEXTURE
 uniform highp sampler2D uJointTexture;
+// Row where this draw's pose starts (the frame's poses are stored one after another).
+uniform int uJointRow;
 mat4 joint(uint index) {
     // 64 matrices per row, with one RGBA texel per column of the matrix.
-    ivec2 p = ivec2(int(index % 64u) * 4, int(index / 64u));
+    ivec2 p = ivec2(int(index % 64u) * 4, int(index / 64u) + uJointRow);
     return mat4(texelFetch(uJointTexture, p, 0), texelFetch(uJointTexture, p + ivec2(1, 0), 0),
                 texelFetch(uJointTexture, p + ivec2(2, 0), 0), texelFetch(uJointTexture, p + ivec2(3, 0), 0));
 }

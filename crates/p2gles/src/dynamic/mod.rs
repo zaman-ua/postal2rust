@@ -46,8 +46,8 @@ pub struct Dynamic {
     meshes: IdMap<GpuMesh>,
     textures: IdMap<glow::Texture>,
     white: glow::Texture,
-    inst_vbo: glow::Buffer,
-    joint_texture: Option<pass::JointTexture>,
+    inst: crate::stream::StreamBuffer,
+    joint_textures: pass::JointTextures,
     aniso: bool,
     pub draws: u32,
     pub tris: u64,
@@ -69,8 +69,8 @@ impl Dynamic {
         };
         let canvas = CanvasProg::new(gl, CANVAS_VS, CANVAS_FS, &["uVP", "uTint", "uSlotColor[0]", "uXu[0]", "uXv[0]", "uKinds", "uOps", "uParams", "uTex0", "uTex1", "uTex2"]);
         let part = CanvasProg::new(gl, PART_VS, PART_FS, &["uVP", "uCam", "uParams", "uFog", "uFogColor", "uTex"]);
-        let inst_vbo = unsafe { gl.create_buffer().unwrap() };
-        Dynamic { progs, canvas, part, grade: None, meshes: Default::default(), textures: Default::default(), white, inst_vbo, joint_texture: None, aniso, draws: 0, tris: 0, kinds: [0; 4] }
+        let inst = unsafe { crate::stream::StreamBuffer::new(gl) };
+        Dynamic { progs, canvas, part, grade: None, meshes: Default::default(), textures: Default::default(), white, inst, joint_textures: Default::default(), aniso, draws: 0, tris: 0, kinds: [0; 4] }
     }
 
     pub fn has_mesh(&self, id: u64) -> bool {
@@ -96,12 +96,7 @@ impl Dynamic {
         unsafe {
             if let Some(mesh) = self.meshes.get_mut(&id) {
                 // Changed once: expect it to keep changing.
-                gl.bind_vertex_array(Some(mesh.vao));
-                gl.bind_buffer(glow::ARRAY_BUFFER, Some(mesh.vbo));
-                gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, &packed.vertices, glow::DYNAMIC_DRAW);
-                gl.buffer_data_u8_slice(glow::ELEMENT_ARRAY_BUFFER, &packed.indices, glow::DYNAMIC_DRAW);
-                mesh.count = packed.count;
-                mesh.extended_joints = packed.extended_joints;
+                mesh.replace(gl, packed);
             } else {
                 let mesh = new_mesh(gl, packed);
                 self.meshes.insert(id, mesh);
@@ -139,11 +134,7 @@ impl Dynamic {
 
     pub fn remove_mesh(&mut self, gl: &glow::Context, id: u64) {
         if let Some(m) = self.meshes.remove(&id) {
-            unsafe {
-                gl.delete_vertex_array(m.vao);
-                gl.delete_buffer(m.vbo);
-                gl.delete_buffer(m.ibo);
-            }
+            unsafe { m.destroy(gl) };
         }
     }
 

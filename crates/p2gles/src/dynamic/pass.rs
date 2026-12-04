@@ -110,6 +110,7 @@ pub(super) struct Prog {
     fog: Option<glow::UniformLocation>,
     fog_color: Option<glow::UniformLocation>,
     fog_mix: Option<glow::UniformLocation>,
+    joint_row: Option<glow::UniformLocation>,
 }
 
 pub(super) fn compile(gl: &glow::Context, masked: bool, joint_texture: bool) -> Prog {
@@ -148,50 +149,70 @@ pub(super) fn compile(gl: &glow::Context, masked: bool, joint_texture: bool) -> 
             fog: l("uFog"),
             fog_color: l("uFogColor"),
             fog_mix: l("uFogMix"),
+            joint_row: l("uJointRow"),
         }
     }
 }
 
-/// Stores the full pose for meshes that reference joints beyond the fast uniform array.
-/// The 256x1024 maximum covers all u16 indices within the GLES 3.0 minimum texture size.
-pub(super) struct JointTexture {
-    texture: glow::Texture,
-    height: i32,
+/// Stores the full poses of the frame's meshes that reference joints beyond the fast uniform array,
+/// one after another (`uJointRow` is where a draw's pose starts). One upload per frame into a ring
+/// of textures (see `crate::stream`): rewriting the texture the GPU still reads stalls or copies it.
+#[derive(Default)]
+pub(super) struct JointTextures {
+    ring: Vec<(glow::Texture, i32)>,
+    next: usize,
 }
 
-impl JointTexture {
+impl JointTextures {
     const JOINTS_PER_ROW: usize = 64; // Match the shader's texelFetch coordinates.
+    /// Rows of one texture: the GLES 3.0 minimum texture size.
+    const MAX_ROWS: usize = 2048;
 
-    unsafe fn new(gl: &glow::Context) -> Self {
-        Self { texture: unsafe { gl.create_texture().unwrap() }, height: 0 }
-    }
-
-    unsafe fn upload(&mut self, gl: &glow::Context, joints: &[Mat4], data: &mut Vec<f32>) {
-        let joints = &joints[..joints.len().min(u16::MAX as usize + 1)];
-        let rows = joints.len().div_ceil(Self::JOINTS_PER_ROW).max(1);
-        let width = (Self::JOINTS_PER_ROW * 4) as i32;
-        let height = rows as i32;
-        data.clear();
-        data.extend(joints.iter().flat_map(|m| m.to_cols_array()));
-        data.resize(rows * Self::JOINTS_PER_ROW * 16, 0.0);
+    /// Binds the next texture of the ring to unit 2 and fills it with `data` (`rows` rows).
+    unsafe fn upload(&mut self, gl: &glow::Context, data: &[f32], rows: usize) {
+        let ring = if crate::stream::ring_on() { crate::stream::RING } else { 1 };
         unsafe {
-            let bytes = std::slice::from_raw_parts(data.as_ptr().cast(), std::mem::size_of_val(data.as_slice()));
-            let pixels = glow::PixelUnpackData::Slice(Some(bytes));
-            gl.active_texture(glow::TEXTURE2);
-            gl.bind_texture(glow::TEXTURE_2D, Some(self.texture));
-            if self.height == 0 {
+            if self.ring.len() < ring {
+                let t = gl.create_texture().unwrap();
+                gl.bind_texture(glow::TEXTURE_2D, Some(t));
                 gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MIN_FILTER, glow::NEAREST as i32);
                 gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAG_FILTER, glow::NEAREST as i32);
+                self.ring.push((t, 0));
             }
-            if height > self.height {
-                gl.tex_image_2d(glow::TEXTURE_2D, 0, glow::RGBA32F as i32, width, height, 0, glow::RGBA, glow::FLOAT, pixels);
-                self.height = height;
-            } else {
-                gl.tex_sub_image_2d(glow::TEXTURE_2D, 0, 0, 0, width, height, glow::RGBA, glow::FLOAT, pixels);
+            let idx = self.next % self.ring.len();
+            self.next = (self.next + 1) % ring;
+            let (texture, height) = &mut self.ring[idx];
+            let width = (Self::JOINTS_PER_ROW * 4) as i32;
+            let pixels = glow::PixelUnpackData::Slice(Some(crate::stream::bytes(data)));
+            gl.active_texture(glow::TEXTURE2);
+            gl.bind_texture(glow::TEXTURE_2D, Some(*texture));
+            if rows as i32 > *height {
+                // Room for growth: a new size reallocates.
+                let h = (rows.next_power_of_two() as i32).min(Self::MAX_ROWS as i32);
+                gl.tex_image_2d(glow::TEXTURE_2D, 0, glow::RGBA32F as i32, width, h, 0, glow::RGBA, glow::FLOAT, glow::PixelUnpackData::Slice(None));
+                *height = h;
             }
+            gl.tex_sub_image_2d(glow::TEXTURE_2D, 0, 0, 0, width, rows as i32, glow::RGBA, glow::FLOAT, pixels);
             gl.active_texture(glow::TEXTURE0);
         }
     }
+}
+
+/// Length of the run of draws from `i` that differ only by transform (one instanced call).
+fn run_len(draws: &[Draw], i: usize) -> usize {
+    let d = &draws[i];
+    let batchable = d.joints.is_none() && d.blend != Blend::Alpha && d.blend != Blend::Add && d.blend != Blend::Multiply;
+    let mut run = 1;
+    if batchable {
+        while i + run < draws.len() {
+            let o = &draws[i + run];
+            if o.mesh != d.mesh || o.joints.is_some() || o.tex != d.tex || o.lightmap != d.lightmap || o.blend != d.blend || o.cutoff != d.cutoff || o.two_sided != d.two_sided || o.light != d.light || o.color != d.color || o.uv != d.uv || o.overlay != d.overlay {
+                break;
+            }
+            run += 1;
+        }
+    }
+    run
 }
 
 impl Dynamic {
@@ -263,7 +284,49 @@ impl Dynamic {
                 }
             })
         });
+        // What the draws need from per-frame buffers, gathered first so each is uploaded once:
+        // (first draw, run length, byte offset of the run's transforms or -1, first row of the pose).
+        let mut runs: Vec<(usize, usize, i32, i32)> = Vec::new();
+        let mut inst_data: Vec<f32> = Vec::new();
+        let mut pose_data: Vec<f32> = Vec::new();
+        let mut poses: Vec<(*const Mat4, i32)> = Vec::new();
+        let mut i = 0;
+        while i < draws.len() {
+            let run = run_len(draws, i);
+            let d = &draws[i];
+            let mut inst = -1;
+            if run > 1 {
+                inst = (inst_data.len() * 4) as i32;
+                for o in &draws[i..i + run] {
+                    inst_data.extend_from_slice(&o.model.to_cols_array());
+                }
+            }
+            let mut row = 0;
+            if let Some(j) = d.joints.as_ref().filter(|_| self.meshes.get(&d.mesh).is_some_and(|m| m.extended_joints)) {
+                let j = &j[..j.len().min(u16::MAX as usize + 1)];
+                row = match poses.iter().find(|p| p.0 == j.as_ptr()) {
+                    Some(p) => p.1,
+                    None => {
+                        let first = pose_data.len() / (JointTextures::JOINTS_PER_ROW * 16);
+                        let rows = j.len().div_ceil(JointTextures::JOINTS_PER_ROW).max(1);
+                        if first + rows <= JointTextures::MAX_ROWS {
+                            pose_data.extend(j.iter().flat_map(|m| m.to_cols_array()));
+                            pose_data.resize((first + rows) * JointTextures::JOINTS_PER_ROW * 16, 0.0);
+                        }
+                        poses.push((j.as_ptr(), first as i32));
+                        first as i32
+                    }
+                };
+            }
+            runs.push((i, run, inst, row));
+            i += run;
+        }
         unsafe {
+            let inst_buf = if inst_data.is_empty() { None } else { Some(self.inst.upload(gl, glow::ARRAY_BUFFER, crate::stream::bytes(&inst_data))) };
+            if !pose_data.is_empty() {
+                let rows = pose_data.len() / (JointTextures::JOINTS_PER_ROW * 16);
+                self.joint_textures.upload(gl, &pose_data, rows);
+            }
             gl.enable(glow::DEPTH_TEST);
             gl.depth_func(glow::LEQUAL);
             gl.front_face(glow::CCW);
@@ -271,29 +334,14 @@ impl Dynamic {
             let mut cur_prog = usize::MAX;
             let mut sent: [Sent; 4] = Default::default();
             let mut joint_data: Vec<f32> = Vec::new();
-            let mut textured_pose = None;
+            let mut joint_rows: [Option<i32>; 4] = [None; 4];
             let mut cur_vao = None;
             let mut cur_tex: Option<Option<u64>> = None;
             let mut cur_state: Option<(Blend, bool)> = None;
             let mut overlay_cleared = false;
             let mut cur_cw = false;
-            let mut i = 0;
-            let mut inst_data: Vec<f32> = Vec::new();
-            while i < draws.len() {
+            for &(i, run, inst_offset, pose_row) in &runs {
                 let d = &draws[i];
-                // Run of identical draws that differ only by transform: one instanced call.
-                let batchable = d.joints.is_none() && d.blend != Blend::Alpha && d.blend != Blend::Add && d.blend != Blend::Multiply;
-                let mut run = 1;
-                if batchable {
-                    while i + run < draws.len() {
-                        let o = &draws[i + run];
-                        if o.mesh != d.mesh || o.joints.is_some() || o.tex != d.tex || o.lightmap != d.lightmap || o.blend != d.blend || o.cutoff != d.cutoff || o.two_sided != d.two_sided || o.light != d.light || o.color != d.color || o.uv != d.uv || o.overlay != d.overlay {
-                            break;
-                        }
-                        run += 1;
-                    }
-                }
-                i += run;
                 let Some(m) = self.meshes.get(&d.mesh) else { continue };
                 if d.overlay && !overlay_cleared {
                     gl.depth_mask(true);
@@ -376,18 +424,15 @@ impl Dynamic {
                     gl.uniform_1_i32(p.inst.as_ref(), instanced as i32);
                 }
                 if instanced {
-                    inst_data.clear();
-                    for o in &draws[i - run..i] {
-                        inst_data.extend_from_slice(&o.model.to_cols_array());
-                    }
-                    gl.bind_buffer(glow::ARRAY_BUFFER, Some(self.inst_vbo));
-                    gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, std::slice::from_raw_parts(inst_data.as_ptr() as *const u8, inst_data.len() * 4), glow::STREAM_DRAW);
-                    if !m.instanced.replace(true) {
-                        for k in 0..4u32 {
+                    // This run's transforms in the frame's instance buffer (vertex array state).
+                    gl.bind_buffer(glow::ARRAY_BUFFER, inst_buf);
+                    let enable = !m.instanced.replace(true);
+                    for k in 0..4u32 {
+                        if enable {
                             gl.enable_vertex_attrib_array(7 + k);
-                            gl.vertex_attrib_pointer_f32(7 + k, 4, glow::FLOAT, false, 64, k as i32 * 16);
                             gl.vertex_attrib_divisor(7 + k, 1);
                         }
+                        gl.vertex_attrib_pointer_f32(7 + k, 4, glow::FLOAT, false, 64, inst_offset + k as i32 * 16);
                     }
                 } else if m.instanced.replace(false) {
                     for k in 0..4u32 {
@@ -398,10 +443,9 @@ impl Dynamic {
                     gl.uniform_1_i32(p.skin.as_ref(), d.joints.is_some() as i32);
                 }
                 match &d.joints {
-                    Some(j) if extended => {
-                        if changed(&mut textured_pose, j.as_ptr()) {
-                            let texture = self.joint_texture.get_or_insert_with(|| JointTexture::new(gl));
-                            texture.upload(gl, j, &mut joint_data);
+                    Some(_) if extended => {
+                        if changed(&mut joint_rows[pi], pose_row) {
+                            gl.uniform_1_i32(p.joint_row.as_ref(), pose_row);
                         }
                     }
                     Some(j) => {

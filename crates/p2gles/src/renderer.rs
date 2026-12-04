@@ -212,7 +212,9 @@ pub struct Renderer {
     /// The baked world's indices on the CPU, to gather the visible chunks of one material into a
     /// single draw call (`compact`).
     idx_cpu: Vec<u32>,
-    stream_ibo: glow::Buffer,
+    stream_ibo: crate::stream::StreamBuffer,
+    /// The ring buffer holding this frame's gathered indices.
+    stream_cur: Option<glow::Buffer>,
     stream: Vec<u32>,
     /// Visible chunks of a material are drawn as one call (`P2GLES_COMPACT=0` draws them one by one).
     compact: bool,
@@ -683,8 +685,8 @@ impl Renderer {
             let skip_passes = ["opaque", "masked", "splat", "blend"].map(|pass| skip.contains(pass));
             let one_program = std::env::var_os("P2GLES_ONE_PROG").is_some();
             let compact = std::env::var("P2GLES_COMPACT").map_or(true, |v| v != "0");
-            let stream_ibo = gl.create_buffer().unwrap();
-            Renderer { gl, progs, vao, vbo, shared_ibo, draws, idx_cpu: idx, stream_ibo, stream: Vec::new(), compact, ibos, order, visible_blended: Vec::new(), textures, lightmaps, alphas, white, fog, fog_color, no_cull: opts.no_cull, stats: Stats::default(), us, total_tris, clear: true, skip_passes, one_program, a2c, occluders, occlude: occlusion_on(), depth: DepthBuffer::default(), occluding: false, verified: (0, 0) }
+            let stream_ibo = crate::stream::StreamBuffer::new(&gl);
+            Renderer { gl, progs, vao, vbo, shared_ibo, draws, idx_cpu: idx, stream_ibo, stream_cur: None, stream: Vec::new(), compact, ibos, order, visible_blended: Vec::new(), textures, lightmaps, alphas, white, fog, fog_color, no_cull: opts.no_cull, stats: Stats::default(), us, total_tris, clear: true, skip_passes, one_program, a2c, occluders, occlude: occlusion_on(), depth: DepthBuffer::default(), occluding: false, verified: (0, 0) }
         }
     }
 
@@ -851,8 +853,7 @@ impl Renderer {
                         i = j;
                     }
                     if !stream.is_empty() {
-                        gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(self.stream_ibo));
-                        gl.buffer_data_u8_slice(glow::ELEMENT_ARRAY_BUFFER, std::slice::from_raw_parts(stream.as_ptr() as *const u8, stream.len() * 4), glow::STREAM_DRAW);
+                        self.stream_cur = Some(self.stream_ibo.upload(gl, glow::ELEMENT_ARRAY_BUFFER, crate::stream::bytes(&stream)));
                     }
                 }
                 for item in &items {
@@ -940,7 +941,7 @@ impl Renderer {
                             stats.tris += *count as u64 / 3;
                         }
                         Item::Many { first, count, vmin, vmax, .. } => {
-                            gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(self.stream_ibo));
+                            gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, self.stream_cur);
                             match DRAW_RANGE_ELEMENTS.get().map(|&f| std::mem::transmute::<usize, DrawRangeElementsFn>(f)) {
                                 Some(draw_range) => draw_range(glow::TRIANGLES, *vmin, *vmax, *count, glow::UNSIGNED_INT, (*first as usize * 4) as *const std::ffi::c_void),
                                 None => gl.draw_elements(glow::TRIANGLES, *count, glow::UNSIGNED_INT, *first * 4),
@@ -1021,7 +1022,7 @@ impl Renderer {
         unsafe {
             gl.delete_vertex_array(self.vao);
             gl.delete_buffer(self.vbo);
-            gl.delete_buffer(self.stream_ibo);
+            self.stream_ibo.destroy(gl);
             for ibo in self.ibos.into_iter().flatten().chain(self.shared_ibo) {
                 gl.delete_buffer(ibo);
             }

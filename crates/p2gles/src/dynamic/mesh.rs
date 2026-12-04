@@ -130,16 +130,66 @@ pub(super) struct GpuMesh {
     pub(super) bounds: std::sync::Arc<Bounds>,
     /// Whether this VAO has the per-instance attributes enabled (vertex array state).
     pub(super) instanced: Cell<bool>,
+    /// Sizes of `vbo` and `ibo` in bytes.
+    pub(super) capacity: (usize, usize),
+    /// Meshes rewritten every frame (HUD, particles) rotate through these, see `crate::stream`.
+    pub(super) spare: Vec<Slot>,
 }
 
-/// A new vertex array in the layout of `DYN_VS`; leaves it bound.
-pub(super) unsafe fn new_mesh(gl: &glow::Context, packed: &PackedMesh) -> GpuMesh {
+/// A vertex array with its own buffers, waiting for the GPU to finish with it.
+pub(super) struct Slot {
+    vao: glow::VertexArray,
+    vbo: glow::Buffer,
+    ibo: glow::Buffer,
+    capacity: (usize, usize),
+    instanced: bool,
+}
+
+impl GpuMesh {
+    /// Replaces the contents. With the stream ring on, the data goes into the slot the GPU used
+    /// `RING` replacements ago instead of reallocating the buffers it may still read.
+    pub(super) unsafe fn replace(&mut self, gl: &glow::Context, packed: &PackedMesh) {
+        unsafe {
+            if crate::stream::ring_on() {
+                let next = if self.spare.len() + 1 >= crate::stream::RING {
+                    self.spare.remove(0)
+                } else {
+                    let (vao, vbo, ibo) = new_vao(gl);
+                    Slot { vao, vbo, ibo, capacity: (0, 0), instanced: false }
+                };
+                let old = Slot { vao: self.vao, vbo: self.vbo, ibo: self.ibo, capacity: self.capacity, instanced: self.instanced.get() };
+                self.spare.push(old);
+                (self.vao, self.vbo, self.ibo, self.capacity) = (next.vao, next.vbo, next.ibo, next.capacity);
+                self.instanced.set(next.instanced);
+            }
+            gl.bind_vertex_array(Some(self.vao));
+            gl.bind_buffer(glow::ARRAY_BUFFER, Some(self.vbo));
+            crate::stream::write(gl, glow::ARRAY_BUFFER, &mut self.capacity.0, &packed.vertices);
+            crate::stream::write(gl, glow::ELEMENT_ARRAY_BUFFER, &mut self.capacity.1, &packed.indices);
+            self.count = packed.count;
+            self.extended_joints = packed.extended_joints;
+            self.bounds = packed.bounds.clone();
+        }
+    }
+
+    pub(super) unsafe fn destroy(self, gl: &glow::Context) {
+        for s in self.spare.into_iter().chain([Slot { vao: self.vao, vbo: self.vbo, ibo: self.ibo, capacity: (0, 0), instanced: false }]) {
+            unsafe {
+                gl.delete_vertex_array(s.vao);
+                gl.delete_buffer(s.vbo);
+                gl.delete_buffer(s.ibo);
+            }
+        }
+    }
+}
+
+/// A new vertex array in the layout of `DYN_VS` with empty buffers; leaves it bound.
+unsafe fn new_vao(gl: &glow::Context) -> (glow::VertexArray, glow::Buffer, glow::Buffer) {
     unsafe {
         let vao = gl.create_vertex_array().unwrap();
         gl.bind_vertex_array(Some(vao));
         let vbo = gl.create_buffer().unwrap();
         gl.bind_buffer(glow::ARRAY_BUFFER, Some(vbo));
-        gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, &packed.vertices, glow::STATIC_DRAW);
         let stride = STRIDE as i32;
         for (loc, size, off) in [(0u32, 3, 0), (1, 3, 12), (2, 2, 24), (3, 2, 32), (4, 4, 40), (5, 4, 56)] {
             gl.enable_vertex_attrib_array(loc);
@@ -149,8 +199,27 @@ pub(super) unsafe fn new_mesh(gl: &glow::Context, packed: &PackedMesh) -> GpuMes
         gl.vertex_attrib_pointer_i32(6, 4, glow::UNSIGNED_SHORT, stride, 72);
         let ibo = gl.create_buffer().unwrap();
         gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(ibo));
+        (vao, vbo, ibo)
+    }
+}
+
+/// A new vertex array in the layout of `DYN_VS`; leaves it bound.
+pub(super) unsafe fn new_mesh(gl: &glow::Context, packed: &PackedMesh) -> GpuMesh {
+    unsafe {
+        let (vao, vbo, ibo) = new_vao(gl);
+        gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, &packed.vertices, glow::STATIC_DRAW);
         gl.buffer_data_u8_slice(glow::ELEMENT_ARRAY_BUFFER, &packed.indices, glow::STATIC_DRAW);
-        GpuMesh { vao, vbo, ibo, count: packed.count, extended_joints: packed.extended_joints, bounds: packed.bounds.clone(), instanced: Cell::new(false) }
+        GpuMesh {
+            vao,
+            vbo,
+            ibo,
+            count: packed.count,
+            extended_joints: packed.extended_joints,
+            bounds: packed.bounds.clone(),
+            instanced: Cell::new(false),
+            capacity: (packed.vertices.len(), packed.indices.len()),
+            spare: Vec::new(),
+        }
     }
 }
 
