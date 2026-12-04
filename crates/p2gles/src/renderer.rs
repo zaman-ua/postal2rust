@@ -237,6 +237,8 @@ pub struct Renderer {
     /// `P2GLES_SKIP` and `P2GLES_ONE_PROG`.
     skip_passes: [bool; 4],
     one_program: bool,
+    /// Masked pass with alpha to coverage (multisampled surface).
+    a2c: bool,
     occluders: Vec<Occluder>,
     /// Leave out what is behind the occluders (see [`crate::occlude`]).
     pub occlude: bool,
@@ -445,8 +447,9 @@ impl Renderer {
         let ext_aniso = gl.supported_extensions().contains("GL_EXT_texture_filter_anisotropic");
         unsafe {
             // Programs: the same shader with and without the alpha-test discard.
+            let a2c = program::alpha_to_coverage(&gl);
             let build = |masked: bool| -> (glow::Program, Uniforms) {
-                let fs = if masked { program::with_define(FS, "ALPHA_TEST") } else { FS.into() };
+                let fs = if masked { program::masked_source(FS, a2c) } else { FS.into() };
                 let prog = program::link(&gl, "world", VS, &fs);
                 gl.use_program(Some(prog));
                 let loc = |n: &str| gl.get_uniform_location(prog, n);
@@ -681,7 +684,7 @@ impl Renderer {
             let one_program = std::env::var_os("P2GLES_ONE_PROG").is_some();
             let compact = std::env::var("P2GLES_COMPACT").map_or(true, |v| v != "0");
             let stream_ibo = gl.create_buffer().unwrap();
-            Renderer { gl, progs, vao, vbo, shared_ibo, draws, idx_cpu: idx, stream_ibo, stream: Vec::new(), compact, ibos, order, visible_blended: Vec::new(), textures, lightmaps, alphas, white, fog, fog_color, no_cull: opts.no_cull, stats: Stats::default(), us, total_tris, clear: true, skip_passes, one_program, occluders, occlude: occlusion_on(), depth: DepthBuffer::default(), occluding: false, verified: (0, 0) }
+            Renderer { gl, progs, vao, vbo, shared_ibo, draws, idx_cpu: idx, stream_ibo, stream: Vec::new(), compact, ibos, order, visible_blended: Vec::new(), textures, lightmaps, alphas, white, fog, fog_color, no_cull: opts.no_cull, stats: Stats::default(), us, total_tris, clear: true, skip_passes, one_program, a2c, occluders, occlude: occlusion_on(), depth: DepthBuffer::default(), occluding: false, verified: (0, 0) }
         }
     }
 
@@ -803,6 +806,9 @@ impl Renderer {
                 let ui = (pi == 1 && !self.one_program) as usize;
                 let u = &self.us[ui];
                 gl.use_program(Some(self.progs[ui]));
+                if self.a2c {
+                    if ui == 1 { gl.enable(glow::SAMPLE_ALPHA_TO_COVERAGE) } else { gl.disable(glow::SAMPLE_ALPHA_TO_COVERAGE) }
+                }
                 let mut cur_state: Option<Key> = None;
                 // What to draw: single chunks, or the visible chunks of one material gathered into
                 // one index range (a material is spread over many map cells; a draw call costs the

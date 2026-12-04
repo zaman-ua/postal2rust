@@ -50,7 +50,17 @@ void main() {
 #ifdef ALPHA_TEST
     // Only the masked program has discard: on Mali a discard anywhere in a program disables
     // early depth test / Forward Pixel Kill for every draw that uses it.
+#ifdef A2C
+    // With MSAA, alpha to coverage: the cut-out edge, sharpened to about one pixel, becomes
+    // partial sample coverage, so leaves and fences are antialiased like geometry.
+    float cover = 1.0;
+    if (uAlphaTest) {
+        cover = clamp((t.a - 0.5) / max(fwidth(t.a), 1e-4) + 0.5, 0.0, 1.0);
+        if (cover <= 0.0) discard;
+    }
+#else
     if (uAlphaTest && t.a < 0.5) discard;
+#endif
 #endif
     vec3 light;
     if (uMode == 1) light = texture(uLm, vUv2).rgb * 2.0;
@@ -63,6 +73,9 @@ void main() {
     vec3 c = min(t.rgb * light, vec3(1.0));
     float f = clamp((vDist - uFog.x) / max(uFog.y - uFog.x, 1.0), 0.0, 1.0);
     c = fogged(c, uFogColor, f);
+#if defined(ALPHA_TEST) && defined(A2C)
+    a = cover;
+#endif
     oColor = vec4(c, a);
 }
 "#;
@@ -155,7 +168,12 @@ vec3 fogged(vec3 c, vec3 fog, float f) {
 void main() {
     vec4 t = texture(uTex, vUv) * uColor;
 #ifdef ALPHA_TEST
+#ifdef A2C
+    float cover = clamp((t.a - uCutoff) / max(fwidth(t.a), 1e-4) + 0.5, 0.0, 1.0);
+    if (cover <= 0.0) discard;
+#else
     if (t.a < uCutoff) discard;
+#endif
 #endif
     vec3 light;
     if (uMode == 1) light = texture(uLm, vUv2).rgb * 2.0;
@@ -170,7 +188,11 @@ void main() {
     vec3 c = min(t.rgb * light, vec3(1.0));
     float f = clamp((vDist - uFog.x) / max(uFog.y - uFog.x, 1.0), 0.0, 1.0) * uFogMix;
     c = fogged(c, uFogColor, f);
+#if defined(ALPHA_TEST) && defined(A2C)
+    oColor = vec4(c, cover);
+#else
     oColor = vec4(c, t.a);
+#endif
 }
 "#;
 

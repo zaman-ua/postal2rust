@@ -91,6 +91,9 @@ fn changed<T: PartialEq>(sent: &mut Option<T>, value: T) -> bool {
 
 pub(super) struct Prog {
     p: glow::Program,
+    /// Masked program that writes coverage as alpha (multisampled surface): drawn with
+    /// GL_SAMPLE_ALPHA_TO_COVERAGE on.
+    a2c: bool,
     vp: Option<glow::UniformLocation>,
     model: Option<glow::UniformLocation>,
     joints: Option<glow::UniformLocation>,
@@ -111,7 +114,8 @@ pub(super) struct Prog {
 
 pub(super) fn compile(gl: &glow::Context, masked: bool, joint_texture: bool) -> Prog {
     unsafe {
-        let fs = if masked { program::with_define(DYN_FS, "ALPHA_TEST") } else { DYN_FS.into() };
+        let a2c = masked && program::alpha_to_coverage(gl);
+        let fs = if masked { program::masked_source(DYN_FS, a2c) } else { DYN_FS.into() };
         let vs = if joint_texture { program::with_define(DYN_VS, "JOINT_TEXTURE") } else { DYN_VS.into() };
         let p = program::link(gl, "dyn", &vs, &fs);
         gl.use_program(Some(p));
@@ -127,6 +131,7 @@ pub(super) fn compile(gl: &glow::Context, masked: bool, joint_texture: bool) -> 
         }
         Prog {
             p,
+            a2c,
             vp: l("uVP"),
             model: l("uModel"),
             joints: l("uJoints[0]"),
@@ -301,6 +306,11 @@ impl Dynamic {
                 if cur_prog != pi {
                     gl.use_program(Some(p.p));
                     cur_prog = pi;
+                    if p.a2c {
+                        gl.enable(glow::SAMPLE_ALPHA_TO_COVERAGE);
+                    } else {
+                        gl.disable(glow::SAMPLE_ALPHA_TO_COVERAGE);
+                    }
                     gl.uniform_matrix_4_f32_slice(p.vp.as_ref(), false, &vp.to_cols_array());
                     gl.uniform_3_f32(p.cam.as_ref(), cam.x, cam.y, cam.z);
                     gl.uniform_3_f32(p.amb.as_ref(), env.ambient[0], env.ambient[1], env.ambient[2]);
@@ -441,6 +451,7 @@ impl Dynamic {
             gl.bind_vertex_array(None);
             gl.depth_mask(true);
             gl.disable(glow::BLEND);
+            gl.disable(glow::SAMPLE_ALPHA_TO_COVERAGE);
         }
     }
 }

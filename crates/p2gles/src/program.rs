@@ -3,6 +3,22 @@
 use glow::HasContext;
 
 /// `source` with `#define NAME 1` after its version line.
+/// Whether the current framebuffer is multisampled and masked materials should use alpha to
+/// coverage (`P2GLES_A2C=0` keeps the plain alpha test).
+///
+/// # Safety
+/// A GL context must be current.
+pub(crate) unsafe fn alpha_to_coverage(gl: &glow::Context) -> bool {
+    use glow::HasContext;
+    std::env::var("P2GLES_A2C").as_deref() != Ok("0") && unsafe { gl.get_parameter_i32(glow::SAMPLES) } > 1
+}
+
+/// Adds the A2C define to a masked program's source when [`alpha_to_coverage`] holds.
+pub(crate) fn masked_source(source: &str, a2c: bool) -> String {
+    let s = with_define(source, "ALPHA_TEST");
+    if a2c { with_define(&s, "A2C") } else { s }
+}
+
 pub(crate) fn with_define(source: &str, name: &str) -> String {
     source.replacen("#version 300 es\n", &format!("#version 300 es\n#define {name} 1\n"), 1)
 }
