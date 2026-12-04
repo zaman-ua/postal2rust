@@ -52,6 +52,8 @@ struct Key {
     order: u32,
     /// One-pass terrain: index in `Renderer::terrain_progs` (base layer only), else NONE.
     terrain: u32,
+    /// One-pass terrain: the blended layers with weight in this chunk (bit k: layer k).
+    layers: u32,
 }
 
 fn blend_id(b: Blend) -> u8 {
@@ -492,7 +494,7 @@ impl Renderer {
                     Blend::Masked => Pass::Masked,
                     _ => Pass::Blended,
                 };
-                Key { tex: m.texture.unwrap_or(NONE), lm, alpha_map: NONE, blend: blend_id(m.blend), two_sided: m.two_sided, mode, pass, order: 0, terrain: NONE }
+                Key { tex: m.texture.unwrap_or(NONE), lm, alpha_map: NONE, blend: blend_id(m.blend), two_sided: m.two_sided, mode, pass, order: 0, terrain: NONE, layers: 0 }
             };
             // The mode for unlit blend types.
             let fix_mode = |k: &mut Key| match k.blend {
@@ -549,7 +551,7 @@ impl Renderer {
                 if terrain_groups.iter().any(|g| g.layers.contains(&li)) {
                     continue;
                 }
-                let mut key = Key { tex: l.texture.unwrap_or(NONE), lm: NONE, alpha_map: if l.order > 0 && l.alpha.is_some() { li as u32 } else { NONE }, blend: 0, two_sided: false, mode: if m.colors.is_empty() { 0 } else { 2 }, pass: if l.order == 0 { Pass::Opaque } else { Pass::Splat }, order: l.order, terrain: NONE };
+                let mut key = Key { tex: l.texture.unwrap_or(NONE), lm: NONE, alpha_map: if l.order > 0 && l.alpha.is_some() { li as u32 } else { NONE }, blend: 0, two_sided: false, mode: if m.colors.is_empty() { 0 } else { 2 }, pass: if l.order == 0 { Pass::Opaque } else { Pass::Splat }, order: l.order, terrain: NONE, layers: 0 };
                 if let Some(gi) = terrain_groups.iter().position(|g| g.base == li) {
                     key.terrain = gi as u32;
                     // Last of the opaque pass, as the blended layers were after it: the depth test
@@ -565,9 +567,23 @@ impl Renderer {
                 });
             }
 
+            // One-pass terrain chunks carry the layers that have weight in them.
+            if !terrain_groups.is_empty() {
+                let chunks = std::mem::take(&mut baker.chunks);
+                baker.chunks = chunks
+                    .into_iter()
+                    .map(|((mut k, cx, cz), ch)| {
+                        if k.terrain != NONE {
+                            k.layers = chunk_layers(data, &terrain_groups[k.terrain as usize], &ch.verts);
+                        }
+                        ((k, cx, cz), ch)
+                    })
+                    .collect();
+            }
+
             // ------------- finalise buffers -------------
             let mut keys: Vec<_> = baker.chunks.into_iter().collect();
-            keys.sort_by_key(|((k, cx, cz), _)| (k.pass as u8, k.order, k.tex, k.lm, k.alpha_map, k.blend, k.two_sided, k.mode, k.terrain, *cx, *cz));
+            keys.sort_by_key(|((k, cx, cz), _)| (k.pass as u8, k.order, k.tex, k.lm, k.alpha_map, k.blend, k.two_sided, k.mode, k.terrain, k.layers, *cx, *cz));
             let mut verts: Vec<V> = Vec::new();
             let mut idx: Vec<u32> = Vec::new();
             let mut draws = Vec::new();
@@ -962,6 +978,7 @@ impl Renderer {
                     if let Some(t) = terrain {
                         gl.use_program(Some(t.prog));
                         gl.uniform_1_i32(Some(&t.mode), k.mode as i32);
+                        gl.uniform_1_i32(Some(&t.mask), k.layers as i32);
                         for (i, tex) in t.layers.iter().enumerate() {
                             gl.active_texture(glow::TEXTURE3 + i as u32);
                             gl.bind_texture(glow::TEXTURE_2D, Some(*self.textures.get(tex).unwrap_or(&self.white)));
@@ -1317,11 +1334,32 @@ fn terrain_groups(data: &SceneData) -> Vec<TerrainGroup> {
     out
 }
 
+/// The layers of `g` whose weight map is not zero under the chunk's vertices (bit k: layer k),
+/// widened by a texel for the bilinear filter.
+fn chunk_layers(data: &SceneData, g: &TerrainGroup, verts: &[V]) -> u32 {
+    let (lo, hi) = verts.iter().fold(([f32::MAX; 2], [f32::MIN; 2]), |(lo, hi), v| ([lo[0].min(v.uv2[0]), lo[1].min(v.uv2[1])], [hi[0].max(v.uv2[0]), hi[1].max(v.uv2[1])]));
+    let [gw, gh] = data.terrain[g.base].grid;
+    let mut mask = 0;
+    for (k, &l) in g.layers.iter().enumerate() {
+        let Some((aw, ah, a)) = data.terrain[l].alpha.as_ref() else { continue };
+        let (aw, ah) = (*aw as i64, *ah as i64);
+        // uv2 is grid / size + 0.5 / grid size; texel centres of the map are at (i + 0.5) / map size.
+        let texel = |u: f32, size: i64, grid: u32| (u - 0.5 / grid as f32) * size as f32;
+        let (x0, x1) = ((texel(lo[0], aw, gw).floor() as i64 - 1).clamp(0, aw - 1), (texel(hi[0], aw, gw).ceil() as i64 + 1).clamp(0, aw - 1));
+        let (y0, y1) = ((texel(lo[1], ah, gh).floor() as i64 - 1).clamp(0, ah - 1), (texel(hi[1], ah, gh).ceil() as i64 + 1).clamp(0, ah - 1));
+        if (y0..=y1).any(|y| (x0..=x1).any(|x| a[(y * aw + x) as usize] > 0)) {
+            mask |= 1 << k;
+        }
+    }
+    mask
+}
+
 struct TerrainProg {
     prog: glow::Program,
     vp: glow::UniformLocation,
     cam: glow::UniformLocation,
     mode: glow::UniformLocation,
+    mask: glow::UniformLocation,
     cst: glow::UniformLocation,
     fog: glow::UniformLocation,
     fog_color: glow::UniformLocation,
@@ -1381,6 +1419,7 @@ impl TerrainProg {
                 vp: loc("uVP"),
                 cam: loc("uCam"),
                 mode: loc("uMode"),
+                mask: loc("uMask"),
                 cst: loc("uConst"),
                 fog: loc("uFog"),
                 fog_color: loc("uFogColor"),

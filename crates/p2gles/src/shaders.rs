@@ -359,13 +359,14 @@ void main() {
 ///
 /// Each layer was a draw of its own over the base, blended in the framebuffer. Here every layer is
 /// mixed in the shader exactly as the blend did it: `c = mix(c, layer, weight * texture alpha)`,
-/// each layer lit and fogged on its own. The weights of four layers share one RGBA texture. A
-/// layer's coordinates are an affine function of the position, computed per fragment from it:
-/// with one varying pair per layer instead, the fragments paid for the interpolation and the pass
-/// gained 1 ms over the separate draws instead of 2.8 (board, suburbs-3, five layers).
-/// A layer is sampled only where it has weight, with gradients from the position's.
+/// each layer lit and fogged on its own. The weights of four layers share one RGBA texture.
+/// A layer's coordinates are an affine function of the position, evaluated per vertex: computed
+/// per fragment from the interpolated position they were short of precision on the Mali (several
+/// hundred metres in floats, the mip level came out too fine: streaky ground). Layers without
+/// weight in the draw's 48 m cell are skipped (`uMask`, uniform for the draw, so the implicit
+/// gradients and anisotropic filtering hold; a branch on the per-pixel weight broke them).
 pub fn terrain_sources(n: usize) -> (String, String) {
-    let vs = String::from(
+    let mut vs = String::from(
         "#version 300 es
 precision highp float;
 layout(location=0) in vec3 aPos;
@@ -374,20 +375,27 @@ layout(location=2) in vec2 aUv2;
 layout(location=3) in vec4 aCol;
 uniform mat4 uVP;
 uniform vec3 uCam;
-out vec2 vUv;
+",
+    );
+    vs += &format!("uniform vec4 uLU[{n}];\nuniform vec4 uLV[{n}];\nout vec2 vL[{n}];\n");
+    vs += "out vec2 vUv;
 out vec2 vUv2;
 out vec3 vCol;
-out highp vec3 vPos;
+out float vDist;
 invariant gl_Position;
 void main() {
-    gl_Position = uVP * vec4(aPos, 1.0);
+    vec4 p = vec4(aPos, 1.0);
+    gl_Position = uVP * p;
     vUv = aUv;
     vUv2 = aUv2;
     vCol = aCol.rgb;
-    vPos = aPos;
-}
-",
-    );
+    vDist = length(aPos - uCam);
+";
+    for k in 0..n {
+        vs += &format!("    vL[{k}] = vec2(dot(uLU[{k}], p), dot(uLV[{k}], p));\n");
+    }
+    vs += "}\n";
+
     let packs = n.div_ceil(4);
     let mut fs = String::from(
         "#version 300 es
@@ -398,15 +406,16 @@ uniform vec3 uConst;
 uniform vec2 uFog;
 uniform vec3 uFogColor;
 uniform vec2 uAOff;
-uniform highp vec3 uCam;
+// Which layers have weight anywhere in the draw (bit k: layer k).
+uniform int uMask;
 in vec2 vUv;
 in vec2 vUv2;
 in vec3 vCol;
-in highp vec3 vPos;
+in float vDist;
 out vec4 oColor;
 ",
     );
-    fs += &format!("uniform highp vec4 uLU[{n}];\nuniform highp vec4 uLV[{n}];\n");
+    fs += &format!("in highp vec2 vL[{n}];\n");
     for k in 0..n {
         fs += &format!("uniform sampler2D uT{k};\n");
     }
@@ -418,11 +427,8 @@ out vec4 oColor;
 }
 void main() {
     vec3 light = uMode == 2 ? vCol * 2.0 : uConst;
-    highp float dist = length(vPos - uCam);
-    float f = clamp((dist - uFog.x) / max(uFog.y - uFog.x, 1.0), 0.0, 1.0);
+    float f = clamp((vDist - uFog.x) / max(uFog.y - uFog.x, 1.0), 0.0, 1.0);
     vec3 c = fogged(min(texture(uTex, vUv).rgb * light, vec3(1.0)), uFogColor, f);
-    highp vec4 p = vec4(vPos, 1.0);
-    highp vec3 px = dFdx(vPos), py = dFdy(vPos);
 ";
     for p in 0..packs {
         fs += &format!("    vec4 a{p} = texture(uA{p}, vUv2 + uAOff);\n");
@@ -431,14 +437,12 @@ void main() {
         let ch = ["r", "g", "b", "a"][k % 4];
         let p = k / 4;
         fs += &format!(
-            "    if (a{p}.{ch} > 0.0) {{
-        highp vec2 uv = vec2(dot(uLU[{k}], p), dot(uLV[{k}], p));
-        highp vec2 dx = vec2(dot(uLU[{k}].xyz, px), dot(uLV[{k}].xyz, px));
-        highp vec2 dy = vec2(dot(uLU[{k}].xyz, py), dot(uLV[{k}].xyz, py));
-        vec4 t = textureGrad(uT{k}, uv, dx, dy);
+            "    if ((uMask & {bit}) != 0) {{
+        vec4 t = texture(uT{k}, vL[{k}]);
         c = mix(c, fogged(min(t.rgb * light, vec3(1.0)), uFogColor, f), a{p}.{ch} * t.a);
     }}
-"
+",
+            bit = 1u32 << k
         );
     }
     fs += "    oColor = vec4(c, 1.0);\n}\n";
