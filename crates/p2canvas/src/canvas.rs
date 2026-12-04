@@ -241,12 +241,12 @@ impl Canvas {
         if xl > self.clip_x - self.cur_x {
             let c = (xl - (self.clip_x - self.cur_x)) * ul / xl;
             ul -= c;
-            xl -= xl - (self.clip_x - self.cur_x);
+            xl = self.clip_x - self.cur_x;
         }
         if yl > self.clip_y - self.cur_y {
             let c = (yl - (self.clip_y - self.cur_y)) * vl / yl;
             vl -= c;
-            yl -= yl - (self.clip_y - self.cur_y);
+            yl = self.clip_y - self.cur_y;
         }
         if xl <= 0.0 || yl <= 0.0 {
             return;

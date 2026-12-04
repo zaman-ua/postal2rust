@@ -230,9 +230,8 @@ impl PhysWorld {
     }
 
     fn commit_walk(&mut self, id: ActorId, pos: Vec3, hits: &[MoveHit], dt: f32, start: Vec3) {
-        for h in hits.iter().filter(|h| h.normal.z.abs() < 0.7) {
+        if let Some(h) = hits.iter().find(|h| h.normal.z.abs() < 0.7) {
             self.hit_wall(id, h);
-            break;
         }
         self.commit(id, pos, None, hits);
         // Remove velocity into walls.
