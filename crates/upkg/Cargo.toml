@@ -12,3 +12,4 @@ foldhash = "0.2"
 
 [dev-dependencies]
 png = "0.18"
+texpresso = "2.0"

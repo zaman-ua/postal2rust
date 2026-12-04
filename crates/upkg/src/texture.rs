@@ -92,6 +92,21 @@ pub fn read_texture(pkg: &Package, export: usize) -> Result<Texture<'_>> {
     let format = TexFormat::from_byte(props.byte("Format").unwrap_or(0));
     let width = props.int("USize").unwrap_or(0) as u32;
     let height = props.int("VSize").unwrap_or(0) as u32;
+    // An HD pack replaces the pixels (larger mips, DXT); USize/VSize stay as saved, so material
+    // and UV sizes do not change.
+    if let Some(e) = hd::lookup(pkg, export) {
+        return Ok(Texture {
+            name: pkg.name(pkg.exports[export].name).to_string(),
+            format: e.format,
+            width,
+            height,
+            masked: props.bool("bMasked").unwrap_or(false),
+            alpha_texture: props.bool("bAlphaTexture").unwrap_or(false),
+            palette: None,
+            mips: e.mips.iter().map(|&(w, h, data)| Mip { width: w, height: h, data }).collect(),
+            props,
+        });
+    }
     let palette = match props.object("Palette") {
         Some(ObjRef::Export(p)) => Some(read_palette(pkg, p)?),
         _ => None,
@@ -301,5 +316,77 @@ fn decode_bc(format: TexFormat, d: &[u8], w: u32, h: u32, out: &mut [u8]) {
                 }
             }
         }
+    }
+}
+
+/// HD texture packs (`*.p2hd`, built by `examples/hdtex.rs`): replacement pixels for textures,
+/// keyed by lower-case `package.group.name`. [`read_texture`] returns them instead of the
+/// package's own mips. Packs are memory-mapped once and stay for the process (pages the GPU
+/// upload has read can be dropped by the OS).
+pub mod hd {
+    use super::TexFormat;
+    use crate::package::{ObjRef, Package};
+    use std::collections::HashMap;
+    use std::sync::OnceLock;
+
+    pub struct Entry {
+        pub format: TexFormat,
+        /// (width, height, data) per mip, largest first.
+        pub mips: Vec<(u32, u32, &'static [u8])>,
+    }
+
+    static PACKS: OnceLock<HashMap<String, Entry>> = OnceLock::new();
+
+    /// Opens the packs (later ones win for the same texture). Call once, before textures load;
+    /// returns how many textures they replace.
+    pub fn install(paths: &[std::path::PathBuf]) -> usize {
+        let mut all = HashMap::new();
+        for p in paths {
+            match open(p) {
+                Ok(m) => all.extend(m),
+                Err(e) => eprintln!("hd textures: {}: {e}", p.display()),
+            }
+        }
+        let n = all.len();
+        let _ = PACKS.set(all);
+        n
+    }
+
+    fn open(path: &std::path::Path) -> std::io::Result<HashMap<String, Entry>> {
+        let bad = || std::io::Error::new(std::io::ErrorKind::InvalidData, "not a P2HD pack");
+        let f = std::fs::File::open(path)?;
+        // SAFETY: the pack is read-only data the game does not write; mapped for the process.
+        let map: &'static [u8] = Box::leak(Box::new(unsafe { memmap2::Mmap::map(&f)? }));
+        if map.len() < 12 || &map[..4] != b"P2HD" || u32::from_le_bytes(map[4..8].try_into().unwrap()) != 1 {
+            return Err(bad());
+        }
+        let count = u32::from_le_bytes(map[8..12].try_into().unwrap()) as usize;
+        let mut out = HashMap::with_capacity(count);
+        let mut i = 12;
+        let get = |i: usize, n: usize| map.get(i..i + n).ok_or_else(bad);
+        for _ in 0..count {
+            let kl = u16::from_le_bytes(get(i, 2)?.try_into().unwrap()) as usize;
+            let key = String::from_utf8_lossy(get(i + 2, kl)?).into_owned();
+            i += 2 + kl;
+            let format = TexFormat::from_byte(get(i, 1)?[0]);
+            let (mut w, mut h) = (u32::from_le_bytes(get(i + 1, 4)?.try_into().unwrap()), u32::from_le_bytes(get(i + 5, 4)?.try_into().unwrap()));
+            let nm = get(i + 9, 1)?[0] as usize;
+            i += 10;
+            let mut mips = Vec::with_capacity(nm);
+            for _ in 0..nm {
+                let o = u64::from_le_bytes(get(i, 8)?.try_into().unwrap()) as usize;
+                let l = u32::from_le_bytes(get(i + 8, 4)?.try_into().unwrap()) as usize;
+                mips.push((w.max(1), h.max(1), get(o, l)?));
+                (w, h) = (w / 2, h / 2);
+                i += 12;
+            }
+            out.insert(key, Entry { format, mips });
+        }
+        Ok(out)
+    }
+
+    pub(super) fn lookup(pkg: &Package, export: usize) -> Option<&'static Entry> {
+        let packs = PACKS.get().filter(|p| !p.is_empty())?;
+        packs.get(&pkg.full_path(ObjRef::Export(export)).to_ascii_lowercase())
     }
 }
