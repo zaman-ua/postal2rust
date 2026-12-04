@@ -14,25 +14,6 @@ static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 struct LevelOnly(Arc<p2collide::World>);
 
 /// CPU time used by this thread, in seconds (machine load does not inflate it).
-#[cfg(windows)]
-fn thread_cpu() -> f64 {
-    #[repr(C)]
-    #[derive(Default, Clone, Copy)]
-    struct FileTime {
-        lo: u32,
-        hi: u32,
-    }
-    unsafe extern "system" {
-        fn GetCurrentThread() -> isize;
-        fn GetThreadTimes(h: isize, c: *mut FileTime, e: *mut FileTime, k: *mut FileTime, u: *mut FileTime) -> i32;
-    }
-    let (mut c, mut e, mut k, mut u) = (FileTime::default(), FileTime::default(), FileTime::default(), FileTime::default());
-    unsafe { GetThreadTimes(GetCurrentThread(), &mut c, &mut e, &mut k, &mut u) };
-    let t = |f: FileTime| ((f.hi as u64) << 32 | f.lo as u64) as f64 * 1e-7;
-    t(k) + t(u)
-}
-
-#[cfg(not(windows))]
 fn thread_cpu() -> f64 {
     0.0
 }

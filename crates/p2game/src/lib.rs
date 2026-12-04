@@ -69,24 +69,7 @@ pub fn find_install() -> Option<PathBuf> {
     }
     // Steam libraries.
     let mut steam_roots: Vec<PathBuf> = Vec::new();
-    #[cfg(windows)]
-    {
-        if let Ok(out) = std::process::Command::new("reg").args(["query", r"HKCU\Software\Valve\Steam", "/v", "SteamPath"]).output() {
-            let text = String::from_utf8_lossy(&out.stdout);
-            if let Some(v) = text.lines().find(|l| l.contains("SteamPath")).and_then(|l| l.split("REG_SZ").nth(1)) {
-                steam_roots.push(PathBuf::from(v.trim().replace('/', "\\")));
-            }
-        }
-        for p in [r"C:\Program Files (x86)\Steam", r"C:\Program Files\Steam"] {
-            steam_roots.push(PathBuf::from(p));
-        }
-    }
     let home = std::env::var_os("HOME").map(PathBuf::from);
-    #[cfg(target_os = "macos")]
-    if let Some(h) = &home {
-        steam_roots.push(h.join("Library/Application Support/Steam"));
-    }
-    #[cfg(all(unix, not(target_os = "macos")))]
     if let Some(h) = &home {
         // Native Steam, the ~/.steam symlinks, and the Flatpak / Snap packages.
         for rel in [".local/share/Steam", ".steam/steam", ".steam/root", ".var/app/com.valvesoftware.Steam/.local/share/Steam", "snap/steam/common/.local/share/Steam"] {
@@ -106,20 +89,11 @@ pub fn find_install() -> Option<PathBuf> {
             }
         }
     }
-    for drive in 'C'..='Z' {
-        if cfg!(windows) {
-            libs.push(PathBuf::from(format!(r"{drive}:\SteamLibrary")));
-        }
-    }
     for lib in libs {
         let common = upkg::ci::join(lib, "steamapps/common");
         for name in ["POSTAL2Complete", "POSTAL 2", "Postal 2", "POSTAL2"] {
             cands.push(common.join(name));
         }
-    }
-    #[cfg(windows)]
-    for p in [r"C:\GOG Games\POSTAL 2", r"C:\Program Files (x86)\GOG Galaxy\Games\POSTAL 2", r"C:\Program Files (x86)\Running With Scissors\POSTAL 2"] {
-        cands.push(PathBuf::from(p));
     }
     // GOG installs via Heroic / Lutris / a manual copy.
     #[cfg(unix)]

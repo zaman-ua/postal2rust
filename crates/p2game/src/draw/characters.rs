@@ -137,14 +137,6 @@ impl<R> Default for RigTracker<R> {
 }
 
 impl<R> RigTracker<R> {
-    pub fn len(&self) -> usize {
-        self.rigs.len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.rigs.is_empty()
-    }
-
     /// Forgets every rig (the level went away together with whatever they were made of).
     pub fn clear(&mut self) {
         self.rigs.clear();

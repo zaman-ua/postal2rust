@@ -206,7 +206,7 @@ pub fn write_save_with(game: &Game, slot_name: &str, use_cache: bool) -> (Vec<u8
                 sidecar += &format!("disabled {} {}\n", names[&o], ob.exec.disabled);
             }
         }
-        let mut cx = WCx { vm, names: &names, export_of: &export_of, w: &mut w, game, res_cache: use_cache.then_some(&mut res_cache), pkg_index: &mut pkg_index };
+        let mut cx = WCx { vm, export_of: &export_of, w: &mut w, game, res_cache: use_cache.then_some(&mut res_cache), pkg_index: &mut pkg_index };
         st.properties += cx.properties(o, &mut out);
         write_none(cx.w, &mut out);
         w.set_data(i, out.0, flags);
@@ -287,7 +287,6 @@ fn encode_value(vm: &Vm, v: &Value, names: &Map<ObjId, String>) -> String {
 
 struct WCx<'a> {
     vm: &'a Vm,
-    names: &'a Map<ObjId, String>,
     export_of: &'a Map<ObjId, usize>,
     w: &'a mut PackageWriter,
     game: &'a Game,

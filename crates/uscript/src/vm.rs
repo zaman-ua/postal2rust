@@ -2521,14 +2521,6 @@ impl Vm {
         }
     }
 
-    #[inline]
-    fn write_root(&mut self, r: &Plain, val: Value) {
-        match *r {
-            Plain::Local(i) => self.frames.last_mut().expect("no active frame").locals[i] = val,
-            Plain::Inst(o, s) => self.objects[o].slots[s] = val,
-        }
-    }
-
     fn eval(&mut self, e: &Expr, ctx: Ctx) -> Result<Value> {
         // The commonest expressions, a local or instance variable whose inline cache hits, are read
         // straight from their slot: no `Place` (with its path vector) is built and dropped.

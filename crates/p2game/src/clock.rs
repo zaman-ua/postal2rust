@@ -17,39 +17,6 @@ pub struct Clock {
     pub millisecond: i32,
 }
 
-#[cfg(windows)]
-pub fn now() -> Clock {
-    #[repr(C)]
-    #[derive(Default)]
-    struct SystemTime {
-        year: u16,
-        month: u16,
-        day_of_week: u16,
-        day: u16,
-        hour: u16,
-        minute: u16,
-        second: u16,
-        milliseconds: u16,
-    }
-    unsafe extern "system" {
-        fn GetLocalTime(t: *mut SystemTime);
-    }
-    let mut t = SystemTime::default();
-    // SAFETY: GetLocalTime only writes the SYSTEMTIME it is given.
-    unsafe { GetLocalTime(&mut t) };
-    Clock {
-        year: t.year as i32,
-        month: t.month as i32,
-        day: t.day as i32,
-        day_of_week: t.day_of_week as i32,
-        hour: t.hour as i32,
-        minute: t.minute as i32,
-        second: t.second as i32,
-        millisecond: t.milliseconds as i32,
-    }
-}
-
-#[cfg(unix)]
 pub fn now() -> Clock {
     // libc `localtime_r` (std links libc already). `struct tm` starts with nine ints (sec, min,
     // hour, mday, mon, year, wday, yday, isdst) on glibc, musl and macOS; the buffer is larger
@@ -74,13 +41,6 @@ pub fn now() -> Clock {
         second: tm[0].min(59),
         millisecond: d.subsec_millis() as i32,
     }
-}
-
-#[cfg(not(any(windows, unix)))]
-pub fn now() -> Clock {
-    // UTC: no time zone database here.
-    let d = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
-    from_unix(d.as_secs() as i64, d.subsec_millis() as i32)
 }
 
 /// Civil date from Unix seconds (UTC).

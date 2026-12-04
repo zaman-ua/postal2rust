@@ -473,11 +473,6 @@ fn open_url(url: &str) {
         return;
     }
     // The system's default URL handler (the user's default browser).
-    #[cfg(windows)]
-    let r = std::process::Command::new("rundll32").args(["url.dll,FileProtocolHandler", url]).spawn();
-    #[cfg(target_os = "macos")]
-    let r = std::process::Command::new("open").arg(url).spawn();
-    #[cfg(all(unix, not(target_os = "macos")))]
     let r = std::process::Command::new("xdg-open").arg(url).spawn();
     if let Err(e) = r {
         eprintln!("open {url}: {e}");
@@ -525,11 +520,6 @@ pub(crate) fn grade(v: &Video) -> Option<(f32, f32, f32)> {
     let (offset, slope, inv_gamma) = ((v.brightness - 0.5) * 0.5, 0.5 + v.contrast, 1.0 / v.gamma.max(0.1));
     let identity = offset.abs() < 1e-3 && (slope - 1.0).abs() < 1e-3 && (inv_gamma - 1.0).abs() < 1e-3;
     (!identity).then_some((offset, slope, inv_gamma))
-}
-
-/// True until the monitor's video modes have been listed.
-pub(crate) fn modes_unknown() -> bool {
-    MODES.lock().is_ok_and(|m| m.is_empty())
 }
 
 /// Takes in the monitor's video modes: (width, height, refresh in mHz).

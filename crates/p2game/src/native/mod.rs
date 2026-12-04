@@ -24,7 +24,6 @@ use p2game::config::BootConfig;
 
 pub fn run(cfg: BootConfig, args: Args) {
     let started = std::time::Instant::now();
-    crate::sampler::register_current("main");
     let (mut game, _) = crate::session::boot(cfg, &args, Some(crate::draw::level::build_scene_ahead), move || started.elapsed().as_secs_f32());
     // The window starts from the saved video settings; the options menu changes them.
     crate::draw::video::start(&mut game);
@@ -41,7 +40,6 @@ pub fn run(cfg: BootConfig, args: Args) {
             }
         }
     };
-    crate::sampler::finish();
     // Close the audio stream while the process is still whole (see `audio::shutdown_device`).
     p2game::audio::shutdown_device();
     if app.status != 0 {

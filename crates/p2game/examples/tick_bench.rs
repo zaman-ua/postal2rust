@@ -19,26 +19,7 @@ use std::time::Instant;
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 /// CPU time used by this thread, in seconds.
-#[cfg(windows)]
-fn thread_cpu() -> f64 {
-    #[repr(C)]
-    #[derive(Default, Clone, Copy)]
-    struct FileTime {
-        lo: u32,
-        hi: u32,
-    }
-    unsafe extern "system" {
-        fn GetCurrentThread() -> isize;
-        fn GetThreadTimes(h: isize, c: *mut FileTime, e: *mut FileTime, k: *mut FileTime, u: *mut FileTime) -> i32;
-    }
-    let (mut c, mut e, mut k, mut u) = (FileTime::default(), FileTime::default(), FileTime::default(), FileTime::default());
-    unsafe { GetThreadTimes(GetCurrentThread(), &mut c, &mut e, &mut k, &mut u) };
-    let t = |f: FileTime| ((f.hi as u64) << 32 | f.lo as u64) as f64 * 1e-7;
-    t(k) + t(u)
-}
-
 /// CPU time used by this thread, in seconds (`CLOCK_THREAD_CPUTIME_ID`).
-#[cfg(target_os = "linux")]
 fn thread_cpu() -> f64 {
     #[repr(C)]
     struct Timespec {
@@ -56,12 +37,6 @@ fn thread_cpu() -> f64 {
 }
 
 /// No per-thread CPU clock wired up here: fall back to wall time since the first call.
-#[cfg(not(any(windows, target_os = "linux")))]
-fn thread_cpu() -> f64 {
-    static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
-    START.get_or_init(Instant::now).elapsed().as_secs_f64()
-}
-
 /// One measured frame (a separate symbol: `valgrind --toggle-collect=tick_bench::bench_tick`).
 #[inline(never)]
 fn bench_tick(game: &mut Game) {

@@ -4,7 +4,7 @@
 use super::store::Store;
 use crate::draw::characters::{bounds, draw_scale, mesh_to_world, pick_lod, render_hidden, skins_of, OwnBody, RigTracker, Rigs, Watch};
 use glam::{Mat3, Mat4, Vec3};
-use p2anim::model::{c_mat, rig_model, skin_alpha, RigData, SkinAlpha, SkinSection};
+use p2anim::model::{c_mat, rig_model, skin_alpha, SkinAlpha, SkinSection};
 use p2game::host::{ActorAnim, GameHost};
 use p2gles::bridge::{Link, View};
 use p2gles::dynamic::{Blend, Draw, Light, MeshIn};
@@ -17,7 +17,6 @@ use uscript::vm::{ObjId, Value, Vm};
 
 /// A decoded mesh on the GPU, shared by every skin of it.
 struct Mesh {
-    data: RigData,
     inverse_bind: Vec<Mat4>,
     parts: Vec<Part>,
     /// `lods[k][part]` is LOD `k + 1` of `parts[part]`.
@@ -103,7 +102,7 @@ impl Meshes {
                     parts.push(Part { slot: p.slot, material: p.material.clone(), mesh: upload(store, link, &p.section)? });
                 }
                 let lods = model.lods.iter().map(|l| l.iter().map(|s| s.as_ref().and_then(|s| upload(store, link, s))).collect()).collect();
-                Some(Arc::new(Mesh { data: model.data, inverse_bind: model.inverse_bind, parts, lods }))
+                Some(Arc::new(Mesh { inverse_bind: model.inverse_bind, parts, lods }))
             })
             .clone()
     }

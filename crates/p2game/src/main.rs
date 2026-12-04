@@ -27,7 +27,6 @@ use upkg::Package;
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 mod launch;
-mod sampler;
 #[cfg(feature = "window")]
 mod draw;
 #[cfg(feature = "window")]
@@ -83,7 +82,7 @@ fn main() {
     };
     let system = upkg::ci::join(&args.root, "System");
     if !upkg::ci::join(&system, "Postal2.ini").is_file() && !upkg::ci::join(&system, "Default.ini").is_file() {
-        let example = if cfg!(windows) { r#"p2game.exe --game "C:\path\to\POSTAL2Complete""# } else { r#"./Postal2Rust --game "$HOME/.local/share/Steam/steamapps/common/POSTAL2Complete""# };
+        let example = r#"./Postal2Rust --game "$HOME/.local/share/Steam/steamapps/common/POSTAL2Complete""#;
         let msg = format!(
             "POSTAL 2 was not found.\n\nThis engine needs your own installed copy of POSTAL 2 (e.g. Steam \"POSTAL 2\" / POSTAL2Complete).\n\nLooked in: {}\n\nFix: put the install folder path on one line in postal2dir.txt next to the game executable, or run\n  {example}",
             args.root.display()
@@ -91,12 +90,6 @@ fn main() {
         eprintln!("{msg}");
         if launch::shipped() {
             launch::message(&msg, false);
-        } else {
-            #[cfg(windows)]
-            {
-                let script = format!("Add-Type -AssemblyName PresentationFramework; [System.Windows.MessageBox]::Show(@'\n{msg}\n'@, 'Postal 2 Rust') | Out-Null");
-                let _ = std::process::Command::new("powershell").args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &script]).status();
-            }
         }
         std::process::exit(2);
     }

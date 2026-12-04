@@ -118,31 +118,16 @@ fn ask(start: Option<PathBuf>) -> Option<PathBuf> {
 }
 
 pub fn message(text: &str, ok_cancel: bool) -> bool {
-    #[cfg(windows)]
-    {
-        win::message(TITLE, text, ok_cancel)
-    }
-    #[cfg(not(windows))]
-    {
-        unix::message(TITLE, text, ok_cancel)
-    }
+    unix::message(TITLE, text, ok_cancel)
 }
 
 fn pick_folder(at: &str) -> Option<String> {
-    #[cfg(windows)]
-    {
-        win::pick_folder("Select your POSTAL 2 install folder (it contains System, Maps and Textures).", at)
-    }
-    #[cfg(not(windows))]
-    {
-        unix::pick_folder("Select your POSTAL 2 install folder (it contains System, Maps and Textures).", at)
-    }
+    unix::pick_folder("Select your POSTAL 2 install folder (it contains System, Maps and Textures).", at)
 }
 
-#[cfg(not(windows))]
 mod unix {
-    //! Dialogs without extra dependencies: AppleScript (`osascript`) on macOS, `zenity` or
-    //! `kdialog` on Linux desktops, else a prompt in the terminal.
+    //! Dialogs without extra dependencies: `zenity` or `kdialog` on Linux desktops, else a prompt
+    //! in the terminal.
     use std::io::{BufRead, Write};
     use std::process::{Command, Stdio};
 
@@ -150,10 +135,6 @@ mod unix {
     fn run(tool: &str, args: &[&str]) -> Option<(String, bool)> {
         let out = Command::new(tool).args(args).stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
         Some((String::from_utf8_lossy(&out.stdout).trim_end_matches(['\n', '\r']).to_string(), out.status.success()))
-    }
-
-    fn applescript_str(s: &str) -> String {
-        format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
     }
 
     fn terminal_line(prompt: &str) -> Option<String> {
@@ -168,13 +149,7 @@ mod unix {
 
     /// OK / OK+Cancel message; true when OK was chosen.
     pub fn message(title: &str, text: &str, ok_cancel: bool) -> bool {
-        if cfg!(target_os = "macos") {
-            let buttons = if ok_cancel { "{\"Cancel\", \"OK\"}" } else { "{\"OK\"}" };
-            let script = format!("display dialog {} with title {} buttons {buttons} default button \"OK\"", applescript_str(text), applescript_str(title));
-            if let Some((_, ok)) = run("osascript", &["-e", &script]) {
-                return ok;
-            }
-        } else if std::env::var_os("DISPLAY").is_some() || std::env::var_os("WAYLAND_DISPLAY").is_some() {
+        if std::env::var_os("DISPLAY").is_some() || std::env::var_os("WAYLAND_DISPLAY").is_some() {
             let kind = if ok_cancel { "--question" } else { "--info" };
             if let Some((_, ok)) = run("zenity", &[kind, "--title", title, "--text", text, "--no-wrap"]) {
                 return ok;
@@ -195,12 +170,7 @@ mod unix {
     pub fn pick_folder(prompt: &str, start: &str) -> Option<String> {
         let home = std::env::var("HOME").unwrap_or_default();
         let start = if start.is_empty() || !std::path::Path::new(start).is_dir() { home.as_str() } else { start };
-        if cfg!(target_os = "macos") {
-            let script = format!("POSIX path of (choose folder with prompt {} default location (POSIX file {}))", applescript_str(prompt), applescript_str(start));
-            if let Some((out, ok)) = run("osascript", &["-e", &script]) {
-                return ok.then(|| out.trim_end_matches('/').to_string()).filter(|s| !s.is_empty());
-            }
-        } else if std::env::var_os("DISPLAY").is_some() || std::env::var_os("WAYLAND_DISPLAY").is_some() {
+        if std::env::var_os("DISPLAY").is_some() || std::env::var_os("WAYLAND_DISPLAY").is_some() {
             let start_dir = format!("{}/", start.trim_end_matches('/'));
             if let Some((out, ok)) = run("zenity", &["--file-selection", "--directory", "--title", prompt, "--filename", &start_dir]) {
                 return ok.then_some(out).filter(|s| !s.is_empty());
@@ -221,113 +191,5 @@ mod unix {
             _ => line,
         };
         Some(line).filter(|s| !s.is_empty())
-    }
-}
-
-#[cfg(windows)]
-mod win {
-    //! Native dialogs (user32 MessageBoxW, shell32 SHBrowseForFolderW), forced to the foreground.
-    use std::ffi::c_void;
-    type Hwnd = *mut c_void;
-
-    #[repr(C)]
-    struct BrowseInfoW {
-        owner: Hwnd,
-        root: *const c_void,
-        display_name: *mut u16,
-        title: *const u16,
-        flags: u32,
-        callback: Option<unsafe extern "system" fn(Hwnd, u32, isize, isize) -> i32>,
-        lparam: isize,
-        image: i32,
-    }
-
-    #[link(name = "user32")]
-    unsafe extern "system" {
-        fn MessageBoxW(h: Hwnd, text: *const u16, caption: *const u16, kind: u32) -> i32;
-        fn SendMessageW(h: Hwnd, msg: u32, w: usize, l: isize) -> isize;
-        fn SetForegroundWindow(h: Hwnd) -> i32;
-        fn SetWindowPos(h: Hwnd, after: Hwnd, x: i32, y: i32, cx: i32, cy: i32, flags: u32) -> i32;
-        fn AllowSetForegroundWindow(pid: u32) -> i32;
-    }
-    #[link(name = "shell32")]
-    unsafe extern "system" {
-        fn SHBrowseForFolderW(bi: *mut BrowseInfoW) -> *mut c_void;
-        fn SHGetPathFromIDListW(pidl: *const c_void, path: *mut u16) -> i32;
-    }
-    #[link(name = "ole32")]
-    unsafe extern "system" {
-        fn OleInitialize(r: *mut c_void) -> i32;
-        fn CoTaskMemFree(p: *mut c_void);
-    }
-
-    fn wide(s: &str) -> Vec<u16> {
-        s.encode_utf16().chain(std::iter::once(0)).collect()
-    }
-
-    /// OK / OK+Cancel message box on top of everything; true when OK was pressed.
-    pub fn message(title: &str, text: &str, ok_cancel: bool) -> bool {
-        const MB_OKCANCEL: u32 = 0x1;
-        const MB_ICONINFORMATION: u32 = 0x40;
-        const MB_SETFOREGROUND: u32 = 0x1_0000;
-        const MB_TOPMOST: u32 = 0x4_0000;
-        let (t, c) = (wide(text), wide(title));
-        let kind = MB_ICONINFORMATION | MB_SETFOREGROUND | MB_TOPMOST | if ok_cancel { MB_OKCANCEL } else { 0 };
-        unsafe {
-            AllowSetForegroundWindow(u32::MAX);
-            MessageBoxW(std::ptr::null_mut(), t.as_ptr(), c.as_ptr(), kind) == 1
-        }
-    }
-
-    unsafe extern "system" fn browse_cb(h: Hwnd, msg: u32, _l: isize, data: isize) -> i32 {
-        const BFFM_INITIALIZED: u32 = 1;
-        const BFFM_SETSELECTIONW: u32 = 0x400 + 103;
-        const HWND_TOPMOST: isize = -1;
-        if msg == BFFM_INITIALIZED {
-            unsafe {
-                SetWindowPos(h, HWND_TOPMOST as Hwnd, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0040);
-                SetForegroundWindow(h);
-                if data != 0 {
-                    SendMessageW(h, BFFM_SETSELECTIONW, 1, data);
-                }
-            }
-        }
-        0
-    }
-
-    /// Folder browser starting at `start`; the chosen folder, or None when cancelled.
-    pub fn pick_folder(prompt: &str, start: &str) -> Option<String> {
-        const BIF_RETURNONLYFSDIRS: u32 = 0x1;
-        const BIF_EDITBOX: u32 = 0x10;
-        const BIF_NEWDIALOGSTYLE: u32 = 0x40;
-        let title = wide(prompt);
-        let start_w = wide(start);
-        let mut name = vec![0u16; 260];
-        let mut bi = BrowseInfoW {
-            owner: std::ptr::null_mut(),
-            root: std::ptr::null(),
-            display_name: name.as_mut_ptr(),
-            title: title.as_ptr(),
-            flags: BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE | BIF_EDITBOX,
-            callback: Some(browse_cb),
-            lparam: if start.is_empty() { 0 } else { start_w.as_ptr() as isize },
-            image: 0,
-        };
-        unsafe {
-            OleInitialize(std::ptr::null_mut());
-            AllowSetForegroundWindow(u32::MAX);
-            let pidl = SHBrowseForFolderW(&mut bi);
-            if pidl.is_null() {
-                return None;
-            }
-            let mut path = vec![0u16; 1024];
-            let ok = SHGetPathFromIDListW(pidl, path.as_mut_ptr()) != 0;
-            CoTaskMemFree(pidl);
-            if !ok {
-                return None;
-            }
-            let n = path.iter().position(|&c| c == 0).unwrap_or(path.len());
-            Some(String::from_utf16_lossy(&path[..n]))
-        }
     }
 }

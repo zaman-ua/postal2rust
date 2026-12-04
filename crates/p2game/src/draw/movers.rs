@@ -77,8 +77,6 @@ pub(crate) struct Moved {
     /// Applied in front of each drawable's transform as loaded.
     pub delta: Affine3A,
     pub hidden: bool,
-    /// `hidden` differs from before.
-    pub hidden_changed: bool,
 }
 
 /// An actor followed from where its drawables were loaded.
@@ -112,9 +110,8 @@ impl Follow {
             return None;
         }
         let delta = placement(now.loc, now.rot, now.scale) * self.inverse_initial;
-        let hidden_changed = self.last.is_none_or(|p| now.hidden != p.hidden);
         self.last = Some(now);
-        Some(Moved { delta, hidden: now.hidden, hidden_changed })
+        Some(Moved { delta, hidden: now.hidden })
     }
 }
 

@@ -12,39 +12,32 @@ use std::path::{Path, PathBuf};
 pub fn join(base: impl AsRef<Path>, rel: impl AsRef<Path>) -> PathBuf {
     let base = base.as_ref();
     let rel = rel.as_ref();
-    #[cfg(windows)]
-    {
-        base.join(rel)
+    use std::path::Component;
+    let s = rel.to_string_lossy().replace('\\', "/");
+    let rel = Path::new(&s);
+    let direct = base.join(rel);
+    if direct.exists() {
+        return direct;
     }
-    #[cfg(not(windows))]
-    {
-        use std::path::Component;
-        let s = rel.to_string_lossy().replace('\\', "/");
-        let rel = Path::new(&s);
-        let direct = base.join(rel);
-        if direct.exists() {
-            return direct;
-        }
-        let mut cur = PathBuf::from(base);
-        for c in rel.components() {
-            match c {
-                Component::Normal(n) => {
-                    let exact = cur.join(n);
-                    if exact.exists() {
-                        cur = exact;
-                        continue;
-                    }
-                    let want = n.to_string_lossy().to_lowercase();
-                    let found = std::fs::read_dir(&cur).ok().and_then(|rd| {
-                        rd.flatten().map(|e| e.file_name()).find(|f| f.to_string_lossy().to_lowercase() == want)
-                    });
-                    cur = cur.join(found.as_deref().unwrap_or(n));
+    let mut cur = PathBuf::from(base);
+    for c in rel.components() {
+        match c {
+            Component::Normal(n) => {
+                let exact = cur.join(n);
+                if exact.exists() {
+                    cur = exact;
+                    continue;
                 }
-                other => cur.push(other.as_os_str()),
+                let want = n.to_string_lossy().to_lowercase();
+                let found = std::fs::read_dir(&cur).ok().and_then(|rd| {
+                    rd.flatten().map(|e| e.file_name()).find(|f| f.to_string_lossy().to_lowercase() == want)
+                });
+                cur = cur.join(found.as_deref().unwrap_or(n));
             }
+            other => cur.push(other.as_os_str()),
         }
-        cur
     }
+    cur
 }
 
 #[cfg(test)]

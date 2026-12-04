@@ -423,7 +423,7 @@ fn main() {
     let level = vm.level;
     println!("gunfire at {spot:?} (marker radius {radius}), {} bystanders within 1500uu; player bPlayer={:?} weapon={:?}", near.len(), vm.get_prop(pp, "bPlayer"), vm.get_prop(pp, "Weapon").and_then(|w| w.as_obj()).map(|w| vm.object_name(w)));
     let mut visited: Vec<Vec<String>> = before.iter().map(|s| vec![s.clone()]).collect();
-    let mut track = |game: &Game, visited: &mut Vec<Vec<String>>| {
+    let track = |game: &Game, visited: &mut Vec<Vec<String>>| {
         for (k, &p) in near.iter().enumerate() {
             let s = ctrl_state(&game.world.vm, p);
             if visited[k].last() != Some(&s) {

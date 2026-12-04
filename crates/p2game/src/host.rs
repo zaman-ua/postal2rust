@@ -342,10 +342,8 @@ fn orthonormal(m: Mat3) -> Mat3 {
 
 /// One parent's attachments, ready for their bone transforms to be computed.
 struct AttachPrep {
-    parent: ObjId,
     world: Mat4,
     ids: Vec<u64>,
-    moves: Vec<(u64, Mat4)>,
 }
 
 impl GameHost {
@@ -764,7 +762,7 @@ impl GameHost {
             x.inst.set_attachment_relative(id, rel_l, rel_r);
             true
         });
-        Some(AttachPrep { parent: a, world, ids, moves: Vec::new() })
+        Some(AttachPrep { world, ids })
     }
 
     /// Writes the children's world Location/Rotation from their bone transforms.
